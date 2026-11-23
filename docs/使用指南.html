@@ -236,6 +236,7 @@ body{padding-left:var(--nav-w)}
       <li><a href="#create">创建第一个实验</a></li>
       <li><a href="#detail">实验详情页全解</a></li>
       <li><a href="#run">运行与实时监控</a></li>
+      <li><a href="#terminal">网页终端工作台（九标签 / 多会话）</a></li>
       <li><a href="#advanced">进阶：核验 / 副驾驶 / 判据 / 谱系</a></li>
       <li><a href="#report">导出报告与批量实验</a></li>
       <li><a href="#cli">命令行完全指南</a></li>
@@ -451,7 +452,7 @@ python3 -m venv .venv
     </table>
 
     <h3 class="sub-h">5.1 生成方案与代码</h3>
-    <p class="txt">点顶部「重新生成方案」「重新生成代码」。生成是后台任务，进度会实时提示；带意见重做：在副驾驶模式的批注框里写，见第 7 节，或用命令行 <code>./rekit plan 3 -f "数据集再小一点"</code>。</p>
+    <p class="txt">点顶部「重新生成方案」「重新生成代码」。生成是后台任务，进度会实时提示；带意见重做：在副驾驶模式的批注框里写，见第 8 节，或用命令行 <code>./rekit plan 3 -f "数据集再小一点"</code>。</p>
 
     <h3 class="sub-h">5.2 结果核验（抑制幻觉）</h3>
     <p class="txt">结论生成后自动运行核验：把报告里的数字逐条回查指标表，未找到来源的标为「待人工确认」；列出每个指标的证据来源（指标名 + step + 原始日志行号）；明确区分实测数据与推断性解读。图表中的「已核验 / 待人工确认」标记即来自这里。</p>
@@ -489,11 +490,75 @@ python3 -m venv .venv
     <div class="code"><span class="cap">python</span><pre><span class="kw">print</span>(<span class="st">"@@METRIC name=loss value=0.234 step=10"</span>, flush=<span class="kw">True</span>)
 <span class="kw">print</span>(<span class="st">"@@METRIC name=accuracy value=0.91 step=10"</span>, flush=<span class="kw">True</span>)</pre></div>
     <p class="txt">也识别常见的 <code>loss: 0.23</code> / <code>acc=0.9</code> 写法做兜底。指标名建议用英文小写下划线，方便画曲线。</p>
+    <p class="txt">监控之外还想在服务器上直接翻文件、看进程、开远程 Jupyter，用下面的网页终端工作台，同一台机器不用另开 iTerm / Xshell。</p>
+  </section>
+
+  <!-- 7 网页终端工作台 -->
+  <section id="terminal">
+    <div class="sec-head"><span class="sec-num">07</span><h2>网页终端工作台</h2><span class="en">Web Terminal</span></div>
+    <p class="lead">服务器卡片上点「终端」进入 <code>/terminal/&lt;hid&gt;</code>：左边是真正的远程 shell（xterm.js + WebSocket + paramiko 真 PTY，<code>vim</code> / <code>htop</code> / <code>tail -f</code> 都能用），右边是一个可收起的九标签工作台。面板默认不加载，点开对应标签才取数，不占带宽也不打扰输入。</p>
+
+    <table>
+      <caption>表 4　终端侧边栏的九个标签</caption>
+      <thead><tr><th style="width:14%">标签</th><th>能做什么</th></tr></thead>
+      <tbody>
+        <tr><td>监控</td><td>CPU / 内存 / 磁盘 / GPU 卡片，15 秒轮询，越过阈值变色；GPU 卡片可展开「占用进程」，按卡列出显存、PID 与命令。</td></tr>
+        <tr><td>文件</td><td>浏览工作目录与子目录，可按名称 / 大小 / 时间排序；文本文件在线预览前若干行；重命名、删除（含递归，走二次确认）；双击文件直接下载。</td></tr>
+        <tr><td>上传</td><td>SFTP 上传，多文件、可指定目标子目录、断点续传。</td></tr>
+        <tr><td>进程</td><td>远程 Python 进程列表：PID、命令、运行时长、CPU、内存；终止需再次输入 PID 确认并留审计。</td></tr>
+        <tr><td>命令</td><td>内置常用片段 + 自定义片段（存浏览器本地）；顶部「问卡卡」把一句中文变成命令。</td></tr>
+        <tr><td>实验</td><td>这台主机上跑过的实验与每次运行；「日志」当场尾随 <code>run.log</code>；实验标题右侧 <code>↗</code> 直达实验页。</td></tr>
+        <tr><td>环境</td><td>一键采集 python / pip / conda / CUDA / 系统信息并入库；导出依赖文件；两次快照做差异对比。</td></tr>
+        <tr><td>转发</td><td>把远程端口（Jupyter 8888、TensorBoard 6006 等）映射到本机，给出可点击地址。</td></tr>
+        <tr><td>会话</td><td>会话录制、按关键字检索历史命中行、查看正文、下载文本、删除。</td></tr>
+      </tbody>
+    </table>
+
+    <h3 class="sub-h">7.1 多会话、搜索与只读</h3>
+    <ul class="bullets">
+      <li>顶部会话条默认一个 shell；<b>+</b> 新建（最多 6 个），<b>只读</b> 新建只读会话，双击标签可重命名。</li>
+      <li>每个会话独立连接、独立字号与滚动缓冲；某一条断线不影响其它会话，<b>重连</b> 只作用于当前标签。</li>
+      <li><b>搜索</b> 在当前会话缓冲里逐行匹配并跳转，↑ / ↓ 切换命中处，右侧显示 <code>3/12</code> 这样的计数。</li>
+      <li>用只读观察链接进入时，输入在前端即被拦截，后端在连接票据里也带 <code>read_only</code> 二次校验，所有写操作降级为只读展示。</li>
+      <li><b>A−</b> / <b>A+</b> 调字号，<b>换服务器</b> 回到主机列表，<b>侧边栏</b> 收起整个工作台只留 shell。</li>
+    </ul>
+
+    <h3 class="sub-h">7.2 文件来回：浏览、预览、下载、上传</h3>
+    <p class="txt">「文件」标签以列表展示当前工作目录：单击目录进入、<b>↑</b> 返回上级。文本文件可预览前若干行，图片与大文件走流式下载（64KB 分块），不会整块占内存；下载文件名按 UTF-8 还原，中文名不乱码。所有路径限定在工作目录内，<code>..</code> 穿越一律拒绝。</p>
+
+    <h3 class="sub-h">7.3 进程与显存归属</h3>
+    <p class="txt">显存被占满却不知道是谁占的，是共用 GPU 主机最常见的麻烦。在「监控」里展开 GPU 卡片的「占用进程」，能看到<b>每张卡上每个 PID 占了多少显存</b>；点某个进程会自动切到「进程」标签并高亮对应行，可直接终止（需输入 PID 确认）。</p>
+
+    <h3 class="sub-h">7.4 少敲命令：片段库与问卡卡</h3>
+    <p class="txt">「命令」标签内置几条按主机生成的片段（切工作目录、查 GPU、看磁盘、Python 环境等），点一下<b>只写进输入行，不会自动执行</b>；自定义片段存在浏览器本地，刷新后仍在。</p>
+    <p class="txt">顶部「问卡卡」用中文描述意图即可，例如「找出当前目录最大的 10 个文件」。返回命令 + 一句解释 + 注意事项 + 2～3 条备选，点「插入终端」才写进输入行，仍需你自己按 Enter。</p>
+    <ul class="bullets">
+      <li>风险判定是本地正则 + 模型自评取更严格的那个，<code>rm -rf</code>、<code>mkfs</code>、<code>dd of=/dev/</code>、<code>git reset --hard</code> 等会标 ⚠ 并逐条说明原因。</li>
+      <li>标为高风险的命令点「插入终端」会先弹确认框，必须手动输入 <code>yes</code> 才粘贴；取消则输入行完全不动。</li>
+      <li>模型返回多行命令时会被压成一行再插入——终端里换行等同回车，否则前半句会被直接执行。</li>
+      <li>没配模型 Key 时提示去设置；每次调用计入 <code>terminal_ask</code> 用量账本。</li>
+    </ul>
+
+    <h3 class="sub-h">7.5 实验联动、日志尾随与环境快照</h3>
+    <ul class="bullets">
+      <li><b>实验</b>：列出该主机跑过的实验（标题、运行次数、最近时间），展开可见每次 <code>#run</code> 的状态点与启动时间；标题右侧 <code>↗</code> 打开实验页，顶部「全部实验 ↗」回工作台。</li>
+      <li><b>日志</b>：点运行项的「日志」，侧栏底部弹出尾随面板，2.5 秒增量读取（按字节偏移，日志被重写自动回退），支持暂停 / 继续、关键字高亮、自动滚底；关闭面板即停轮询，内存上限 300KB。</li>
+      <li><b>环境</b>：点「抓取环境」采集一次并入库，可导出 <code>requirements.txt</code> / <code>environment.yml</code> / 原始文本；勾选两次快照点「对比」，新增、移除、版本变化的包分行标出。</li>
+    </ul>
+
+    <h3 class="sub-h">7.6 端口转发与会话录制</h3>
+    <p class="txt">远程 Jupyter 或 TensorBoard 不必自己开 SSH 隧道：「转发」标签填远程端口（本地端口留空则自动分配），列表给出可点击地址、当前连接数与停止按钮。隧道只监听 <code>127.0.0.1</code>，不会暴露到局域网。</p>
+    <p class="txt">需要复盘时点顶部「录制」，按会话录制字节流（单文件上限 20MB）；停止后到「会话」标签按关键字检索命中行、查看正文、下载文本或删除。「导出」则把当前会话的滚动缓冲直接存成文本。</p>
+
+    <div class="warn-box">
+      <div class="lbl">安全与边界 / NOTE</div>
+      <p>文件与进程操作限定在授权主机与工作目录内；删除、终止、高危命令插入都走统一确认并留审计。端口转发只绑回环地址。录制默认关闭，开启后才落盘，在含敏感信息（Token、密钥）的会话里请及时停止并删除。</p>
+    </div>
   </section>
 
   <!-- 7 进阶 -->
   <section id="advanced">
-    <div class="sec-head"><span class="sec-num">07</span><h2>进阶功能</h2><span class="en">Advanced</span></div>
+    <div class="sec-head"><span class="sec-num">08</span><h2>进阶功能</h2><span class="en">Advanced</span></div>
     <p class="lead">这些功能让实验更可信、更可控，也是本工具相对同类产品的差异点。</p>
 
     <div class="grid2">
@@ -506,7 +571,7 @@ python3 -m venv .venv
       <div class="mini-card"><h4>推送代码到 GitHub</h4><p>配置加密 Token 后，把任意 run 的代码快照一键推到自己的仓库；报告里的 commit 变成可点击链接。</p></div>
     </div>
 
-    <h3 class="sub-h">7.1 副驾驶模式怎么用</h3>
+    <h3 class="sub-h">8.1 副驾驶模式怎么用</h3>
     <ol class="steps">
       <li>在实验页右上角点「自主模式」切到「副驾驶模式」。</li>
       <li>页面顶部出现「待确认 · 方案阶段」提示条，写一句批注（如「重点看消融、指标换成 AUROC」）或直接确认。</li>
@@ -514,7 +579,7 @@ python3 -m venv .venv
       <li>切回「自主模式」则取消暂停，一键跑到底。</li>
     </ol>
 
-    <h3 class="sub-h">7.2 判据锁定怎么用</h3>
+    <h3 class="sub-h">8.2 判据锁定怎么用</h3>
     <ol class="steps">
       <li>在「预注册判据」区块点「编辑判据」，按行填：指标名、运算符（≥/&gt;/≤/&lt;/==）、阈值、取末值或最优。</li>
       <li>点「保存并锁定」。实验开始后再改会要求填写变更原因，旧判据与原因写入历史。</li>
@@ -551,9 +616,9 @@ python3 -m venv .venv
   <!-- 7c 语言与可访问性 -->
   <section id="i18n">
     <div class="sec-head"><span class="sec-num">＋</span><h2>语言与可访问性</h2><span class="en">Language & Accessibility</span></div>
-    <p class="lead">界面右上角有一个「文/A」按钮，点一下即可在中文和英文之间切换；选择会记在浏览器本地，下次打开保持。英文模式覆盖导航、标题、按钮、状态徽章、日志以及动态弹出的提示，新生成的表格内容也会自动翻译。</p>
+    <p class="lead">界面右上角有语言切换按钮（中文模式显示「文」、英文模式显示「EN」），点一下即可在中文和英文之间切换，无需刷新页面；选择会记在浏览器本地，下次打开保持。英文模式覆盖导航、标题、按钮、状态徽章、日志以及动态弹出的提示，动态生成的内容（如技能列表、状态摘要）也会自动翻译。你自己创建的实验标题、项目名和正文内容会保持原样，不会被翻译。</p>
     <ul class="steps">
-      <li><b>切换语言</b>：点右上角「文/A」，整页会刷新并切到另一种语言（切回中文时整页恢复为中文）。</li>
+      <li><b>切换语言</b>：点右上角语言按钮（「文」或「EN」）即时切换，无需刷新页面；切回中文时原文精确还原。</li>
       <li><b>键盘操作</b>：按 <code>Tab</code> 时先出现「跳到主要内容」链接；所有可点元素有清晰的焦点描边；弹窗按 <code>Esc</code> 可关闭。</li>
       <li><b>读屏友好</b>：纯图标按钮带文字说明，通知会用 <code>aria-live</code> 播报，页面语言属性随中英文切换。</li>
       <li><b>看得清</b>：所有文字与背景的对比度达到 WCAG AA 标准，长时间使用更省力。</li>
@@ -577,14 +642,14 @@ python3 -m venv .venv
       <li><b>可靠性</b>：LLM 调用遇 429/5xx/超时会自动重试、切换备用模型，连续失败熔断；SSH 连接复用、大文件上传支持断点续传。</li>
     </ul>
 
-    <h3 class="sub-h">7.2.1 卡卡技能、RSI 与上下文用量</h3>
+    <h3 class="sub-h">8.2.1 卡卡技能、RSI 与上下文用量</h3>
     <ul class="steps">
       <li><b>技能市场</b>：设置页展开「卡卡技能」，可开关内置技能，也可搜索 ClawHub（OpenClaw 官方 SkillHub）技能并导入。导入的只是 <code>SKILL.md</code> 指南文本，不会执行技能里的脚本或安装命令；GitHub 托管的技能只给查看链接。卡卡抽屉点「技能」可勾选本次提问要注入的技能，全选等同于默认全部，清空则本次不用技能。</li>
       <li><b>RSI 自进化</b>：设置页「RSI 自进化」卡片默认关闭。开启后系统从「有用 / 需纠正」等反馈中采集经验、生成提示词 / 参数提案，逐条展示依据并由你批准或拒绝，可回滚；不会自改代码、判据或报告。</li>
       <li><b>上下文用量条</b>：卡卡抽屉顶部的 <code>1.2K / 128K</code> 表示当前上下文占用 / 模型窗口上限。调用模型时取 API 返回的真实 <code>prompt_tokens</code>（标注「模型实际用量」），规则模式则为本地估算并明确标注；上限可在「设置 → 卡卡模型 → 上下文窗口 token」修改。每条回答的「看依据」里也能看到该次用量。</li>
     </ul>
 
-    <h3 class="sub-h">7.2.2 项目内 GPU 排队与资源管理</h3>
+    <h3 class="sub-h">8.2.2 项目内 GPU 排队与资源管理</h3>
     <p class="txt">项目详情页的「资源 / 排程」页让团队成员在同一张日程表上维护 GPU 使用，不再靠群聊里口头协调。需要先在「服务器」页添加 SSH 主机，项目成员名下的服务器才会出现在登记列表里。</p>
     <ul class="steps">
       <li><b>登记资源</b>：展开「登记 GPU 资源」，选服务器，填 GPU 编号、名称、显存与备注。同一台服务器上的同一 GPU 编号只能登记一次；可把卡设为维护，维护期间不能排队。</li>
@@ -594,7 +659,7 @@ python3 -m venv .venv
       <li><b>当前边界</b>：到点不会自动提醒本人；过期排队不会自动作废，需要手动取消；不会替别人绑定排程；提醒只发本项目群，遵守免打扰时段，不受 Webhook 总开关影响。</li>
     </ul>
 
-    <h3 class="sub-h">7.3 用演示数据体验卡卡三阶段（无需 SSH）</h3>
+    <h3 class="sub-h">8.3 用演示数据体验卡卡三阶段（无需 SSH）</h3>
     <p class="txt">想先看效果再配服务器？两个脚本会造出固定以 <code>[演示]</code> 开头的实验，放在个人项目里，不碰真实实验。运行前确保服务已起（<code>./rekit server start</code>）。</p>
     <div class="code"><span class="cap">bash · 在项目根目录执行</span><pre>python3 tools/demo_running.py --reset     <span class="cm"># 造「运行中」实验：体验监控面板与卡卡盯梢</span>
 python3 tools/demo_finished.py --reset    <span class="cm"># 造「已跑完、待总结」实验：体验实验后总结</span></pre></div>
@@ -611,9 +676,9 @@ python3 tools/demo_finished.py --reset    <span class="cm"># 造「已跑完、�
 
   <!-- 8 报告与批量 -->
   <section id="report">
-    <div class="sec-head"><span class="sec-num">08</span><h2>导出报告与批量对比</h2><span class="en">Report & Batch</span></div>
+    <div class="sec-head"><span class="sec-num">09</span><h2>导出报告与批量对比</h2><span class="en">Report & Batch</span></div>
 
-    <h3 class="sub-h">8.1 三种导出格式</h3>
+    <h3 class="sub-h">9.1 三种导出格式</h3>
     <p class="txt">在「实验结论」区块右上角有三个按钮，均包含结论、结果核验、判据判定、审计摘要与复现配置：</p>
     <ul class="bullets">
       <li><b>导出 Markdown</b>：下载 <code>.md</code> 文件。</li>
@@ -623,16 +688,16 @@ python3 tools/demo_finished.py --reset    <span class="cm"># 造「已跑完、�
     <div class="code"><span class="cap">bash · 命令行导出</span><pre>./rekit report 3                <span class="cm"># 打印结论</span>
 ./rekit report 3 --markdown 报告.md   <span class="cm"># 导出 Markdown</span></pre></div>
 
-    <h3 class="sub-h">8.2 批量对比与断点续跑</h3>
+    <h3 class="sub-h">9.2 批量对比与断点续跑</h3>
     <p class="txt">首页「批量实验对比」卡片列出所有来自模板的批量实验，勾选多个点「对比选中项」，按参数组合对照各自最新指标；弹窗里选服务器点「重试失败项」，只会重新入队那些失败/失联/已停止且已有代码的实验。</p>
   </section>
 
   <!-- 9 CLI -->
   <section id="cli">
-    <div class="sec-head"><span class="sec-num">09</span><h2>命令行完全指南</h2><span class="en">CLI</span></div>
+    <div class="sec-head"><span class="sec-num">10</span><h2>命令行完全指南</h2><span class="en">CLI</span></div>
     <p class="lead">所有网页操作几乎都能在终端完成。服务没起会自动在后台拉起；输出到管道时自动去掉颜色和动态刷新，方便写脚本。</p>
 
-    <h3 class="sub-h">9.1 鉴权与体检</h3>
+    <h3 class="sub-h">10.1 鉴权与体检</h3>
     <div class="code"><span class="cap">bash</span><pre>./rekit                       <span class="cm"># 概览：服务 / 服务器 / 实验</span>
 ./rekit doctor                <span class="cm"># 体检：依赖 / 服务 / 大模型 / 服务器</span>
 ./rekit doctor --fix          <span class="cm"># 自动补装缺失依赖</span>
@@ -640,7 +705,7 @@ python3 tools/demo_finished.py --reset    <span class="cm"># 造「已跑完、�
 ./rekit whoami / token / logout
 ./rekit admin-password        <span class="cm"># 查看 admin 初始密码</span></pre></div>
 
-    <h3 class="sub-h">9.2 实验操作</h3>
+    <h3 class="sub-h">10.2 实验操作</h3>
     <div class="code"><span class="cap">bash</span><pre>./rekit new -t "标题" -i @想法.md    <span class="cm"># 建实验</span>
 ./rekit plan 3                    <span class="cm"># 生成方案</span>
 ./rekit code 3                    <span class="cm"># 生成代码</span>
@@ -651,7 +716,7 @@ python3 tools/demo_finished.py --reset    <span class="cm"># 造「已跑完、�
 ./rekit report 3                  <span class="cm"># 结论</span>
 ./rekit stop 3 / show 3 / list / open 3</pre></div>
 
-    <h3 class="sub-h">9.3 服务器与配置</h3>
+    <h3 class="sub-h">10.3 服务器与配置</h3>
     <div class="code"><span class="cap">bash</span><pre>./rekit host list
 ./rekit host add -a 1.2.3.4 -u root -p 22 --gpu
 ./rekit host add -a 1.2.3.4 -u root --key ~/.ssh/id_rsa
@@ -667,7 +732,7 @@ python3 tools/demo_finished.py --reset    <span class="cm"># 造「已跑完、�
 
   <!-- 10 FAQ -->
   <section id="faq">
-    <div class="sec-head"><span class="sec-num">10</span><h2>常见问题排查</h2><span class="en">FAQ</span></div>
+    <div class="sec-head"><span class="sec-num">11</span><h2>常见问题排查</h2><span class="en">FAQ</span></div>
     <p class="lead">按现象查找原因与处理办法。</p>
 
     <div class="faq">

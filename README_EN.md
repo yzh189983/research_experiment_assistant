@@ -123,7 +123,13 @@ python3 tools/demo_finished.py --reset   # a "finished, not yet summarized" expe
 
 **Productivity tools**
 
-- Web terminal (real PTY, supports `vim` / `top` / `tail -f`)
+- Web terminal workbench: real PTY (xterm.js + WebSocket + paramiko) with `vim` / `htop` / `tail -f`,
+  up to 6 sessions (incl. read-only) with per-session search and export, and a nine-tab sidebar —
+  resources with GPU process attribution, file browser/preview/download, resumable SFTP upload,
+  process list with confirmed kill, command snippets plus natural-language-to-command, experiment
+  runs with `run.log` tailing, environment snapshots with diff/export, port forwarding bound to
+  `127.0.0.1`, and session recording with keyword search. High-risk commands require typing `yes`
+  before insertion.
 - Report export to Markdown, Word and a print page (Save as PDF from the browser)
 - `rekit` CLI covers creating experiments, planning, coding, running, logs and reports; restart the service with `./rekit server restart`
 - Compact-card workbench, batch experiments and comparison, global timeline, webhook notifications

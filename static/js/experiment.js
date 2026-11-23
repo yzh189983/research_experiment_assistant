@@ -34,9 +34,21 @@ const S = {
   logFilter: 'all',
   logSearch: '',
   logFold: false,
+  logLimit: 400,       // 可视窗口渲染，避免长日志撑爆 DOM
+  reconnectFailures: 0,
+  seenEventIds: new Set(),
 };
 
 const $ = id => document.getElementById(id);
+
+document.addEventListener('click', e => {
+  const btn = e.target.closest && e.target.closest('[data-preview-action]');
+  if (!btn) return;
+  e.stopPropagation();
+  const kind = btn.dataset.previewAction;
+  if (kind === 'plan') doPlan();
+  else if (kind === 'code') doCode();
+});
 
 /* ---------------- 缩略卡片 ---------------- */
 function cleanText(text, limit = 150) {
@@ -147,20 +159,26 @@ function setupKakaActions() {
   });
 }
 
-function setPreview(id, tag, text) {
+function setPreview(id, tag, text, action) {
   const el = $(id);
   if (!el) return;
-  const html = `<span class="preview-tag">${esc(tag)}</span>${esc(text || '暂无内容')}`;
+  const cta = action
+    ? `<button type="button" class="preview-cta" data-preview-action="${esc(action.kind)}">${esc(action.label)}</button>`
+    : '';
+  const html = `<span class="preview-tag">${esc(tag)}</span><span data-i18n-raw>${esc(text || '暂无内容')}</span>${cta}`;
+  el.classList.toggle('is-empty', !text || /还没有|暂无/.test(text));
   if (el.innerHTML !== html) el.innerHTML = html;
 }
 
 function updatePreviews() {
   const idea = cleanText(($('innov-text') || {}).textContent, 130);
   setPreview('preview-idea', '研究问题', idea || (EXP.innovation || '').slice(0, 130));
-  setPreview('preview-plan', '实验方案', cleanText(($('plan-body') || {}).textContent, 160) || '还没有生成实验方案');
+  const planText = cleanText(($('plan-body') || {}).textContent, 160);
+  setPreview('preview-plan', '实验方案', planText || '还没有生成实验方案',
+    planText ? null : { kind: 'plan', label: '生成方案' });
   setPreview('preview-code', '实验代码', S.files.length
     ? `${S.files.length} 个文件 · 入口 ${S.curFile || (S.files[0] && S.files[0].path) || 'main.py'}`
-    : '还没有生成实验代码');
+    : '还没有生成实验代码', S.files.length ? null : { kind: 'code', label: '生成代码' });
   setPreview('preview-summary', '实验结论', cleanText(($('summary-body') || {}).textContent, 160) || '还没有生成实验结论');
   setPreview('preview-criteria', '预注册判据', cleanText(($('criteria-body') || {}).textContent, 160) || '还没有设置判据');
   setPreview('preview-audit', '过程审计', cleanText(($('audit-count') || {}).textContent, 40) || '0 条记录');
@@ -192,7 +210,13 @@ function setupWorkCards() {
     btn.onclick = () => toggleWork(btn.dataset.workToggle);
   });
   document.querySelectorAll('.work-preview').forEach(box => {
-    box.onclick = () => toggleWork(box.id.replace('preview-', ''));
+    box.setAttribute('tabindex', '0');
+    box.setAttribute('role', 'button');
+    const key = box.id.replace('preview-', '');
+    box.onclick = () => toggleWork(key);
+    box.onkeydown = e => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleWork(key); }
+    };
   });
   document.querySelectorAll('[data-work-link]').forEach(a => a.onclick = e => {
     e.preventDefault();
@@ -201,10 +225,41 @@ function setupWorkCards() {
     const card = document.querySelector(`[data-work-card="${name}"]`);
     if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
+  const mainStages = ['idea', 'plan', 'code', 'summary'];
   const expand = $('btn-expand-all');
   const collapse = $('btn-collapse-all');
-  if (expand) expand.onclick = () => document.querySelectorAll('[data-work-card]').forEach(c => setWorkOpen(c.dataset.workCard, true));
+  if (expand) {
+    expand.textContent = '展开主流程';
+    expand.title = '仅展开创新点 / 方案 / 代码 / 结论四张卡片';
+    expand.onclick = () => mainStages.forEach(name => setWorkOpen(name, true));
+  }
   if (collapse) collapse.onclick = () => document.querySelectorAll('[data-work-card]').forEach(c => setWorkOpen(c.dataset.workCard, false));
+  function updateStageNav() {
+    let active = mainStages[0];
+    mainStages.forEach(name => {
+      const card = document.querySelector(`[data-work-card="${name}"]`);
+      if (card && card.getBoundingClientRect().top <= 160) active = name;
+    });
+    document.querySelectorAll('.stage-link').forEach(a => a.classList.toggle('on', a.dataset.workLink === active));
+    const timeline = document.getElementById('mon-timeline');
+    if (!timeline) return;
+    const order = ['idea', 'plan', 'code', 'run', 'summary'];
+    let idx = Math.max(0, order.indexOf(active));
+    const status = (EXP && EXP.status) || '';
+    if (status && status !== 'draft') idx = Math.max(idx, 3);
+    if (['done', 'finished'].includes(status)) idx = 4;
+    timeline.querySelectorAll('[data-stage]').forEach((node, i) => {
+      node.classList.toggle('done', i < idx);
+      node.classList.toggle('on', i === idx);
+    });
+  }
+  window.addEventListener('scroll', updateStageNav, { passive: true });
+  updateStageNav();
+  document.addEventListener('rekit:restore-cards', e => {
+    (e.detail && e.detail.open || []).forEach(name => {
+      if (document.querySelector(`[data-work-card="${name}"]`)) setWorkOpen(name, true);
+    });
+  });
 }
 
 /* ---------------- 渲染：方案 ---------------- */
@@ -622,7 +677,7 @@ function renderCriteria() {
         ${ruleList(c.failure) ? `<ul class="tight">${ruleList(c.failure)}</ul>` : '<span class="faint tiny">未设置</span>'}
       </div>` : `
       <div class="plan-block tiny faint">尚未设置结构化判据，当前沿用方案中的文字判据：
-        <div style="margin-top:6px;color:var(--ink)">成功：${esc(plan.success_criteria || '—')}<br>失败：${esc(plan.failure_criteria || '—')}</div>
+        <div style="margin-top:6px;color:var(--ink)"><span data-i18n="exp.successLabel">成功：</span>${esc(plan.success_criteria || '—')}<br><span data-i18n="exp.failureLabel">失败：</span>${esc(plan.failure_criteria || '—')}</div>
       </div>`}
     ${locked && (EXP.criteria_locked_at)
       ? `<div class="tiny faint" style="padding:8px 22px">锁定时间 ${esc(fmtTime(EXP.criteria_locked_at))}；锁定后修改需说明原因</div>` : ''}
@@ -710,6 +765,11 @@ async function saveCriteria(lock) {
       return item;
     }).filter(x => x.metric);
   const reason = $('crit-reason').value.trim();
+  if (lock && !await confirmDanger({
+    title: '锁定预注册判据', level: 'warn', confirmText: '保存并锁定',
+    message: '锁定后仍可修改，但必须填写变更原因并写入审计轨迹。',
+    consequences: ['判据版本与变更原因会随报告导出']
+  })) return;
   try {
     await api(`/api/experiments/${EXP_ID}/criteria`, {
       method: 'POST',
@@ -784,7 +844,7 @@ function renderUsage() {
     <dl class="kv">
       <dt>随机种子</dt><dd class="mono">${esc(env.seed ?? '—')}</dd>
       <dt>Python</dt><dd class="mono">${esc(env.python || '—')}</dd>
-      <dt>主机</dt><dd class="mono">${esc(env.host || '—')}</dd>
+      <dt>服务器</dt><dd class="mono">${esc(env.host || '—')}</dd>
       <dt>代码快照</dt><dd class="mono">${esc((run.git_sha || '').slice(0, 8) || '—')}</dd>
       <dt>采集时间</dt><dd class="mono">${env.captured_at ? esc(fmtTime(env.captured_at)) : '—'}</dd>
     </dl>
@@ -885,7 +945,7 @@ function renderLineage() {
       <thead><tr><th>Run</th><th>时间</th><th>状态</th><th>Commit</th><th>操作</th></tr></thead>
       <tbody>
         ${runs.map(r => `
-          <tr>
+          <tr id="run-${r.id}">
             <td class="mono">#${r.id}</td>
             <td class="tiny faint">${r.started_at ? esc(fmtTime(r.started_at)) : '—'}</td>
             <td>${statusBadge(r.status)}</td>
@@ -911,31 +971,66 @@ function renderLineage() {
       if (btn.dataset.act === 'push') doPushGitHub(rid);
     };
   });
+  focusHashRun();
+}
+
+// 从终端侧栏点某条运行的 ↗ 进来时会带 #run-<id>：展开代码区并高亮那一行。
+// renderLineage 会被反复调用（状态刷新），所以滚动只做一次。
+function focusHashRun() {
+  const m = /^#run-(\d+)$/.exec(location.hash || '');
+  if (!m) return;
+  const tr = document.getElementById('run-' + m[1]);
+  if (!tr) return;
+  const body = tr.closest('.work-body');
+  if (body && body.style.display === 'none') {
+    if (typeof toggleWork === 'function') toggleWork(body.dataset.workBody || 'code');
+    else body.style.display = '';
+  }
+  tr.classList.add('run-flash');
+  if (window.__hashRunScrolled) return;
+  window.__hashRunScrolled = true;
+  setTimeout(() => {
+    try { tr.scrollIntoView({ block: 'center' }); } catch (e) { /* noop */ }
+  }, 80);
 }
 
 async function doPushGitHub(runId) {
   let configs = [];
   try { configs = await api('/api/github/configs'); } catch (e) { toast(e.message, true); return; }
   if (!configs.length) {
-    if (!confirm('还没有配置 GitHub 仓库。去设置页配置？')) return;
+    if (!await confirmDanger({
+      title: '尚未配置 GitHub', level: 'warn', confirmText: '去设置',
+      message: '还没有可用的仓库配置，现在去设置页添加？'
+    })) return;
     location.href = '/settings'; return;
   }
   let cfg = configs[0];
   if (configs.length > 1) {
-    const choice = prompt('输入要推送的仓库序号（逗号前数字）：\n' +
-      configs.map((c, i) => `${i + 1}. ${c.repo_full_name}`).join('\n'), '1');
+    const choice = await askInput({
+      title: '选择推送仓库', label: '仓库序号', value: '1',
+      message: configs.map((c, i) => `${i + 1}. ${c.repo_full_name}`).join('；')
+    });
+    if (choice === null) return;
     const idx = Number(choice) - 1;
     if (!configs[idx]) return;
     cfg = configs[idx];
   }
-  if (!confirm(`把 run #${runId} 的代码快照推送到 ${cfg.repo_full_name}（分支 ${cfg.default_branch}）？`)) return;
+  if (!await confirmDanger({
+    title: '推送代码到 GitHub',
+    message: `把 run #${runId} 的代码快照推送到 ${cfg.repo_full_name}（分支 ${cfg.default_branch}）。`,
+    consequences: ['代码会上传到你的远程仓库', '推送记录与 commit 链接会写入报告'],
+    confirmText: '确认推送'
+  })) return;
 
   const body = { config_id: cfg.id, run_id: runId, ack_sensitive: false };
   try {
     let r = await api('/api/experiments/' + EXP.id + '/push', { method: 'POST', body });
     if (r.need_ack) {
-      const list = (r.warnings || []).map(w => `· ${w.path}：${w.kind}`).join('\n');
-      if (!confirm('检测到疑似敏感信息，仍要推送吗？\n' + list)) return;
+      if (!await confirmDanger({
+        title: '疑似敏感信息', level: 'warn', confirmText: '仍然推送',
+        message: '扫描到以下内容，请确认后再继续：',
+        consequences: (r.warnings || []).map(w => `${w.path}：${w.kind}`)
+      })) return;
       body.ack_sensitive = true;
       r = await api('/api/experiments/' + EXP.id + '/push', { method: 'POST', body });
     }
@@ -963,7 +1058,11 @@ async function showRunDiff(rid) {
 }
 
 async function doRestore(rid) {
-  if (!confirm(`确认把 run #${rid} 的代码快照恢复到当前实验？当前未提交修改会被覆盖。`)) return;
+  if (!await confirmDanger({
+    title: '恢复代码快照', level: 'warn', confirmText: '恢复',
+    message: `把 run #${rid} 的代码快照恢复到当前实验？`,
+    consequences: ['当前未提交的修改会被覆盖', '恢复动作会形成新的 git 提交']
+  })) return;
   try {
     const r = await api(`/api/runs/${rid}/restore`, { method: 'POST' });
     toast(`已恢复 ${r.files} 个文件，新提交 ${(r.sha || '').slice(0, 8)}`);
@@ -972,7 +1071,10 @@ async function doRestore(rid) {
 }
 
 async function doForkFromRun(rid) {
-  const title = prompt('新实验标题（回车确认）：', `${EXP.title} · fork #${rid}`);
+  const title = await askInput({
+    title: '从快照派生新实验', label: '新实验标题',
+    value: `${EXP.title} · fork #${rid}`, confirmText: '创建'
+  });
   if (!title) return;
   try {
     const r = await api(`/api/runs/${rid}/fork`, { method: 'POST', body: { title } });
@@ -996,23 +1098,38 @@ function pushLog(line, kind) {
   S.logCount = S.logLines.length;
   const box = $('logbox');
   if (!box) return;
-  if (S.logFilter === 'all' && !S.logSearch && !S.logFold) {
+  if (S.logFilter === 'all' && !S.logSearch && !S.logFold && S.logLines.length <= S.logLimit) {
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
     const span = document.createElement('span');
     span.className = 'l ' + cls;
     span.textContent = line;
     box.appendChild(span);
     if (atBottom) box.scrollTop = box.scrollHeight;
+  } else if (S.logFilter === 'all' && !S.logSearch && !S.logFold) {
+    if (!logRenderTimer) logRenderTimer = setTimeout(() => { logRenderTimer = null; renderLog(); }, 120);
   } else {
     renderLog();
   }
 }
 
 let logRenderTimer = null;
+function highlightLog(text, q) {
+  const e = esc(text);
+  if (!q) return e;
+  const needle = esc(q).toLowerCase();
+  const lower = e.toLowerCase();
+  let out = '', pos = 0, i;
+  while ((i = lower.indexOf(needle, pos)) !== -1) {
+    out += e.slice(pos, i) + '<mark>' + e.slice(i, i + needle.length) + '</mark>';
+    pos = i + needle.length;
+  }
+  return out + e.slice(pos);
+}
 function renderLog() {
   const box = $('logbox');
   if (!box) return;
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  const oldHeight = box.scrollHeight, oldTop = box.scrollTop;
   let lines = S.logLines;
   if (S.logFilter === 'metric') lines = lines.filter(x => x.kind === 'metric');
   else if (S.logFilter === 'error') lines = lines.filter(x => x.kind === 'err' || x.kind === 'warn');
@@ -1021,15 +1138,26 @@ function renderLog() {
     const q = S.logSearch.toLowerCase();
     lines = lines.filter(x => x.text.toLowerCase().includes(q));
   }
-  let html = '', prev = null, dup = 0;
-  lines.forEach(x => {
+  const start = Math.max(0, lines.length - S.logLimit);
+  const view = lines.slice(start);
+  let html = start > 0
+    ? `<button type="button" class="log-more" id="log-more">加载更早的 ${start} 行</button>`
+    : '';
+  let prev = null, dup = 0;
+  view.forEach(x => {
     if (S.logFold && x.text === prev) { dup++; return; }
     if (dup > 0) { html += `<span class="log-dup">… 重复 ×${dup + 1}</span>`; dup = 0; }
     prev = x.text;
-    html += `<span class="l ${x.kind || ''}">${esc(x.text)}</span>`;
+    html += `<span class="l ${x.kind || ''}">${highlightLog(x.text, S.logSearch)}</span>`;
   });
   if (dup > 0) html += `<span class="log-dup">… 重复 ×${dup + 1}</span>`;
   box.innerHTML = html;
+  const more = $('log-more');
+  if (more) more.onclick = () => {
+    S.logLimit += 400;
+    renderLog();
+    box.scrollTop = oldTop + (box.scrollHeight - oldHeight);
+  };
   if (atBottom) box.scrollTop = box.scrollHeight;
 }
 
@@ -1132,17 +1260,72 @@ async function loadMetrics() {
   scheduleDraw();
 }
 
-/* ---------------- SSE ---------------- */
+/* ---------------- SSE：连接状态可见 + 手动重连 ---------------- */
+let sseTimer = null;
+function terminalStatus() {
+  return ['done', 'finished', 'failed', 'stopped', 'lost'].includes(EXP && EXP.status);
+}
+function setSSEState(state, text) {
+  const badge = document.getElementById('sse-state');
+  const banner = document.getElementById('sse-banner');
+  const bannerText = document.getElementById('sse-banner-text');
+  const viewLog = document.getElementById('sse-view-log');
+  const hardReload = document.getElementById('sse-hard-reload');
+  if (badge) {
+    const defaults = { ok: '已连接', idle: '已结束', off: '重连中', err: '连接失败' };
+    badge.textContent = text || defaults[state] || '未知';
+    badge.className = 'sse-state ' + state;
+  }
+  if (banner) banner.style.display = state === 'ok' || state === 'idle' ? 'none' : '';
+  if (bannerText && (state === 'off' || state === 'err')) bannerText.textContent = text || '实时连接已断开，正在重连…';
+  if (viewLog) viewLog.style.display = state === 'err' ? '' : 'none';
+  if (hardReload) hardReload.style.display = state === 'err' ? '' : 'none';
+}
 function connectSSE() {
-  if (S.es) S.es.close();
+  if (S.es) { try { S.es.close(); } catch (e) { /* noop */ } }
   const es = new EventSource(`/api/experiments/${EXP_ID}/stream`);
   S.es = es;
+  let downAt = 0;
+  es.onopen = () => {
+    downAt = 0;
+    S.reconnectFailures = 0;
+    if (sseTimer) { clearInterval(sseTimer); sseTimer = null; }
+    setSSEState(terminalStatus() ? 'idle' : 'ok');
+    loadMetrics().catch(() => {});
+  };
   es.onmessage = ev => {
+    if (ev.lastEventId) {
+      if (S.seenEventIds.has(ev.lastEventId)) return;
+      S.seenEventIds.add(ev.lastEventId);
+      if (S.seenEventIds.size > 5000) S.seenEventIds.delete(S.seenEventIds.values().next().value);
+    }
     let d;
     try { d = JSON.parse(ev.data); } catch { return; }
     handle(d);
   };
-  es.onerror = () => { /* 浏览器会自动重连 */ };
+  es.onerror = () => {
+    if (terminalStatus()) { setSSEState('idle'); return; }
+    S.reconnectFailures++;
+    if (S.reconnectFailures >= 5) {
+      if (sseTimer) { clearInterval(sseTimer); sseTimer = null; }
+      setSSEState('err', `实时连接失败（已重试 ${S.reconnectFailures} 次），请检查服务或刷新页面`);
+      return;
+    }
+    if (downAt) return;
+    downAt = Date.now();
+    setSSEState('off', '实时连接已断开，正在重连…');
+    sseTimer = setInterval(() => {
+      if (S.reconnectFailures >= 5) { clearInterval(sseTimer); sseTimer = null; return; }
+      const sec = Math.floor((Date.now() - downAt) / 1000);
+      setSSEState('off', `实时连接已断开 ${sec} 秒，正在重连…（第 ${S.reconnectFailures} 次）`);
+    }, 1000);
+  };
+  S.reconnect = () => {
+    if (sseTimer) { clearInterval(sseTimer); sseTimer = null; }
+    S.reconnectFailures = 0;
+    connectSSE();
+    toast('正在重新连接…');
+  };
 }
 
 function handle(d) {
@@ -1187,6 +1370,51 @@ async function loadRunInfo(runId) {
   } catch { }
 }
 
+/* 长任务过程反馈：阶段进度 + 已耗时，完成后自动收起 */
+let jobTimer = null;
+let jobButtons = [];
+function startJob(kind) {
+  const box = document.getElementById('job-progress');
+  if (!box) return;
+  if (box.style.display !== 'none' && box.dataset.kind === kind) return;
+  box.dataset.kind = kind;
+  box.style.display = '';
+  const titles = { plan: '正在生成实验方案', code: '正在生成实验代码', run: '正在部署并启动实验' };
+  const stages = kind === 'run'
+    ? ['正在准备运行环境…', '正在上传代码与依赖…', '正在启动远程进程…', '等待首批日志…']
+    : ['正在读取实验上下文…', '模型正在生成内容…', '正在整理并校验结果…'];
+  const busyIds = { plan: ['btn-plan', 'btn-replan'], code: ['btn-code', 'btn-recode'], run: ['btn-run'] };
+  jobButtons = (busyIds[kind] || []).map(id => document.getElementById(id)).filter(Boolean);
+  jobButtons.forEach(btn => btn.setAttribute('aria-busy', 'true'));
+  const title = document.getElementById('job-title');
+  const note = document.getElementById('job-note');
+  const elapsed = document.getElementById('job-elapsed');
+  const fill = document.getElementById('job-fill');
+  const viewLog = document.getElementById('job-view-log');
+  if (viewLog) viewLog.style.display = kind === 'run' ? '' : 'none';
+  if (title) title.textContent = titles[kind] || '正在处理…';
+  let stage = 0;
+  if (note) note.textContent = stages[0];
+  if (fill) fill.style.width = '12%';
+  const t0 = Date.now();
+  if (jobTimer) clearInterval(jobTimer);
+  jobTimer = setInterval(() => {
+    const sec = (Date.now() - t0) / 1000;
+    if (elapsed) elapsed.textContent = fmtDuration(sec);
+    const next = Math.min(stages.length - 1, Math.floor(sec / 8));
+    if (next !== stage) { stage = next; if (note) note.textContent = stages[stage]; }
+    if (fill) fill.style.width = Math.min(86, 12 + Math.floor(sec / 1.5)) + '%';
+  }, 1000);
+}
+function finishJob() {
+  if (jobTimer) { clearInterval(jobTimer); jobTimer = null; }
+  jobButtons.forEach(btn => btn.removeAttribute('aria-busy'));
+  jobButtons = [];
+  const box = document.getElementById('job-progress');
+  if (box) { box.style.display = 'none'; delete box.dataset.kind; }
+  const viewLog = document.getElementById('job-view-log');
+  if (viewLog) viewLog.style.display = 'none';
+}
 function onJob(d) {
   const map = { plan: ['btn-plan', '生成方案', 'btn-replan', '重新生成方案'],
                 code: ['btn-code', '生成代码', 'btn-recode', '重新生成代码'],
@@ -1197,14 +1425,17 @@ function onJob(d) {
     $(m[0]).disabled = true;
     $(m[0]).textContent = d.kind === 'plan' ? '生成中…' : d.kind === 'code' ? '编写中…' : '部署中…';
     if (m[2]) $(m[2]).disabled = true;
+    startJob(d.kind);
   } else if (d.state === 'done') {
     $(m[0]).disabled = false; $(m[0]).textContent = m[1];
     if (m[2]) { $(m[2]).disabled = false; $(m[2]).textContent = m[3]; }
+    finishJob();
     reload();
-    if (d.kind !== 'run') toast(d.kind === 'plan' ? '方案已生成' : '代码已生成');
+    if (d.kind !== 'run') toast({ message: d.kind === 'plan' ? '方案已生成' : '代码已生成', type: 'success' });
   } else if (d.state === 'error') {
     $(m[0]).disabled = false; $(m[0]).textContent = m[1];
     if (m[2]) { $(m[2]).disabled = false; $(m[2]).textContent = m[3]; }
+    finishJob();
     toast(d.error || '任务失败', true);
     reload();
   }
@@ -1213,22 +1444,24 @@ function onJob(d) {
 /* ---------------- 动作 ---------------- */
 async function doPlan(feedback) {
   $('btn-plan').disabled = true;
+  startJob('plan');
   try {
     await api(`/api/experiments/${EXP_ID}/plan`, { method: 'POST', body: { feedback: feedback || '' } });
-  } catch (e) { toast(e.message, true); $('btn-plan').disabled = false; }
+  } catch (e) { finishJob(); toast(e.message, true); $('btn-plan').disabled = false; }
 }
 
 async function doCode(feedback) {
   $('btn-code').disabled = true;
+  startJob('code');
   try {
     await api(`/api/experiments/${EXP_ID}/code`,
       { method: 'POST', body: { feedback: feedback || '' } });
-  } catch (e) { toast(e.message, true); $('btn-code').disabled = false; }
+  } catch (e) { finishJob(); toast(e.message, true); $('btn-code').disabled = false; }
 }
 
 function pickHost() {
   return new Promise(resolve => {
-    if (!HOSTS.length) { toast('请先到「服务器」页添加 SSH 主机', true); resolve(null); return; }
+    if (!HOSTS.length) { toast('请先到「服务器」页添加一台服务器', true); resolve(null); return; }
     if (HOSTS.length === 1) { resolve(HOSTS[0].id); return; }
     const m = document.createElement('div');
     m.style.cssText = 'position:fixed;inset:0;background:#00000030;display:flex;align-items:center;justify-content:center;z-index:200';
@@ -1255,6 +1488,7 @@ async function doRun() {
   if (!hid) return;
   const btn = $('btn-run');
   btn.disabled = true; btn.textContent = '部署中…';
+  startJob('run');
   try {
     const r = await api(`/api/experiments/${EXP_ID}/run`, { method: 'POST', body: { host_id: hid } });
     S.series = {};
@@ -1266,6 +1500,7 @@ async function doRun() {
     setStatus('uploading');
     $('charts').innerHTML = '';
   } catch (e) {
+    finishJob();
     toast(e.message, true);
     btn.disabled = false; btn.textContent = '运行实验';
   }
@@ -1300,7 +1535,11 @@ async function swapInnovation() {
   input.onchange = async () => {
     const file = input.files && input.files[0];
     if (!file) return;
-    if (!confirm(`用「${file.name}」的内容替换当前创新点？替换后建议重新生成方案。`)) return;
+    if (!await confirmDanger({
+      title: '更换创新点文稿', level: 'warn', confirmText: '替换',
+      message: `用「${file.name}」的内容替换当前创新点？替换后建议重新生成方案。`,
+      consequences: ['当前创新点文本会被覆盖']
+    })) return;
     const fd = new FormData();
     fd.append('file', file);
     try {
@@ -1334,6 +1573,20 @@ function init() {
   }
   loadMetrics().catch(() => { });
   connectSSE();
+  const sseReconnect = document.getElementById('sse-reconnect');
+  if (sseReconnect) sseReconnect.onclick = () => { if (S.reconnect) S.reconnect(); };
+  const sseViewLog = document.getElementById('sse-view-log');
+  if (sseViewLog) sseViewLog.onclick = () => {
+    const box = $('logbox');
+    if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+  const sseHardReload = document.getElementById('sse-hard-reload');
+  if (sseHardReload) sseHardReload.onclick = () => location.reload();
+  const jobViewLog = document.getElementById('job-view-log');
+  if (jobViewLog) jobViewLog.onclick = () => {
+    const box = $('logbox');
+    if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
   setInterval(tickElapsed, 1000);
   tickElapsed();
 
@@ -1348,9 +1601,21 @@ function init() {
   $('btn-edit-criteria').onclick = openCriteriaEditor;
   $('btn-swap-innov').onclick = swapInnovation;
   $('btn-plan').onclick = doPlan;
-  $('btn-replan').onclick = () => { if (confirm('重新生成会覆盖当前方案，继续？')) doPlan(); };
+  $('btn-replan').onclick = async () => {
+    if (!await confirmDanger({
+      title: '重新生成方案', level: 'warn', confirmText: '重新生成',
+      message: '这会覆盖当前方案。', consequences: ['已有的方案内容会被新版本替换', '变更前的内容会写入审计轨迹']
+    })) return;
+    doPlan();
+  };
   $('btn-code').onclick = doCode;
-  $('btn-recode').onclick = () => { if (confirm('重新生成会覆盖当前代码文件，继续？')) doCode(); };
+  $('btn-recode').onclick = async () => {
+    if (!await confirmDanger({
+      title: '重新生成代码', level: 'warn', confirmText: '重新生成',
+      message: '这会覆盖当前代码文件。', consequences: ['未保存的手工修改会丢失', '运行前会自动锁定的快照不受影响']
+    })) return;
+    doCode();
+  };
   $('btn-run').onclick = doRun;
   $('btn-save-code').onclick = () => saveCode();
   $('btn-summarize').onclick = doSummarize;
@@ -1370,9 +1635,10 @@ function init() {
   };
   $('btn-export').onclick = exportReport;
   $('btn-export-docx').onclick = exportDocx;
-  $('btn-toggle-innov').onclick = () => {
+  const toggleInnov = $('btn-toggle-innov');
+  if (toggleInnov) toggleInnov.onclick = () => {
     const b = $('innov-body');
-    b.style.display = b.style.display === 'none' ? '' : 'none';
+    if (b) b.style.display = b.style.display === 'none' ? '' : 'none';
   };
   $('log-search').oninput = e => { S.logSearch = e.target.value.trim().toLowerCase(); renderLog(); };
   $('log-filter').onchange = e => { S.logFilter = e.target.value; renderLog(); };
@@ -1386,7 +1652,12 @@ function init() {
     const b = $('logbox'); b.scrollTop = b.scrollHeight;
   };
   $('btn-stop').onclick = async () => {
-    if (!S.run || !confirm('确认停止远程实验进程？')) return;
+    if (!S.run) return;
+    if (!await confirmDanger({
+      title: '停止运行', level: 'warn', confirmText: '停止',
+      message: `将向 run #${S.run.id} 的远程进程发送停止信号。`,
+      consequences: ['已产出的指标与日志会保留', '停止状态会写入审计并记录退出码']
+    })) return;
     try { await api(`/api/runs/${S.run.id}/stop`, { method: 'POST' }); toast('已发送停止信号'); }
     catch (e) { toast(e.message, true); }
   };

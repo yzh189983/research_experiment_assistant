@@ -1,0 +1,234 @@
+{% extends "layouts/base.html" %}
+{% set active = 'projects' %}
+{% block title %}{{ project.name }} · 项目管理 · 科研实验助手{% endblock %}
+
+{% block body %}
+<div class="exp-head page-head">
+  <div>
+    <a class="tiny faint" href="/projects" style="text-decoration:none">← 返回项目列表</a>
+    <div class="eyebrow" style="margin-top:8px">Project · 项目管理</div>
+    <h1 data-i18n-raw>{{ project.name }}</h1>
+    <div class="exp-meta">
+      <span><span data-i18n="project.created">创建于</span> {{ project.created_at | timestamp }}</span>
+      <span class="badge {{ 'ok' if role == 'owner' else 'run' if role == 'editor' else 'idle' }}">{{ role }}</span>
+      {% if project.kind == 'personal' %}<span class="badge idle">个人工作区</span>{% endif %}
+      {% if project.archived %}<span class="badge warn">已归档</span>{% endif %}
+    </div>
+  </div>
+  <div class="exp-actions">
+    <button class="btn sm" type="button" id="btn-view-experiments">查看项目实验</button>
+    {% if role == 'owner' and project.kind != 'personal' %}
+    <button class="btn sm" id="btn-project-archive" data-archived="{{ project.archived }}">
+      {{ '取消归档' if project.archived else '归档项目' }}
+    </button>
+    {% endif %}
+  </div>
+</div>
+
+<div class="project-tabs detail-tabs">
+  <button class="project-tab on" data-detail-tab="overview">概览</button>
+  <button class="project-tab" data-detail-tab="members">成员</button>
+  <button class="project-tab" data-detail-tab="experiments">实验</button>
+  <button class="project-tab" data-detail-tab="discuss">讨论</button>
+  <button class="project-tab" data-detail-tab="datasets">数据集</button>
+  <button class="project-tab" data-detail-tab="gpu">资源 / 排程</button>
+  <button class="project-tab" data-detail-tab="shares">分享</button>
+</div>
+
+<section class="card detail-panel" data-detail-panel="overview">
+  <div class="sec-head"><div class="sec-title">项目概览</div><span class="eyebrow">Overview</span></div>
+  <div class="card-pad">
+    <p class="section-intro">{{ project.description or '还没有填写项目说明。' }}</p>
+    <div class="overview-stats">
+      <div class="ov-stat"><span>实验</span><b>{{ experiments|length }}</b></div>
+      <div class="ov-stat"><span>成员</span><b>{{ members|length }}</b></div>
+      <div class="ov-stat"><span>角色</span><b>{{ role }}</b></div>
+    </div>
+    {% if role == 'owner' %}
+    <div class="project-edit-form">
+      <div class="plan-label">项目设置</div>
+      <div class="project-create-fields">
+        <input type="text" id="edit-project-name" value="{{ project.name }}" placeholder="项目名称">
+        <input type="text" id="edit-project-desc" value="{{ project.description or '' }}" placeholder="项目说明">
+        <button class="btn sm" id="btn-project-save">保存修改</button>
+        {% if project.kind != 'personal' %}
+        <button class="btn sm danger" id="btn-project-delete">删除项目</button>
+        {% endif %}
+      </div>
+      <div class="tiny faint" style="margin-top:7px">删除项目不会删除实验，实验会自动回到各自的个人工作区。</div>
+    </div>
+    {% else %}
+    <div class="hint">你是此项目的 {{ role }}，只能查看和管理你有权限的内容。</div>
+    {% endif %}
+  </div>
+</section>
+
+<section class="card detail-panel" data-detail-panel="members" style="display:none">
+  <div class="sec-head"><div class="sec-title">成员与角色</div><span class="eyebrow">Members</span></div>
+  <div class="card-pad">
+    <table class="grid-table" style="width:100%">
+      <thead><tr><th>用户</th><th>项目角色</th><th>平台角色</th><th></th></tr></thead>
+      <tbody>
+        {% for m in members %}
+        <tr>
+          <td class="tiny">{{ m.username }}</td>
+          <td class="tiny mono">{{ m.role }}</td>
+          <td class="tiny faint">{{ m.global_role }}</td>
+          <td>
+            {% if role == 'owner' and m.role != 'owner' %}
+            <button class="btn ghost sm" data-member-remove="{{ m.id }}">移除</button>
+            {% else %}<span class="tiny faint">—</span>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if role == 'owner' %}
+    <div class="project-create-fields" style="margin-top:12px">
+      <input type="text" class="log-tool" id="member-username" placeholder="用户名" style="width:180px">
+      <select class="log-tool" id="member-role">
+        <option value="viewer">viewer · 只读</option>
+        <option value="editor">editor · 可改可跑，不能删</option>
+      </select>
+      <button class="btn sm" id="btn-member-add">添加 / 更新成员</button>
+    </div>
+    {% endif %}
+  </div>
+</section>
+
+<section class="card detail-panel" data-detail-panel="experiments" style="display:none">
+  <div class="sec-head"><div class="sec-title" data-i18n="project.experiments">项目内实验</div><span class="eyebrow">{{ experiments|length }} <span data-i18n="common.items">项</span></span></div>
+  {% if experiments %}
+  <div class="exp-list">
+    {% for e in experiments %}
+    <div class="exp-item">
+      <a class="exp-link" href="/exp/{{ e.id }}">
+        <div class="t">
+          <b data-i18n-raw>{{ e.title }}</b>
+          <small>No. {{ '%03d' % e.id }} · {{ e.run_count }} <span data-i18n="common.runs">次运行</span>{% if e.tags %} · {{ e.tags }}{% endif %}</small>
+        </div>
+        {{ statusBadge(e.status) | safe }}
+      </a>
+      {% if role == 'owner' %}
+      <div class="project-move">
+        <select class="log-tool" data-move-target="{{ e.id }}" aria-label="移动到项目">
+          {% for opt in projects if opt.role in ['owner', 'editor'] %}
+          <option value="{{ opt.id }}" {% if opt.id == project.id %}selected{% endif %}>{{ opt.name }}</option>
+          {% endfor %}
+        </select>
+        <button class="btn ghost sm" data-move-exp="{{ e.id }}">移动</button>
+      </div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty">这个项目还没有实验。</div>
+  {% endif %}
+</section>
+
+<section class="card detail-panel" data-detail-panel="discuss" style="display:none">
+  <div class="sec-head"><div class="sec-title">项目群聊</div><span class="eyebrow">卡卡会播报进度与结果</span></div>
+  <div class="card-pad">
+    <div class="kaka-chat" id="chat-list"><div class="tiny faint">加载中…</div></div>
+    {% if role in ['owner', 'editor'] %}
+    <div class="chat-compose-wrap">
+      <div class="chat-compose">
+        <input type="text" id="chat-input" placeholder="发消息；输入 @ 选择对象，@卡卡 可提问，例如：@卡卡 最近进展" autocomplete="off">
+        <button type="button" id="btn-chat-send">发送</button>
+      </div>
+      <div class="mention-menu" id="mention-menu" style="display:none"></div>
+    </div>
+    {% else %}
+    <div class="hint">你是 viewer，可以阅读群聊，但不能发言。</div>
+    {% endif %}
+    <div class="tiny faint" style="margin-top:8px">成员与发言权限继承项目角色；卡卡不会越权读取代码或报告。</div>
+  </div>
+</section>
+
+<section class="card detail-panel" data-detail-panel="datasets" style="display:none">
+  <div class="sec-head"><div class="sec-title">数据集资产</div><span class="eyebrow">Datasets</span></div>
+  <div class="card-pad">
+    {% if role in ['owner', 'editor'] %}
+    <div class="ds-collect">
+      <input type="text" id="ds-query" placeholder="研究任务，例如：医学 VQA 幻觉检测 / ImageNet 图像分类">
+      <input type="number" id="dsq-year-from" min="0" max="2100" placeholder="起始年" style="width:88px" title="起始年份，留空不限">
+      <span class="tiny faint">—</span>
+      <input type="number" id="dsq-year-to" min="0" max="2100" placeholder="结束年" style="width:88px" title="结束年份，留空不限">
+      <button type="button" class="btn sm" id="btn-ds-collect">让卡卡找数据集</button>
+    </div>
+    <div id="ds-candidates"></div>
+    {% else %}
+    <div class="hint">你是 viewer，只能查看数据集资产。</div>
+    {% endif %}
+    <div id="ds-list" style="margin-top:14px">加载中…</div>
+  </div>
+</section>
+
+<section class="card detail-panel" data-detail-panel="gpu" style="display:none">
+  <div class="sec-head"><div class="sec-title">服务器 GPU 资源与排程</div><span class="eyebrow">GPU Queue</span></div>
+  <div class="card-pad">
+    <p class="section-intro">在项目里登记可用 GPU，团队成员按时间段排队；卡卡会盯着空闲状态，并在项目群聊提醒下一位使用。</p>
+    {% if role in ['owner', 'editor'] %}
+    <details class="gpu-block">
+      <summary>登记 GPU 资源</summary>
+      <div class="gpu-form">
+        <select id="gpu-host"><option value="">选择服务器</option></select>
+        <input type="number" id="gpu-index" min="0" placeholder="GPU 编号" style="width:104px">
+        <input type="text" id="gpu-name" placeholder="名称，如 A100-0" style="width:150px">
+        <input type="number" id="gpu-mem" min="0" placeholder="显存 MB" style="width:108px">
+        <input type="text" id="gpu-note" placeholder="备注（可选）" style="width:170px">
+        <button type="button" class="btn sm" id="btn-gpu-add">登记</button>
+      </div>
+    </details>
+    <details class="gpu-block">
+      <summary>申请排队</summary>
+      <div class="gpu-form">
+        <select id="gpu-resource"><option value="">选择 GPU</option></select>
+        <input type="datetime-local" id="gpu-start">
+        <span class="tiny faint">至</span>
+        <input type="datetime-local" id="gpu-end">
+        <select id="gpu-exp"><option value="0">不关联实验</option>{% for e in experiments %}<option value="{{ e.id }}">{{ e.title }}</option>{% endfor %}</select>
+        <input type="text" id="gpu-res-note" placeholder="备注（可选）" style="width:150px">
+        <button type="button" class="btn sm" id="btn-gpu-book">申请</button>
+      </div>
+    </details>
+    {% else %}
+    <div class="hint">你是 viewer，只能查看资源与排程。</div>
+    {% endif %}
+    <div class="gpu-idle" id="gpu-idle"></div>
+    <h4 class="gpu-subtitle">GPU 资源</h4>
+    <div id="gpu-resources">加载中…</div>
+    <h4 class="gpu-subtitle">排队日程</h4>
+    <div id="gpu-schedule">加载中…</div>
+  </div>
+</section>
+
+<section class="card detail-panel" data-detail-panel="shares" style="display:none">
+  <div class="sec-head"><div class="sec-title">项目分享</div><span class="eyebrow">Read only</span></div>
+  <div class="card-pad">
+    {% if role in ['owner', 'editor'] %}
+    <div class="project-create-fields">
+      <input type="number" class="log-tool" id="share-ttl" value="168" title="有效期（小时）" style="width:120px">
+      <input type="number" class="log-tool" id="share-views" value="0" title="最大访问次数，0 不限" style="width:120px">
+      <input type="password" class="log-tool" id="share-pwd" placeholder="访问密码（可选）" style="width:170px">
+      <label class="tiny"><input type="checkbox" id="share-redact" style="width:auto"> 脱敏</label>
+      <button class="btn sm" id="btn-share-create">创建链接</button>
+    </div>
+    <div class="tiny faint" id="share-result" style="margin-top:8px"></div>
+    {% endif %}
+    <div id="share-list" style="margin-top:10px"></div>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+window.__PAGE__ = {
+  pid: {{ project.id }},
+  canWrite: {{ 'true' if role in ['owner', 'editor'] else 'false' }},
+  chatMembers: {{ members | selectattr('username') | map(attribute='username') | list | tojson }}
+};
+</script>
+<script src="/static/js/project.js"></script>
+{% endblock %}
