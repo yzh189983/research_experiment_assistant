@@ -1,0 +1,230 @@
+{% extends "layouts/base.html" %}
+{% set active = 'terminal' %}
+{% block title %}{{ host.name }} · 终端{% endblock %}
+
+{% block head %}
+<link rel="stylesheet" href="/static/vendor/xterm/xterm.css">
+{% endblock %}
+
+{% block body %}
+<style>
+  /* 终端页要占满视口，覆盖全局的居中留白 */
+  .wrap{max-width:none !important; padding:0 !important; padding-bottom:0 !important}
+</style>
+
+<div class="term-page">
+  <div class="term-bar">
+    <div class="term-host">
+      <span class="term-dot wait" id="conn-dot"></span>
+      <b>{{ host.name }}</b>
+      <span class="addr">{{ host.username }}@{{ host.host }}:{{ host.port }}</span>
+    </div>
+    <div class="term-actions">
+      <span class="tiny faint" id="term-status" data-i18n="terminal.signing">连接中…</span>
+      {% if read_only %}<span class="badge warn" data-i18n="terminal.readonly">只读观察</span>{% endif %}
+      <button class="btn" id="btn-side-toggle" data-i18n="terminal.sideToggle" data-i18n-title="terminal.sideToggleTitle" title="展开/收起侧边栏">侧边栏</button>
+      <button class="btn" id="btn-reconnect" data-i18n="terminal.reconnect">重连</button>
+      <button class="btn" id="btn-font-minus" data-i18n-title="terminal.fontMinus" title="缩小字号">A−</button>
+      <button class="btn" id="btn-font-plus" data-i18n-title="terminal.fontPlus" title="放大字号">A+</button>
+      <a class="btn" href="/terminal" data-i18n="terminal.switchHost">换服务器</a>
+    </div>
+  </div>
+
+  <div class="term-sess-bar">
+    <div class="term-sess-tabs" id="sess-tabs"></div>
+    <button class="sess-add" id="sess-add" data-i18n="terminal.newSession" data-i18n-title="terminal.newSessionTitle" title="新建会话">+</button>
+    <button class="sess-add ro" id="sess-add-ro" data-i18n="terminal.newSessionRo" data-i18n-title="terminal.newSessionRoTitle" title="新建只读会话">只读</button>
+    <div class="term-sess-actions">
+      <button class="btn ghost sm" id="btn-term-search" data-i18n="terminal.search" data-i18n-title="terminal.searchTitle" title="在当前会话里搜索">搜索</button>
+      <button class="btn ghost sm" id="btn-term-record" data-i18n="terminal.record" data-i18n-title="terminal.recordTitle" title="录制当前会话">录制</button>
+      <button class="btn ghost sm" id="btn-term-export" data-i18n="terminal.export" data-i18n-title="terminal.exportTitle" title="导出当前会话文本">导出</button>
+    </div>
+  </div>
+
+  <div class="term-searchbar hide" id="term-searchbar">
+    <input type="text" id="term-search-input" placeholder="在当前会话里搜索…" data-i18n-ph="terminal.searchPh">
+    <span class="tiny faint" id="term-search-count">0/0</span>
+    <button class="btn ghost sm" id="btn-search-prev" title="上一处">↑</button>
+    <button class="btn ghost sm" id="btn-search-next" title="下一处">↓</button>
+    <button class="btn ghost sm" id="btn-search-close">×</button>
+  </div>
+
+  <div class="term-body">
+    <div class="term-stack" id="term-stack"></div>
+    <div class="term-overlay hide" id="overlay">
+      <div class="msg" id="overlay-msg"></div>
+      <button class="btn" id="btn-overlay-retry" data-i18n="terminal.retry">重新连接</button>
+    </div>
+
+    <aside class="term-side" id="term-side">
+      <div class="side-top">
+        <div class="side-tabs" role="tablist" data-i18n-aria="terminal.sideTabs" aria-label="侧边栏">
+          <button type="button" role="tab" aria-selected="true" class="side-tab on" data-side-tab="stats" data-i18n="terminal.tabStats" data-i18n-title="terminal.paneStats" title="资源监控">监控</button>
+          <button type="button" role="tab" aria-selected="false" class="side-tab" data-side-tab="files" data-i18n="terminal.tabFiles" data-i18n-title="terminal.paneFiles" title="文件">文件</button>
+          <button type="button" role="tab" aria-selected="false" class="side-tab" data-side-tab="upload" data-i18n="terminal.tabUpload" data-i18n-title="terminal.paneUpload" title="文件上传">上传</button>
+          <button type="button" role="tab" aria-selected="false" class="side-tab" data-side-tab="procs" data-i18n="terminal.tabProcs" data-i18n-title="terminal.paneProcs" title="运行进程">进程</button>
+          <button type="button" role="tab" aria-selected="false" class="side-tab" data-side-tab="cmds" data-i18n="terminal.tabCmds" data-i18n-title="terminal.paneCmds" title="命令片段">命令</button>
+          <button type="button" role="tab" aria-selected="false" class="side-tab" data-side-tab="exp" data-i18n="terminal.tabExp" data-i18n-title="terminal.paneExp" title="实验联动">实验</button>
+          <button type="button" role="tab" aria-selected="false" class="side-tab" data-side-tab="env" data-i18n="terminal.tabEnv" data-i18n-title="terminal.paneEnv" title="环境快照">环境</button>
+          <button type="button" role="tab" aria-selected="false" class="side-tab" data-side-tab="fwd" data-i18n="terminal.tabFwd" data-i18n-title="terminal.paneFwd" title="端口转发">转发</button>
+          <button type="button" role="tab" aria-selected="false" class="side-tab" data-side-tab="sess" data-i18n="terminal.tabSess" data-i18n-title="terminal.paneSess" title="会话录制">会话</button>
+        </div>
+        <button type="button" class="side-close" id="btn-side-close" data-i18n-title="terminal.sideClose" data-i18n-aria="terminal.sideClose" title="收起侧边栏" aria-label="收起侧边栏">×</button>
+      </div>
+
+      <div class="side-pane on" data-side-pane="stats">
+        <div class="side-stat-head">
+          <span class="tiny faint" id="stats-time">—</span>
+          <button class="btn ghost sm" id="btn-stats-refresh" data-i18n="terminal.refresh">刷新</button>
+        </div>
+        <div class="side-stats" id="side-stats">
+          <div class="side-card">
+            <div class="side-card-title"><span data-i18n="terminal.cpu">CPU</span><b id="st-cpu-usage">—</b></div>
+            <div class="side-bar"><i id="st-cpu-bar"></i></div>
+            <div class="side-card-meta" id="st-cpu-meta">—</div>
+          </div>
+          <div class="side-card">
+            <div class="side-card-title"><span data-i18n="terminal.memory">内存</span><b id="st-mem-usage">—</b></div>
+            <div class="side-bar"><i id="st-mem-bar"></i></div>
+            <div class="side-card-meta" id="st-mem-meta">—</div>
+          </div>
+          <div class="side-card" id="st-disk-card">
+            <div class="side-card-title"><span data-i18n="terminal.disk">磁盘</span><b id="st-disk-usage">—</b></div>
+            <div class="side-bar"><i id="st-disk-bar"></i></div>
+            <div class="side-card-meta" id="st-disk-meta">—</div>
+          </div>
+          <div class="side-gpu" id="st-gpu"></div>
+        </div>
+      </div>
+
+      <div class="side-pane" data-side-pane="upload">
+        <div class="upload-drop" id="upload-drop">
+          <div class="upload-icon">↑</div>
+          <div class="upload-hint" data-i18n="terminal.uploadHint">点击选择文件，或拖拽到这里</div>
+          <div class="upload-sub" data-i18n="terminal.uploadSub">上传到主机主目录（~）</div>
+          <input type="file" id="upload-file" multiple>
+        </div>
+        <label class="upload-path-label" data-i18n="terminal.uploadPath">目标子目录（可选，相对于主目录 ~）</label>
+        <input type="text" class="upload-path" id="upload-path" placeholder="例如 datasets" data-i18n-ph="terminal.uploadPathPh">
+        <button class="btn primary upload-go" id="btn-upload" data-i18n="terminal.uploadBtn">开始上传</button>
+        <div class="upload-list" id="upload-list"></div>
+      </div>
+
+      <div class="side-pane" data-side-pane="files">
+        <div class="file-nav">
+          <button class="btn ghost sm" id="btn-file-up" title="上级目录">↑</button>
+          <span class="file-crumb" id="file-crumb">~</span>
+          <button class="btn ghost sm" id="btn-file-refresh" data-i18n="terminal.refresh">刷新</button>
+        </div>
+        <div class="file-list" id="file-list"></div>
+        <div class="file-preview hide" id="file-preview">
+          <div class="file-preview-head">
+            <span class="file-preview-name" id="file-preview-name"></span>
+            <button class="btn ghost sm" id="btn-preview-close">×</button>
+          </div>
+          <pre class="file-preview-body" id="file-preview-body"></pre>
+        </div>
+      </div>
+
+      <div class="side-pane" data-side-pane="procs">
+        <div class="side-stat-head">
+          <span class="tiny faint" id="procs-time">—</span>
+          <button class="btn ghost sm" id="btn-procs-refresh" data-i18n="terminal.refresh">刷新</button>
+        </div>
+        <div class="proc-list" id="proc-list"></div>
+      </div>
+
+      <div class="side-pane" data-side-pane="cmds">
+        <div class="ask-box">
+          <div class="cmd-section-title" data-i18n="terminal.askTitle">问卡卡</div>
+          <textarea id="ask-q" rows="2" placeholder="例如：哪张卡现在空着 / 统计当前目录最大的文件" data-i18n-ph="terminal.askPh"></textarea>
+          <div class="ask-actions">
+            <button class="btn primary sm" id="btn-ask" data-i18n="terminal.askBtn">生成命令</button>
+            <button class="btn ghost sm" id="btn-ask-clear" data-i18n="terminal.askClear">清空</button>
+          </div>
+          <div class="ask-result hide" id="ask-result"></div>
+        </div>
+        <div class="cmd-section-title" data-i18n="terminal.builtinCmds">常用命令</div>
+        <div class="cmd-list" id="cmd-builtin"></div>
+        <div class="cmd-section-title" data-i18n="terminal.customCmds">自定义命令</div>
+        <div class="cmd-list" id="cmd-custom"></div>
+        <div class="cmd-add">
+          <input type="text" id="cmd-new-label" placeholder="名称" data-i18n-ph="terminal.cmdNamePh">
+          <input type="text" id="cmd-new-value" placeholder="命令" data-i18n-ph="terminal.cmdValuePh">
+          <button class="btn ghost sm" id="btn-cmd-add" data-i18n="terminal.cmdAdd">添加</button>
+        </div>
+      </div>
+
+      <div class="side-pane" data-side-pane="exp">
+        <div class="side-stat-head">
+          <span class="tiny faint" id="exp-time">—</span>
+          <a class="side-all-link" href="/" target="_blank" rel="noopener"
+             data-i18n="terminal.allExps" title="在工作台查看全部实验">全部实验 ↗</a>
+          <button class="btn ghost sm" id="btn-exp-refresh" data-i18n="terminal.refresh">刷新</button>
+        </div>
+        <div class="exp-list" id="exp-list"></div>
+        <div class="log-panel hide" id="log-panel">
+          <div class="log-head">
+            <span class="log-title" id="log-title">run.log</span>
+            <span class="log-flag" id="log-flag"></span>
+          </div>
+          <div class="log-tools">
+            <input type="text" id="log-kw" placeholder="高亮关键字" data-i18n-ph="terminal.logKwPh">
+            <button class="btn ghost sm" id="btn-log-pause" data-i18n="terminal.logPause">暂停</button>
+            <button class="btn ghost sm" id="btn-log-close">×</button>
+          </div>
+          <pre class="log-body" id="log-body"></pre>
+        </div>
+      </div>
+
+      <div class="side-pane" data-side-pane="env">
+        <div class="env-actions">
+          <input type="text" id="env-label" placeholder="快照备注（可空）" data-i18n-ph="terminal.envLabelPh">
+          <button class="btn primary sm" id="btn-env-snap" data-i18n="terminal.envSnap">抓取环境</button>
+        </div>
+        <div class="env-compare hide" id="env-compare">
+          <span class="tiny" id="env-compare-tip"></span>
+          <button class="btn ghost sm" id="btn-env-diff" data-i18n="terminal.envDiff">对比</button>
+          <button class="btn ghost sm" id="btn-env-cancel">×</button>
+        </div>
+        <div class="env-diff hide" id="env-diff"></div>
+        <div class="env-list" id="env-list"></div>
+      </div>
+
+      <div class="side-pane" data-side-pane="fwd">
+        <div class="fwd-form">
+          <label class="f-label" data-i18n="terminal.fwdRemote">远程端口</label>
+          <input type="number" id="fwd-remote" placeholder="6006" min="1" max="65535">
+          <div class="fwd-known hide" id="fwd-known"></div>
+          <label class="f-label" data-i18n="terminal.fwdLocal">本地端口（留空自动分配）</label>
+          <input type="number" id="fwd-local" placeholder="自动" min="1024" max="65535">
+          <button class="btn primary sm" id="btn-fwd-add" data-i18n="terminal.fwdAdd">开始转发</button>
+          <div class="fwd-tip" data-i18n="terminal.fwdTip">只监听本机 127.0.0.1：远端 TensorBoard / Jupyter 可直接在本机浏览器打开。</div>
+        </div>
+        <div class="fwd-known-title" data-i18n="terminal.fwdKnownTitle">常见端口（点击填入）</div>
+        <div class="fwd-chips" id="fwd-chips"></div>
+        <div class="fwd-list" id="fwd-list"></div>
+      </div>
+
+      <div class="side-pane" data-side-pane="sess">
+        <div class="sess-search">
+          <input type="text" id="rec-q" placeholder="搜索录制内容（关键字）" data-i18n-ph="terminal.recSearchPh">
+          <button class="btn ghost sm" id="btn-rec-search" data-i18n="terminal.recSearch">搜索</button>
+        </div>
+        <div class="rec-list" id="rec-list"></div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script>
+window.__HOST__ = {{ host | tojson }};
+window.__READ_ONLY__ = {{ 'true' if read_only else 'false' }};
+</script>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/vendor/xterm/xterm.js"></script>
+<script src="/static/vendor/xterm/addon-fit.js"></script>
+<script src="/static/js/terminal.js"></script>
+{% endblock %}

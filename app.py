@@ -27,6 +27,8 @@ import config
 from core import (ai_eval, ai_tools, auth, bus, coder, crypto, db, extract,
                   gitlineage, github, kaka, llm, mail, monitor, planner, report, ssh_runner,
                   stats as stats_mod, summarizer, terminal, workspace)
+from core.ai import term_ask
+from core.execution import portforward, recorder
 from web.blueprints import api_bp
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -409,7 +411,7 @@ def login_page():
                 auth.login_user(user["id"], remember=bool(request.form.get("remember")))
                 return redirect(_safe_next(nxt))
             error = "用户名或密码错误"
-    return render_template("login.html", error=error, mode=mode,
+    return render_template("auth/login.html", error=error, mode=mode,
                            next=request.args.get("next", ""),
                            can_register=_registration_enabled(),
                            password_reset_enabled=mail.is_enabled())
@@ -492,7 +494,7 @@ def register_page():
             if not error:
                 auth.login_user(uid)
                 return redirect(_safe_next(nxt))
-    return render_template("register.html", error=error, next=nxt,
+    return render_template("auth/register.html", error=error, next=nxt,
                            password_reset_enabled=mail.is_enabled())
 
 
@@ -526,7 +528,7 @@ def forgot_password_page():
                 app.logger.warning("password reset requested for uid=%s", user["id"])
         # 无论邮箱是否存在都显示同一句话，防止账号枚举
         sent = not error
-    return render_template("forgot_password.html", error=error, sent=sent)
+    return render_template("auth/forgot_password.html", error=error, sent=sent)
 
 
 @app.route("/reset-password/<token>", methods=["GET", "POST"])
@@ -550,7 +552,7 @@ def reset_password_page(token):
                                api_token_hash="", token_salt="")
                 app.logger.warning("password reset succeeded for uid=%s", uid)
                 return redirect(url_for("login_page"))
-    return render_template("reset_password.html", error=error, token=token)
+    return render_template("auth/reset_password.html", error=error, token=token)
 
 
 # ---------------- 页面 ----------------
@@ -559,7 +561,7 @@ def reset_password_page(token):
 @auth.login_required
 def home_page():
     _set_active("home")
-    return render_template("home.html")
+    return render_template("workspace/home.html")
 
 
 @app.route("/")
@@ -574,7 +576,7 @@ def index():
              "hosts": len(db.list_hosts())}
     recent = db.recent_runs(8)
     failed = [r for r in recent if r["status"] in ("failed", "lost", "stopped")]
-    return render_template("index.html", experiments=exps,
+    return render_template("workspace/index.html", experiments=exps,
                            hosts=db.list_hosts(), stats=stats,
                            recent_runs=recent, failed_runs=failed,
                            timeline=db.global_timeline(30),
@@ -596,7 +598,7 @@ def projects_page():
         d["experiments"] = db.list_experiments(project_id=p["id"],
                                                 include_archived_projects=True)
         enriched.append(d)
-    return render_template("projects.html", projects=enriched,
+    return render_template("workspace/projects.html", projects=enriched,
                            show_archived=show_archived, all_users=db.list_users())
 
 
@@ -607,7 +609,7 @@ def project_detail_page(pid):
     own_project_or_404(pid)
     project = db.get_project(pid)
     return render_template(
-        "project.html",
+        "workspace/project.html",
         project=project,
         role=db.get_project_role(pid),
         members=db.list_project_members(pid),
@@ -655,7 +657,7 @@ def exp_page(eid):
         "server_now": db.now(),
     }
     observe_token = auth.make_observe_token(g._auth_user["id"], eid)
-    return render_template("experiment.html", exp=exp, hosts=db.list_hosts(),
+    return render_template("experiment/experiment.html", exp=exp, hosts=db.list_hosts(),
                            llm_ok=llm.is_configured(), boot=boot,
                            perm=perm, project=project,
                            observe_token=observe_token)
@@ -670,7 +672,7 @@ def report_page(eid):
     data = report.build(eid)
     if data is None:
         abort(404)
-    return render_template("report.html", r=data,
+    return render_template("experiment/report.html", r=data,
                            md=report.markdown(data),
                            process=report.process_summary(data.get("audits")))
 
@@ -716,7 +718,7 @@ def observe_page(token):
         if pwd_ok:
             db.incr_share_views(share["id"])
         experiments = db.list_experiments(project_id=pid, include_archived_projects=True)
-        return render_template("project_observe.html", project=project,
+        return render_template("experiment/project_observe.html", project=project,
                                experiments=experiments, share=share, pwd_ok=pwd_ok,
                                token=token, redact=bool(share and share["redact"]))
 
@@ -738,7 +740,7 @@ def observe_page(token):
         db.add_audit(eid, "share", "访问分享链接",
                      {"token": token, "redact": redact},
                      decision="已查看", uid=uid)
-    return render_template("observe.html", exp=exp,
+    return render_template("experiment/observe.html", exp=exp,
                            owner=owner["username"] if owner else "未知",
                            runs=runs, latest=latest,
                            summary=json.loads(latest["summary_json"]) if
@@ -835,7 +837,7 @@ def _host_activity_by_host():
 @auth.login_required
 def hosts_page():
     _set_active("hosts")
-    return render_template("hosts.html", hosts=db.list_hosts(),
+    return render_template("servers/hosts.html", hosts=db.list_hosts(),
                            active_by_host=_host_activity_by_host())
 
 
@@ -843,7 +845,7 @@ def hosts_page():
 @auth.login_required
 def terminal_index():
     _set_active("terminal")
-    return render_template("terminal_index.html", hosts=db.list_hosts(),
+    return render_template("servers/terminal_index.html", hosts=db.list_hosts(),
                            active_host=None)
 
 
@@ -857,7 +859,7 @@ def terminal_page(hid):
     # 只给前端展示用字段，别把密码/私钥路径带到页面上
     safe = {k: host.get(k) for k in ("id", "name", "host", "port", "username",
                                      "workdir", "python_bin", "gpu")}
-    return render_template("terminal.html", host=safe, hosts=db.list_hosts(),
+    return render_template("servers/terminal.html", host=safe, hosts=db.list_hosts(),
                            read_only=False)
 
 
@@ -870,7 +872,7 @@ def terminal_observe_page(hid):
         return redirect(url_for("terminal_index"))
     safe = {k: host.get(k) for k in ("id", "name", "host", "port", "username",
                                      "workdir", "python_bin", "gpu")}
-    return render_template("terminal.html", host=safe, hosts=db.list_hosts(),
+    return render_template("servers/terminal.html", host=safe, hosts=db.list_hosts(),
                            read_only=True)
 
 
@@ -886,7 +888,7 @@ def settings_page():
     uid = g._auth_user["id"]
     storage_cfg = cfg.get("storage") or {}
     mail_cfg = cfg.get("mail") or {}
-    return render_template("settings.html", cfg=cfg,
+    return render_template("account/settings.html", cfg=cfg,
                            api_key_masked=config.mask_secret(cfg["llm"]["api_key"]),
                            has_key=bool(cfg["llm"]["api_key"]),
                            storage_cfg=storage_cfg,
@@ -914,7 +916,7 @@ def profile_page():
             if t.strip()]
     links = {k: _safe_url(profile.get(k)) for k in ("scholar", "github", "website")}
     filled = sum(1 for k in _PROFILE_FIELDS if str(profile.get(k) or "").strip())
-    return render_template("profile.html", profile=profile, tags=tags, links=links,
+    return render_template("account/profile.html", profile=profile, tags=tags, links=links,
                            filled=filled, total=len(_PROFILE_FIELDS))
 
 
@@ -1407,6 +1409,28 @@ def api_audits(eid):
     return jsonify(db.list_audits(eid, 200))
 
 
+@api_bp.post("/api/audit")
+def api_audit_ui():
+    """记录前端交互确认/撤销等人环动作，遵循实验归属校验。"""
+    body = request.get_json(silent=True) or {}
+    eid = body.get("experiment_id")
+    eid = int(eid) if eid else None
+    detail = body.get("detail") or {}
+    if not isinstance(detail, dict):
+        detail = {"value": str(detail)[:500]}
+    if eid:
+        own_exp_or_404(eid, "write")
+    db.add_audit(
+        experiment_id=eid,
+        stage="ui",
+        action=str(body.get("action") or "ui_action")[:80],
+        detail=detail,
+        decision=str(body.get("decision") or "")[:500],
+        actor="web",
+    )
+    return jsonify({"ok": True})
+
+
 @api_bp.get("/api/experiments/<int:eid>/usage")
 def api_exp_usage(eid):
     own_exp_or_404(eid, "read")
@@ -1828,6 +1852,8 @@ def ws_terminal(ws, hid):
     cols = request.args.get("cols", type=int) or 120
     rows = request.args.get("rows", type=int) or 32
     term_cfg = _BOOT_CFG["terminal"]
+    rec = None          # T-12 录制器，可由前端控制帧随时开关
+    rec_title = ""
     idle_timeout = max(30, int(term_cfg.get("idle_timeout_sec", 900)))
     max_seconds = max(60, int(term_cfg.get("max_seconds", 14400)))
     last_seen = started_at = time.time()
@@ -1873,6 +1899,17 @@ def ws_terminal(ws, hid):
                 except Exception as e:
                     reason = f"send failed: {type(e).__name__}: {e}"
                     break
+                if rec is not None:
+                    rec.write(data)
+                    if rec.stopped:
+                        try:
+                            ws.send(json.dumps({"type": "record", "recording": False,
+                                                "reason": rec.stop_reason,
+                                                "bytes": rec.bytes, "frames": rec.frames},
+                                               ensure_ascii=False))
+                        except Exception:
+                            pass
+                        rec = None
             if ended:
                 reason = "remote shell ended"
                 try:
@@ -1915,6 +1952,25 @@ def ws_terminal(ws, hid):
                         sess.send(obj.get("data") or "")
                     elif t == "resize":
                         sess.resize(obj.get("cols"), obj.get("rows"))
+                    elif t == "record":
+                        want = bool(obj.get("on"))
+                        if want and rec is None:
+                            rec_title = str(obj.get("title") or sess.host["name"])[:120]
+                            rec = recorder.TerminalRecorder(
+                                u["id"], hid, title=rec_title, read_only=read_only)
+                        elif not want and rec is not None:
+                            rec.stop("用户停止")
+                            rec = None
+                        try:
+                            ws.send(json.dumps(
+                                {"type": "record",
+                                 "recording": bool(rec),
+                                 "bytes": rec.bytes if rec else 0,
+                                 "frames": rec.frames if rec else 0,
+                                 "limit": recorder.MAX_BYTES},
+                                ensure_ascii=False))
+                        except Exception:
+                            pass
                     elif t == "ping":
                         try:
                             ws.send(json.dumps({"type": "pong"}))
@@ -1928,6 +1984,11 @@ def ws_terminal(ws, hid):
         traceback.print_exc()
     finally:
         print(f"[ws-term] closed host={hid} ({reason})", flush=True)
+        if rec is not None:
+            try:
+                rec.stop("会话结束")
+            except Exception:
+                pass
         sess.close()
 
 
@@ -2094,6 +2155,636 @@ def api_terminal_ticket(hid):
     read_only = bool(body.get("read_only"))
     ticket, expires_at = db.issue_terminal_ticket(u["id"], hid, ttl, read_only)
     return jsonify({"ticket": ticket, "expires_at": expires_at, "read_only": read_only})
+
+
+@api_bp.get("/api/terminal/<int:hid>/stats")
+def api_terminal_stats(hid):
+    """终端侧边栏：采集该主机的 CPU / 内存 / 磁盘 / GPU 快照。"""
+    own_host_or_404(hid)
+    host = db.get_host(hid, include_secrets=True)
+    try:
+        info = ssh_runner.system_stats(host)
+        return jsonify({"ok": True, "stats": info, "collected_at": db.now()})
+    except Exception as e:
+        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+
+
+@api_bp.get("/api/terminal/<int:hid>/experiments")
+def api_terminal_experiments(hid):
+    """T-05：该主机上跑过的实验与运行记录，供终端并行看实验用。"""
+    own_host_or_404(hid)
+    u = auth.current_user()
+    limit = min(50, max(1, request.args.get("limit", type=int) or 15))
+    return jsonify({
+        "ok": True,
+        "experiments": db.list_host_experiments(hid, u["id"], limit=limit),
+        "runs": db.list_runs_by_host(hid, u["id"], limit=limit),
+    })
+
+
+@api_bp.get("/api/runs/<int:rid>/log")
+def api_run_log(rid):
+    """T-06：日志尾随，按字节 offset 增量读取远端 run.log。"""
+    u = auth.current_user()
+    run = db.get_run(rid, u["id"])
+    if not run:
+        return jsonify({"ok": False, "error": "运行记录不存在或无权限"}), 404
+    own_host_or_404(run["host_id"])
+    name = request.args.get("name") or "run.log"
+    if not re.fullmatch(r"[\w.\-]{1,64}", name):
+        return jsonify({"ok": False, "error": "日志文件名不合法"}), 400
+    offset = max(0, request.args.get("offset", type=int) or 0)
+    host = db.get_host(run["host_id"], include_secrets=True)
+    try:
+        text, new_offset, size, exists = ssh_runner.tail_log(
+            host, run.get("remote_dir") or "", name, offset)
+    except Exception as e:
+        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+    return jsonify({
+        "ok": True, "text": text, "offset": new_offset, "size": size, "exists": exists,
+        "run": {"id": run["id"], "status": run["status"], "experiment_id": run["experiment_id"],
+                "remote_dir": run.get("remote_dir") or ""},
+    })
+
+
+@api_bp.get("/api/terminal/<int:hid>/gpu-processes")
+def api_terminal_gpu_processes(hid):
+    """T-07：GPU 上到底在跑谁的进程（含 PID / 显存占用）。"""
+    own_host_or_404(hid)
+    host = db.get_host(hid, include_secrets=True)
+    try:
+        res = ssh_runner.gpu_processes(host)
+    except Exception as e:
+        return jsonify({"ok": False, "gpus": [], "error": crypto.redact(str(e))}), 200
+    return jsonify(res)
+
+
+@api_bp.post("/api/terminal/<int:hid>/env-snapshot")
+def api_env_snapshot_create(hid):
+    """T-08：抓一次环境快照并入库（python / pip / conda / CUDA / 系统）。"""
+    own_host_or_404(hid)
+    u = auth.current_user()
+    host = db.get_host(hid, include_secrets=True)
+    body = request.get_json(silent=True) or {}
+    try:
+        facts = ssh_runner.env_facts(host)
+    except Exception as e:
+        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+    label = str(body.get("label") or "").strip()[:80] or time.strftime("%Y-%m-%d %H:%M")
+    sid = db.add_env_snapshot(
+        hid, u["id"], experiment_id=body.get("experiment_id"), run_id=body.get("run_id"),
+        label=label, **facts)
+    snap = db.get_env_snapshot(sid, u["id"])
+    return jsonify({"ok": True, "id": sid, "snapshot": _env_snapshot_brief(snap),
+                    "packages": len([x for x in (facts.get("pip_freeze") or "").splitlines() if x.strip()])})
+
+
+def _env_snapshot_brief(snap):
+    if not snap:
+        return None
+    pip = [x for x in (snap.get("pip_freeze") or "").splitlines() if x.strip()]
+    conda = [x for x in (snap.get("conda_list") or "").splitlines() if x.strip()]
+    return {
+        "id": snap["id"], "host_id": snap["host_id"], "label": snap.get("label") or "",
+        "python_version": snap.get("python_version") or "",
+        "cuda_info": snap.get("cuda_info") or "", "os_info": snap.get("os_info") or "",
+        "pip_count": len(pip), "conda_count": len(conda),
+        "created_at": snap.get("created_at"),
+    }
+
+
+@api_bp.get("/api/terminal/<int:hid>/env-snapshots")
+def api_env_snapshot_list(hid):
+    own_host_or_404(hid)
+    u = auth.current_user()
+    rows = db.list_env_snapshots(hid, u["id"], limit=50)
+    return jsonify({"ok": True, "snapshots": rows})
+
+
+@api_bp.get("/api/env-snapshots/<int:sid>")
+def api_env_snapshot_get(sid):
+    u = auth.current_user()
+    snap = db.get_env_snapshot(sid, u["id"])
+    if not snap:
+        return jsonify({"ok": False, "error": "快照不存在"}), 404
+    return jsonify({"ok": True, "snapshot": snap, "brief": _env_snapshot_brief(snap)})
+
+
+@api_bp.delete("/api/env-snapshots/<int:sid>")
+def api_env_snapshot_delete(sid):
+    u = auth.current_user()
+    if not db.get_env_snapshot(sid, u["id"]):
+        return jsonify({"ok": False, "error": "快照不存在"}), 404
+    db.delete_env_snapshot(sid, u["id"])
+    return jsonify({"ok": True})
+
+
+@api_bp.get("/api/env-snapshots/<int:sid>/export")
+def api_env_snapshot_export(sid):
+    """导出 requirements.txt / environment.yml / 原始文本。"""
+    u = auth.current_user()
+    snap = db.get_env_snapshot(sid, u["id"])
+    if not snap:
+        abort(404)
+    fmt = (request.args.get("format") or "requirements").lower()
+    if fmt in ("yml", "yaml", "conda"):
+        body = (snap.get("conda_list") or "").strip() + "\n"
+        if not body.strip():
+            body = "# 该主机没有 conda，或采集时 conda list 不可用\n"
+        name = f"environment-{sid}.yml"
+        mime = "text/yaml"
+        if not body.startswith("name:") and not body.startswith("channels:"):
+            body = "# conda list --export\n" + body
+    elif fmt in ("txt", "raw"):
+        body = "\n".join(x for x in [
+            f"# 环境快照 #{sid}  {snap.get('label') or ''}",
+            f"# 采集时间：{time.strftime('%Y-%m-%d %H:%M', time.localtime(snap.get('created_at') or 0))}",
+            f"# Python：{snap.get('python_version') or '未知'}",
+            f"# CUDA/驱动：{snap.get('cuda_info') or '未知'}",
+            f"# 系统：{snap.get('os_info') or '未知'}",
+            "", "## pip freeze", (snap.get("pip_freeze") or "").strip(),
+            "", "## conda list --export", (snap.get("conda_list") or "").strip(),
+        ] if x is not None) + "\n"
+        name = f"env-snapshot-{sid}.txt"
+        mime = "text/plain"
+    else:
+        body = (snap.get("pip_freeze") or "").strip() + "\n"
+        name = f"requirements-{sid}.txt"
+        mime = "text/plain"
+    return Response(body, mimetype=mime, headers={
+        "Content-Disposition": f"attachment; filename=\"{name}\""})
+
+
+@api_bp.get("/api/env-snapshots/diff")
+def api_env_snapshot_diff():
+    """两次快照的依赖差异：新增 / 移除 / 版本变化。"""
+    u = auth.current_user()
+    try:
+        a_id = int(request.args.get("a") or 0)
+        b_id = int(request.args.get("b") or 0)
+    except ValueError:
+        return jsonify({"ok": False, "error": "参数不合法"}), 400
+    a = db.get_env_snapshot(a_id, u["id"]) if a_id else None
+    b = db.get_env_snapshot(b_id, u["id"]) if b_id else None
+    if not a or not b:
+        return jsonify({"ok": False, "error": "快照不存在"}), 404
+
+    def pack(snap):
+        out = {}
+        for ln in (snap.get("pip_freeze") or "").splitlines():
+            ln = ln.strip()
+            if not ln or ln.startswith("#"):
+                continue
+            name, _, ver = ln.partition("==")
+            out[name.lower()] = (name, ver)
+        return out
+
+    pa, pb = pack(a), pack(b)
+    added = [pb[k][0] + ("==" + pb[k][1] if pb[k][1] else "") for k in pb if k not in pa]
+    removed = [pa[k][0] + ("==" + pa[k][1] if pa[k][1] else "") for k in pa if k not in pb]
+    changed = [{"name": pa[k][0], "from": pa[k][1], "to": pb[k][1]}
+               for k in pa if k in pb and pa[k][1] != pb[k][1]]
+    return jsonify({"ok": True, "added": sorted(added), "removed": sorted(removed),
+                    "changed": changed, "a": _env_snapshot_brief(a),
+                    "b": _env_snapshot_brief(b)})
+
+
+# ---------- T-10 端口转发 ----------
+
+@api_bp.get("/api/terminal/<int:hid>/forwards")
+def api_forwards_list(hid):
+    own_host_or_404(hid)
+    u = auth.current_user()
+    return jsonify({"ok": True, "items": portforward.manager().list(uid=u["id"], host_id=hid)})
+
+
+@api_bp.post("/api/terminal/<int:hid>/forwards")
+def api_forwards_create(hid):
+    """把远端端口映射到本机 127.0.0.1，方便开 TensorBoard / Jupyter。"""
+    own_host_or_404(hid)
+    u = auth.current_user()
+    body = request.get_json(silent=True) or {}
+    host = db.get_host(hid, include_secrets=True)
+    try:
+        info = portforward.manager().start(
+            host,
+            remote_port=body.get("remote_port"),
+            remote_host=str(body.get("remote_host") or "127.0.0.1").strip(),
+            local_port=body.get("local_port") or 0,
+            uid=u["id"])
+    except portforward.ForwardError as e:
+        return jsonify({"ok": False, "error": str(e)}), 200
+    except Exception as e:
+        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+    return jsonify({"ok": True, "item": info})
+
+
+@api_bp.post("/api/terminal/<int:hid>/forwards/<fid>/probe")
+def api_forwards_probe(hid, fid):
+    """重新识别转发目标的服务入口（如 Jupyter 的 /jupyter/?token=），让链接能直接打开。"""
+    own_host_or_404(hid)
+    u = auth.current_user()
+    try:
+        info = portforward.manager().probe(fid, uid=u["id"])
+    except portforward.ForwardError as e:
+        return jsonify({"ok": False, "error": str(e)}), 200
+    except Exception as e:
+        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+    return jsonify({"ok": True, "item": info})
+
+
+@api_bp.delete("/api/terminal/<int:hid>/forwards/<fid>")
+def api_forwards_stop(hid, fid):
+    own_host_or_404(hid)
+    u = auth.current_user()
+    try:
+        portforward.manager().stop(fid, u["id"])
+    except portforward.ForwardError as e:
+        return jsonify({"ok": False, "error": str(e)}), 200
+    return jsonify({"ok": True})
+
+
+# ---------- T-11 自然语言转命令 ----------
+
+@api_bp.post("/api/terminal/<int:hid>/ask-command")
+def api_terminal_ask_command(hid):
+    """只生成命令、不执行；返回解释、备选与本地危险扫描结果。"""
+    own_host_or_404(hid)
+    u = auth.current_user()
+    body = request.get_json(silent=True) or {}
+    question = str(body.get("question") or "").strip()
+    if not question:
+        return jsonify({"ok": False, "error": "先说一下你想干什么"}), 400
+    if len(question) > 1000:
+        return jsonify({"ok": False, "error": "问题太长了，精简到 1000 字以内"}), 400
+    if not term_ask.ready():
+        return jsonify({"ok": False, "need_llm": True,
+                        "error": "还没有配置模型 API Key（主模型或卡卡），先到「设置」里填一个再问"}), 200
+    host = db.get_host(hid, include_secrets=True)
+    ctx = body.get("context") if isinstance(body.get("context"), dict) else None
+    try:
+        res = term_ask.ask(question, host=host, context=ctx)
+    except llm.LLMError as e:
+        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+    except Exception as e:
+        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+    _record_llm_usage("terminal_ask", None)
+    return jsonify({"ok": True, **res})
+
+
+# ---------- T-12 会话录制与历史检索 ----------
+
+@api_bp.get("/api/terminal/recordings")
+def api_term_recordings():
+    u = auth.current_user()
+    q = (request.args.get("q") or "").strip()
+    hid = request.args.get("host_id", type=int)
+    return jsonify({"ok": True, "q": q,
+                    "items": recorder.search_recordings(u["id"], q, hid, limit=40)})
+
+
+@api_bp.get("/api/terminal/recordings/<int:rid>/text")
+def api_term_recording_text(rid):
+    """读录制正文；带 q 时只回匹配行（附行号），便于在历史里搜报错。"""
+    u = auth.current_user()
+    rec = db.get_term_recording(rid, u["id"])
+    if not rec:
+        return jsonify({"ok": False, "error": "录制不存在"}), 404
+    text = recorder.to_text(rec["path"])
+    q = (request.args.get("q") or "").strip().lower()
+    if q:
+        hits = [{"line": i, "text": ln[:400]}
+                for i, ln in enumerate(text.splitlines(), 1) if q in ln.lower()]
+        return jsonify({"ok": True, "q": q, "hits": hits[:200], "total": len(hits)})
+    return jsonify({"ok": True, "text": text[-400000:]})
+
+
+@api_bp.get("/api/terminal/recordings/<int:rid>/download")
+def api_term_recording_download(rid):
+    u = auth.current_user()
+    rec = db.get_term_recording(rid, u["id"])
+    if not rec:
+        abort(404)
+    text = recorder.to_text(rec["path"])
+    name = f"term-{rec['host_id']}-{rid}.txt"
+    return Response(text, mimetype="text/plain", headers={
+        "Content-Disposition": f"attachment; filename=\"{name}\""})
+
+
+@api_bp.delete("/api/terminal/recordings/<int:rid>")
+def api_term_recording_delete(rid):
+    u = auth.current_user()
+    rec = db.get_term_recording(rid, u["id"])
+    if not rec:
+        return jsonify({"ok": False, "error": "录制不存在"}), 404
+    try:
+        os.remove(rec["path"])
+    except OSError:
+        pass
+    db.delete_term_recording(rid, u["id"])
+    return jsonify({"ok": True})
+
+
+@api_bp.post("/api/terminal/<int:hid>/upload")
+def api_terminal_upload(hid):
+    """终端侧边栏：上传一个或多个本地文件到该主机。
+
+    目标子目录相对用户主目录（~）解析：填 test 即传到 ~/test，
+    与用户在同一个终端里 cd test 看到的路径一致。走 SFTP 断点续传。
+    """
+    own_host_or_404(hid)
+    host = db.get_host(hid, include_secrets=True)
+    files = [f for f in request.files.getlist("file") if f and f.filename]
+    if not files:
+        return jsonify({"ok": False, "error": "没有选择文件"}), 400
+
+    import posixpath
+    import tempfile
+    subdir = (request.form.get("path") or "").strip().strip("/")
+    # 逐段过滤，禁止 .. / 绝对路径穿越
+    parts = [seg for seg in subdir.split("/") if seg and seg not in (".", "..")]
+
+    uploaded = []
+    tmp_paths = []
+    try:
+        # 终端文件上传放宽到单批 512MB
+        app.config["MAX_CONTENT_LENGTH"] = 512 * 1024 * 1024
+        client = ssh_runner.get_cached_client(host)
+        sftp = client.open_sftp()
+        try:
+            # 目标基准为用户主目录 ~；让远端 shell 展开 $HOME 并建目录，再取绝对路径供 SFTP 使用
+            import shlex
+            target = "$HOME" + (("/" + "/".join(shlex.quote(x) for x in parts)) if parts else "")
+            ssh_runner.run(client, 'mkdir -p "' + target.replace('"', "") + '"', timeout=15)
+            code, out, _ = ssh_runner.run(client, 'cd "' + target.replace('"', "") + '" && pwd', timeout=15)
+            remote_dir = out.strip() if code == 0 and out.strip() else target
+            for f in files:
+                name = os.path.basename(f.filename.replace("\\", "/"))
+                if not name or name in (".", ".."):
+                    continue
+                fd, local_path = tempfile.mkstemp(prefix="rekit-up-")
+                os.close(fd)
+                tmp_paths.append(local_path)
+                f.save(local_path)
+                remote_path = posixpath.join(remote_dir, name)
+                ssh_runner.upload_file(sftp, local_path, remote_path)
+                uploaded.append({"name": name, "path": remote_path,
+                                 "size": os.path.getsize(local_path)})
+        finally:
+            sftp.close()
+        return jsonify({"ok": True, "files": uploaded, "dir": remote_dir})
+    except Exception as e:
+        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+    finally:
+        app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024
+        for p in tmp_paths:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+# ---------------- 终端侧边栏：文件浏览器 / 进程管理（T-01~T-03） ----------------
+def _term_resolve_path(client, sftp, subdir):
+    """把相对子目录安全解析为 home 下的绝对路径，防止 .. / 符号链接穿越。
+
+    返回 (home, target)；越界抛 ValueError。
+    """
+    import posixpath
+    _, out, _ = ssh_runner.run(client, 'printf %s "$HOME"', timeout=10)
+    home = (out or "").strip() or "/root"
+    parts = [seg for seg in (subdir or "").split("/") if seg and seg not in (".", "..")]
+    target = posixpath.join(home, *parts) if parts else home
+    target = posixpath.normpath(target)
+    # realpath 校验（防符号链接逃逸）
+    try:
+        real = sftp.normalize(target)
+    except IOError:
+        real = target
+    if real != home and not real.startswith(home.rstrip("/") + "/"):
+        raise ValueError("路径超出主目录范围")
+    return home, real
+
+
+def _term_safe_name(name):
+    """文件名合法性：禁止斜杠、空、. 与 ..。"""
+    import os as _os
+    n = _os.path.basename((name or "").replace("\\", "/"))
+    return n if n and n not in (".", "..") else None
+
+
+@api_bp.get("/api/terminal/<int:hid>/files")
+def api_terminal_files(hid):
+    """列目录；path 相对主目录，空为主目录。"""
+    import stat
+    own_host_or_404(hid)
+    host = db.get_host(hid, include_secrets=True)
+    subdir = request.args.get("path", "")
+    sftp = None
+    try:
+        client = ssh_runner.get_cached_client(host)
+        sftp = client.open_sftp()
+        home, target = _term_resolve_path(client, sftp, subdir)
+        entries = []
+        for attr in sftp.listdir_attr(target):
+            name = attr.filename
+            if name in (".", ".."):
+                continue
+            mode = attr.st_mode or 0
+            entries.append({
+                "name": name,
+                "dir": bool(stat.S_ISDIR(mode)),
+                "size": int(attr.st_size or 0),
+                "mtime": int(attr.st_mtime or 0),
+            })
+        entries.sort(key=lambda x: (not x["dir"], x["name"].lower()))
+        return jsonify({"ok": True, "home": home, "path": target, "entries": entries})
+    except Exception as e:
+        return jsonify({"ok": False, "error": crypto.redact(str(e)), "entries": []}), 200
+    finally:
+        if sftp:
+            try:
+                sftp.close()
+            except Exception:
+                pass
+
+
+@api_bp.get("/api/terminal/<int:hid>/files/preview")
+def api_terminal_file_preview(hid):
+    """文本文件预览前 N 行（默认 50，上限 200）。"""
+    own_host_or_404(hid)
+    host = db.get_host(hid, include_secrets=True)
+    subdir = request.args.get("path", "")
+    try:
+        n = max(1, min(200, int(request.args.get("lines", 50))))
+    except ValueError:
+        n = 50
+    sftp = None
+    try:
+        client = ssh_runner.get_cached_client(host)
+        sftp = client.open_sftp()
+        home, target = _term_resolve_path(client, sftp, subdir)
+        st = sftp.stat(target)
+        if stat_is_dir(st):
+            return jsonify({"ok": False, "error": "这是一个目录"}), 200
+        if int(st.st_size or 0) > 5 * 1024 * 1024:
+            return jsonify({"ok": False, "error": "文件超过 5MB，不预览"}), 200
+        lines = []
+        with sftp.open(target, "rb") as fh:
+            for _ in range(n):
+                raw = fh.readline()
+                if not raw:
+                    break
+                lines.append(raw.decode("utf-8", "replace").rstrip("\n\r"))
+        return jsonify({"ok": True, "lines": lines, "path": target,
+                        "truncated": len(lines) >= n})
+    except Exception as e:
+        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+    finally:
+        if sftp:
+            try:
+                sftp.close()
+            except Exception:
+                pass
+
+
+def stat_is_dir(st):
+    import stat
+    return bool(stat.S_ISDIR(getattr(st, "st_mode", 0) or 0))
+
+
+@api_bp.get("/api/terminal/<int:hid>/files/download")
+def api_terminal_file_download(hid):
+    """流式下载远程文件到浏览器。"""
+    own_host_or_404(hid)
+    host = db.get_host(hid, include_secrets=True)
+    subdir = request.args.get("path", "")
+    client = None
+    sftp = None
+    try:
+        client = ssh_runner.get_cached_client(host)
+        sftp = client.open_sftp()
+        home, target = _term_resolve_path(client, sftp, subdir)
+        st = sftp.stat(target)
+        if stat_is_dir(st):
+            return jsonify({"ok": False, "error": "不能下载目录"}), 200
+        name = _term_safe_name(target.split("/")[-1]) or "download"
+        try:
+            from urllib.parse import quote as _quote
+            disp = "attachment; filename*=UTF-8''" + _quote(name)
+        except Exception:
+            disp = "attachment"
+        f = sftp.open(target, "rb")
+
+        def generate():
+            try:
+                while True:
+                    chunk = f.read(64 * 1024)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                try:
+                    f.close()
+                except Exception:
+                    pass
+                try:
+                    sftp.close()
+                except Exception:
+                    pass
+        return Response(generate(), mimetype="application/octet-stream",
+                        headers={"Content-Disposition": disp})
+    except Exception as e:
+        if sftp:
+            try:
+                sftp.close()
+            except Exception:
+                pass
+        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+
+
+@api_bp.post("/api/terminal/<int:hid>/files/rename")
+def api_terminal_file_rename(hid):
+    """重命名文件或目录；new_name 不含路径分隔符。"""
+    own_host_or_404(hid)
+    host = db.get_host(hid, include_secrets=True)
+    body = request.get_json(silent=True) or {}
+    new_name = _term_safe_name(body.get("new_name"))
+    if not new_name:
+        return jsonify({"ok": False, "error": "新文件名不合法"}), 200
+    sftp = None
+    try:
+        client = ssh_runner.get_cached_client(host)
+        sftp = client.open_sftp()
+        home, target = _term_resolve_path(client, sftp, body.get("path", ""))
+        import posixpath
+        dest = posixpath.join(posixpath.dirname(target), new_name)
+        if dest == target:
+            return jsonify({"ok": True, "path": dest})
+        sftp.rename(target, dest)
+        return jsonify({"ok": True, "path": dest})
+    except Exception as e:
+        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+    finally:
+        if sftp:
+            try:
+                sftp.close()
+            except Exception:
+                pass
+
+
+@api_bp.delete("/api/terminal/<int:hid>/files")
+def api_terminal_file_delete(hid):
+    """删除文件或空目录（目录需 recursive=true 才递归）。"""
+    own_host_or_404(hid)
+    host = db.get_host(hid, include_secrets=True)
+    subdir = request.args.get("path", "")
+    recursive = request.args.get("recursive", "0") in ("1", "true", "yes")
+    sftp = None
+    try:
+        client = ssh_runner.get_cached_client(host)
+        sftp = client.open_sftp()
+        home, target = _term_resolve_path(client, sftp, subdir)
+        if target == home or target.rstrip("/") == home.rstrip("/"):
+            return jsonify({"ok": False, "error": "不能删除主目录本身"}), 200
+        st = sftp.stat(target)
+        if stat_is_dir(st):
+            if recursive:
+                import shlex
+                ssh_runner.run(client, "rm -rf -- " + shlex.quote(target), timeout=20)
+            else:
+                sftp.rmdir(target)
+        else:
+            sftp.remove(target)
+        return jsonify({"ok": True})
+    except Exception as e:
+        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+    finally:
+        if sftp:
+            try:
+                sftp.close()
+            except Exception:
+                pass
+
+
+@api_bp.post("/api/terminal/<int:hid>/processes/kill")
+def api_terminal_process_kill(hid):
+    """终止远程进程；要求确认 PID 与真实 PID 一致，防误杀。"""
+    own_host_or_404(hid)
+    host = db.get_host(hid, include_secrets=True)
+    body = request.get_json(silent=True) or {}
+    pid = str(body.get("pid", "")).strip()
+    confirm = str(body.get("confirm", "")).strip()
+    if not pid.isdigit() or confirm != pid:
+        return jsonify({"ok": False, "error": "PID 确认不一致"}), 200
+    try:
+        client = ssh_runner.get_cached_client(host)
+        code, out, err = ssh_runner.run(client, "kill -TERM " + pid, timeout=10)
+        if code != 0:
+            return jsonify({"ok": False, "error": (err or "终止失败").strip()}), 200
+        return jsonify({"ok": True, "pid": pid})
+    except Exception as e:
+        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
 
 
 @api_bp.post("/api/hosts")

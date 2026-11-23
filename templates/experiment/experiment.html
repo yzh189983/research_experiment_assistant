@@ -1,0 +1,317 @@
+{% extends "layouts/base.html" %}
+{% set active = 'exp' %}
+{% block title %}{{ exp.title }} · 科研实验助手{% endblock %}
+
+{% block head %}{{ super() }}
+<script>window.__PERM__ = {{ perm | tojson }};</script>
+{% endblock %}
+
+{% block body %}
+<div class="exp-head page-head">
+  <div>
+    <div class="eyebrow">Experiment · 实验档案 · <a href="/">← 返回实验列表</a>{% if project %} · <a href="/project/{{ project.id }}" data-i18n-raw>{{ project.name }}</a>{% endif %}</div>
+    <h1 data-i18n-raw>{{ exp.title }}</h1>
+    <div class="exp-meta">
+      <span>No. {{ '%03d' % exp.id }}</span>
+      <span>项目：<a href="{% if project %}/project/{{ project.id }}{% else %}/projects{% endif %}" style="color:var(--accent)" {% if project %}data-i18n-raw{% endif %}>{{ project.name if project else '个人项目' }}</a></span>
+      <span class="badge {{ 'ok' if perm.role == 'owner' else 'run' if perm.role == 'editor' else 'idle' }}">{{ perm.role }}</span>
+      <span id="meta-status">{{ exp.status }}</span>
+      <span id="meta-run"></span>
+    </div>
+  </div>
+  <div class="exp-actions">
+    <button class="btn sm" id="btn-mode" title="自主模式一键跑到底；副驾驶模式在阶段间等待你的确认">自主模式</button>
+    <details class="action-more">
+      <summary class="btn sm">更多</summary>
+      <div class="action-more-menu">
+        <a class="action-item" id="btn-observe" href="{{ url_for('observe_page', token=observe_token) }}" title="快速只读分享链接，7 天有效">只读观察</a>
+        <button class="action-item" id="btn-share-settings" title="设置带密码/有效期/批注的分享链接">分享设置…</button>
+        <button class="action-item" id="btn-tags" title="编辑标签（逗号分隔）">标签</button>
+        <button class="action-item" id="btn-archive" title="归档实验">归档</button>
+        <button class="action-item danger" id="btn-delete-exp" title="删除实验及全部关联数据（不可恢复）">删除</button>
+      </div>
+    </details>
+    <button class="btn sm btn-primary-action" id="btn-run">运行实验</button>
+  </div>
+</div>
+
+<div id="checkpoint-banner" class="checkpoint-banner" style="display:none"></div>
+
+<div id="job-progress" class="job-progress" style="display:none" role="status" aria-live="polite">
+  <div class="job-progress-head"><b id="job-title">正在处理…</b><span><span class="mono" id="job-elapsed">0s</span><button type="button" class="btn sm" id="job-view-log" style="display:none;margin-left:8px">查看日志</button></span></div>
+  <div class="job-progress-track"><div class="job-progress-fill" id="job-fill"></div></div>
+  <div class="job-progress-note" id="job-note">任务在后台执行，完成后本页会自动更新。</div>
+</div>
+
+<section class="card kaka-workbench" id="sec-kaka">
+  <div class="kaka-mini" aria-hidden="true"></div>
+  <div class="kaka-wb-main">
+    <div class="kaka-wb-top">
+      <span class="kaka-wb-stage" id="kaka-stage">卡卡正在了解这个实验…</span>
+      <span class="badge idle" id="kaka-tier">待确认</span>
+      <span class="tiny faint" id="kaka-run"></span>
+    </div>
+    <div class="kaka-wb-monitor" id="kaka-monitor">正在读取实验记录与最近运行情况。</div>
+    <div class="kaka-wb-blockers" id="kaka-blockers"></div>
+    <div class="kaka-wb-actions" id="kaka-actions"></div>
+    <div class="kaka-wb-reply" id="kaka-reply"></div>
+  </div>
+</section>
+
+<nav class="stage-nav" aria-label="实验流程导航">
+  <a class="stage-link" href="#sec-idea" data-work-link="idea"><span>01</span>创新点</a>
+  <a class="stage-link" href="#sec-plan" data-work-link="plan"><span>02</span>实验方案</a>
+  <a class="stage-link" href="#sec-code" data-work-link="code"><span>03</span>实验代码</a>
+  <a class="stage-link" href="#sec-summary" data-work-link="summary"><span>04</span>实验结论</a>
+  <details class="stage-more">
+    <summary>证据与设置 ▾</summary>
+    <div class="stage-more-menu">
+      <a class="stage-link" href="#sec-trust" data-work-link="trust"><span>05</span>AI 可信</a>
+      <a class="stage-link" href="#criteria-card" data-work-link="criteria"><span>06</span>预注册判据</a>
+      <a class="stage-link" href="#audit-card" data-work-link="audit"><span>07</span>过程审计</a>
+      <a class="stage-link" href="#usage-card" data-work-link="usage"><span>08</span>成本与复现</a>
+    </div>
+  </details>
+</nav>
+
+<div class="work-toolbar">
+  <span class="tiny faint">内容已收起为缩略卡，点开后再查看完整详情。</span>
+  <button class="btn ghost sm" id="btn-expand-all">展开全部</button>
+  <button class="btn ghost sm" id="btn-collapse-all">收起全部</button>
+</div>
+
+<div class="layout">
+  <div class="work-grid" id="work-grid">
+
+    <!-- 1 创新点 -->
+    <section class="card work-card" id="sec-idea" data-work-card="idea">
+      <div class="sec-head">
+        <div class="sec-title"><span class="sec-num done">1</span>创新点</div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button class="btn ghost sm" id="btn-swap-innov" title="重新上传一份文稿，用抽取器替换创新点">换一份文稿</button>
+          <button class="work-toggle" data-work-toggle="idea" aria-expanded="false">查看 →</button>
+        </div>
+      </div>
+      <div class="work-preview" id="preview-idea"></div>
+      <div class="work-body" data-work-body="idea" style="display:none">
+        <div class="section-intro card-pad" style="padding-top:0">一句话说清研究问题与验证路径。展开后可直接修改或换一份文稿。</div>
+        <div class="plan-block" id="innov-body">
+          <div id="innov-text" data-i18n-raw style="white-space:pre-wrap;line-height:1.8;font-size:13.5px">{{ exp.innovation }}</div>
+          <input type="file" id="innov-file" hidden accept=".txt,.md,.markdown,.rst,.tex,.csv,.docx,.pdf">
+        </div>
+      </div>
+    </section>
+
+    <!-- 2 方案 -->
+    <section class="card work-card" id="sec-plan" data-work-card="plan">
+      <div class="sec-head">
+        <div class="sec-title"><span class="sec-num" id="num-plan">2</span>实验方案</div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <span class="tiny faint" id="plan-hint"></span>
+          <button class="btn sm" id="btn-plan">生成方案</button>
+          <button class="btn sm" id="btn-replan">重新生成方案</button>
+          <button class="work-toggle" data-work-toggle="plan" aria-expanded="false">查看 →</button>
+        </div>
+      </div>
+      <div class="work-preview" id="preview-plan"></div>
+      <div class="work-body" data-work-body="plan" style="display:none">
+        <div class="section-intro card-pad" style="padding-top:0">把假设、数据集、基线和指标固定下来；生成后仍可继续迭代。</div>
+        <div id="plan-body" data-i18n-raw></div>
+      </div>
+    </section>
+
+    <!-- 3 代码 -->
+    <section class="card work-card" id="sec-code" data-work-card="code">
+      <div class="sec-head">
+        <div class="sec-title"><span class="sec-num" id="num-code">3</span>实验代码</div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <span class="tiny faint" id="code-hint"></span>
+          <button class="btn sm" id="btn-save-code" style="display:none">保存修改</button>
+          <button class="btn sm" id="btn-code">生成代码</button>
+          <button class="btn sm" id="btn-recode">重新生成代码</button>
+          <button class="work-toggle" data-work-toggle="code" aria-expanded="false">查看 →</button>
+        </div>
+      </div>
+      <div class="work-preview" id="preview-code"></div>
+      <div class="work-body" data-work-body="code" style="display:none">
+        <div class="section-intro card-pad" style="padding-top:0">代码与运行前快照绑定；修改后记得保存，谱系里可回溯每一次运行。</div>
+        <div id="code-body" data-i18n-raw></div>
+        <div id="lineage-panel" class="lineage-panel"></div>
+      </div>
+    </section>
+
+    <!-- 4 结论 -->
+    <section class="card work-card" id="sec-summary" data-work-card="summary">
+      <div class="sec-head">
+        <div class="sec-title"><span class="sec-num" id="num-sum">4</span>实验结论</div>
+        <div class="sec-actions">
+          <button class="btn ghost sm" id="btn-summarize" style="display:none">重新总结</button>
+          <button class="btn ghost sm" id="btn-review" style="display:none">AI 自审</button>
+          <button class="btn ghost sm" id="btn-export" style="display:none">导出 Markdown</button>
+          <button class="btn ghost sm" id="btn-export-docx" style="display:none">导出 Word</button>
+          <a class="btn ghost sm" id="btn-export-pdf" style="display:none" target="_blank">打印 / PDF</a>
+          <button class="work-toggle" data-work-toggle="summary" aria-expanded="false">查看 →</button>
+        </div>
+      </div>
+      <div class="work-preview" id="preview-summary"></div>
+      <div class="work-body" data-work-body="summary" style="display:none">
+        <div class="section-intro card-pad" style="padding-top:0">证据链、数字核验和 AI 审稿集中在这里；导出即带完整复现信息。</div>
+        <div id="summary-body" data-i18n-raw></div>
+        <div id="review-body"></div>
+      </div>
+    </section>
+
+    <!-- 5 AI 可信与证据 -->
+    <section class="card work-card" id="sec-trust" data-work-card="trust">
+      <div class="sec-head">
+        <div class="sec-title"><span class="sec-num" id="num-trust">5</span>AI 可信与证据</div>
+        <button class="work-toggle" data-work-toggle="trust" aria-expanded="false">查看 →</button>
+      </div>
+      <div class="work-preview" id="preview-trust"></div>
+      <div class="work-body" data-work-body="trust" style="display:none">
+        <div class="section-intro card-pad" style="padding-top:0">AI 输出按实测 / 日志支持 / 推断 / 外部知识 / 待验证分级；每条都可查看依据。</div>
+        <div id="ai-trust-body" style="padding:0 18px 18px"></div>
+      </div>
+    </section>
+
+    <!-- 6 预注册判据 -->
+    <section class="card work-card" id="criteria-card" data-work-card="criteria">
+      <div class="sec-head">
+        <div class="sec-title"><span class="sec-num" id="num-criteria">6</span>预注册判据</div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <span id="criteria-lock-badge"></span>
+          <button class="btn sm" id="btn-edit-criteria">编辑判据</button>
+          <button class="work-toggle" data-work-toggle="criteria" aria-expanded="false">查看 →</button>
+        </div>
+      </div>
+      <div class="work-preview" id="preview-criteria"></div>
+      <div class="work-body" data-work-body="criteria" style="display:none">
+        <div class="section-intro card-pad" style="padding-top:0">先锁定通过标准，再看结果，避免事后改口径。</div>
+        <div id="criteria-body"></div>
+      </div>
+    </section>
+
+    <!-- 7 过程审计 -->
+    <section class="card work-card" id="audit-card" data-work-card="audit">
+      <div class="sec-head">
+        <div class="sec-title"><span class="sec-num">7</span>实验过程 · 审计轨迹</div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <span class="eyebrow" id="audit-count"></span>
+          <button class="work-toggle" data-work-toggle="audit" aria-expanded="false">查看 →</button>
+        </div>
+      </div>
+      <div class="work-preview" id="preview-audit"></div>
+      <div class="work-body" data-work-body="audit" style="display:none">
+        <div class="section-intro card-pad" style="padding-top:0">关键动作按时间顺序记录，可回溯到阶段、操作与结果。</div>
+        <div id="audit-body"></div>
+      </div>
+    </section>
+
+    <!-- 8 用量与复现配置 -->
+    <section class="card work-card" id="usage-card" data-work-card="usage">
+      <div class="sec-head">
+        <div class="sec-title"><span class="sec-num">8</span>成本用量 · 复现配置</div>
+        <button class="work-toggle" data-work-toggle="usage" aria-expanded="false">查看 →</button>
+      </div>
+      <div class="work-preview" id="preview-usage"></div>
+      <div class="work-body" data-work-body="usage" style="display:none">
+        <div class="section-intro card-pad" style="padding-top:0">记录模型调用成本与复现所需环境，便于估算和交接。</div>
+        <div id="usage-body"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- 右侧监控 -->
+  <aside class="rail">
+    <div class="card">
+      <div class="mon-head">
+        <b>实时监控</b>
+        <span id="sse-state" class="sse-state ok" title="实时连接状态">已连接</span>
+        <span id="mon-status">{{ statusBadge(exp.status) | safe }}</span>
+      </div>
+      <div id="sse-banner" class="sse-banner" style="display:none" role="status">
+        <span id="sse-banner-text">实时连接已断开，正在重连…</span>
+        <span class="sse-banner-actions">
+          <button type="button" class="btn sm" id="sse-reconnect">立即重连</button>
+          <button type="button" class="btn sm" id="sse-view-log" style="display:none">查看日志</button>
+          <button type="button" class="btn sm" id="sse-hard-reload" style="display:none">刷新页面</button>
+        </span>
+      </div>
+      <div class="rail-head-note" style="padding:8px 18px;border-bottom:1px solid var(--rule)">阶段、指标、GPU 与日志集中在这里；失败时会自动给出诊断。</div>
+      <div class="mon-body">
+        <div class="stat-row">
+          <div class="stat"><i>阶段</i><b id="st-stage">—</b></div>
+          <div class="stat"><i>已运行</i><b id="st-elapsed">—</b></div>
+          <div class="stat"><i>PID</i><b id="st-pid">—</b></div>
+          <div class="stat"><i>退出码</i><b id="st-exit">—</b></div>
+        </div>
+        <div id="gpu-box" style="display:none;margin-bottom:12px"></div>
+        <div class="charts" id="charts"></div>
+        <div class="mon-timeline" id="mon-timeline" aria-label="实验阶段进度">
+          <span data-stage="idea"><i></i>想法</span>
+          <span data-stage="plan"><i></i>方案</span>
+          <span data-stage="code"><i></i>代码</span>
+          <span data-stage="run"><i></i>运行</span>
+          <span data-stage="summary"><i></i>结论</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap">
+          <span class="tiny faint">运行日志</span>
+          <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
+            <input type="text" id="log-search" class="log-tool" placeholder="搜索日志…" title="按关键字过滤日志行" aria-label="搜索日志">
+            <select id="log-filter" class="log-tool" title="按类型筛选" aria-label="按类型筛选日志">
+              <option value="all">全部</option>
+              <option value="metric">仅指标</option>
+              <option value="error">仅错误</option>
+              <option value="stage">仅阶段</option>
+            </select>
+            <button class="btn ghost sm log-btn" id="btn-log-fold" title="折叠连续的重复行">折叠</button>
+            <button class="btn ghost sm log-btn" id="btn-scroll" title="跳到最新" aria-label="跳到最新日志">↓</button>
+            <button class="btn ghost sm log-btn" id="btn-stop" style="display:none" title="停止远程进程">停止</button>
+          </div>
+        </div>
+        <div id="diagnosis-box" class="card" style="display:none;margin:10px 12px 0"></div>
+        <div class="logbox" id="logbox" data-i18n-raw></div>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<div id="share-modal" class="compare-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="share-title">
+  <div class="card" style="width:100%;max-width:620px;max-height:82vh;overflow:auto">
+    <div class="sec-head">
+      <div class="sec-title" id="share-title">分享设置</div>
+      <button class="btn ghost sm" id="share-close" aria-label="关闭分享设置">关闭</button>
+    </div>
+    <div class="card-pad">
+      <p class="hint" style="margin:0 0 14px">创建带控制的只读链接：可设密码、有效期、访问次数与脱敏。访问者能看结论与日志摘要，还可以留批注。</p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <label class="field"><span>有效期（小时，0=永不过期）</span>
+          <input type="number" id="sh-ttl" value="168" min="0" max="8760"></label>
+        <label class="field"><span>最多访问次数（0=不限）</span>
+          <input type="number" id="sh-views" value="0" min="0"></label>
+        <label class="field"><span>访问密码（留空=无需密码）</span>
+          <span style="display:flex;gap:6px">
+            <input type="password" id="sh-pwd" placeholder="留空则无密码" autocomplete="new-password">
+            <button type="button" class="btn ghost sm" id="sh-pwd-toggle" aria-label="显示或隐藏访问密码">显示</button>
+          </span></label>
+        <label class="field" style="display:flex;align-items:end;gap:8px;padding-bottom:8px">
+          <input type="checkbox" id="sh-redact" style="width:auto"><span style="font-size:11px;color:var(--muted)">脱敏模式（隐藏 IP / 用户路径）</span></label>
+      </div>
+      <button class="btn primary" id="sh-create" style="margin:14px 0">创建分享链接</button>
+      <div id="share-result"></div>
+      <div id="share-list"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+window.__EXP__ = {{ boot | tojson }};
+window.__HOSTS__ = {{ hosts | tojson }};
+window.__LLM_OK__ = {{ 'true' if llm_ok else 'false' }};
+</script>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/experiment.js"></script>
+<script src="/static/js/experiment-page.js"></script>
+{% endblock %}

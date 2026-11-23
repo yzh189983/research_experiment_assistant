@@ -289,7 +289,7 @@ body{padding-left:var(--nav-w)}
     <p>这是一个把科研想法<strong>落地为可复现实验并自动收尾</strong>的本地工作台。它不替你做科研判断，而是把「写代码、连服务器、盯日志、汇总结果、管理账号与查看运行态」这些重复劳动接管掉。</p>
     <ul>
       <li>全链路自动化：创新点 → 方案 → 代码 → SSH 部署 → 监控 → 总结</li>
-      <li>本地可控：数据、代码、密钥都留在自己机器上，自带网页服务器终端</li>
+      <li>本地可控：数据、代码、密钥都留在自己机器上，自带网页终端工作台（九标签侧栏）</li>
       <li>多账号协作：自助注册、登录改密、个人主页保存科研工作者档案</li>
       <li>运行态可视：服务器任务 step 进度 + SSH 扫描手动 Python 脚本</li>
       <li>人机协作：每个阶段都能介入修改，方案与代码均可编辑</li>
@@ -311,7 +311,7 @@ body{padding-left:var(--nav-w)}
         <tr><td>跑完还要手工整理结论</td><td>自动聚合指标统计、逐条判定假设、产出<span class="hl">关键发现 / 局限 / 下一步 / 可直接进论文的结果段</span>；数字逐条回查指标，区分实测与推断，导出 Markdown / Word / PDF</td></tr>
         <tr><td>多人共用时需要各自账号与资料</td><td>自助注册 / 登录改密 / session + API Token；<span class="hl">个人主页</span>保存研究方向、单位、技能、教育与学术链接，按账号隔离</td></tr>
         <tr><td>不知道服务器上正在跑什么</td><td>服务器卡片显示项目任务的运行状态与 step 进度，并通过 SSH 扫描<span class="hl">手动运行的 Python 脚本</span>（PID、父进程、CPU/内存、中文路径）</td></tr>
-        <tr><td>多个终端工具切来切去</td><td>内置<span class="hl">网页终端</span>，真 PTY、中文正常、无需另开 iTerm / Xshell</td></tr>
+        <tr><td>多个终端工具切来切去</td><td>内置<span class="hl">网页终端工作台</span>，真 PTY、中文正常、无需另开 iTerm / Xshell；文件、进程、日志、环境、转发都在侧栏一页里</td></tr>
       </tbody>
     </table>
   </section>
@@ -342,7 +342,7 @@ body{padding-left:var(--nav-w)}
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg></div>
-        <h3>网页服务器终端</h3><p>xterm.js + WebSocket + paramiko 真 PTY，支持 vim / htop，自动注入 UTF-8 locale，中文不乱码。</p>
+        <h3>网页终端工作台</h3><p>xterm.js + WebSocket + paramiko 真 PTY，自动注入 UTF-8 locale，中文不乱码。右侧九个标签把远程主机变成工作台：文件浏览与下载、进程与显存归属、日志尾随、环境快照与 diff、端口转发、会话录制与检索，外加自然语言转命令。</p>
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg></div>
@@ -374,7 +374,7 @@ body{padding-left:var(--nav-w)}
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18z"/></svg></div>
-        <h3>可访问性与国际化</h3><p>右上角一键切换中英文（350 条文案映射，动态内容自动翻译）；skip link、焦点描边、Esc 关弹窗、图标 aria-label 让键盘与读屏用户可用；配色对比度全部达到 WCAG AA。</p>
+        <h3>可访问性与国际化</h3><p>右上角一键切换中英文（按钮随语言显示「文」/「EN」，112 个 i18n key + 千余条整句映射，动态内容自动翻译，用户创建内容保持原文）；skip link、焦点描边、Esc 关弹窗、图标 aria-label 让键盘与读屏用户可用；配色对比度全部达到 WCAG AA。</p>
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18M7 15l4-4 3 3 5-6"/></svg></div>

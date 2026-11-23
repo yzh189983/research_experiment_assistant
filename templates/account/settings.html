@@ -1,0 +1,535 @@
+{% extends "layouts/base.html" %}
+{% set active = 'settings' %}
+{% block title %}设置 · 科研实验助手{% endblock %}
+
+{% block body %}
+<div class="settings-shell">
+  <div class="page-head">
+    <div>
+      <div class="eyebrow">Configuration · 设置</div>
+      <h1>设置</h1>
+      <p class="page-sub">配置按账号隔离，Key 只在本机对你生效，不用动代码。</p>
+    </div>
+  </div>
+
+  <div class="settings-summary">
+    <div class="settings-summary-tile"><i>LLM</i><b class="{{ 'ok-text' if has_key else 'warn-text' }}" data-i18n="{{ 'settings.configured' if has_key else 'settings.notConfigured' }}">{{ '已配置' if has_key else '未配置' }}</b><span>{{ cfg.llm.model }}</span></div>
+    <div class="settings-summary-tile"><i data-i18n="settings.kaka">卡卡</i><b class="{{ 'ok-text' if kaka_ready else 'warn-text' }}" data-i18n="{{ 'settings.connected' if kaka_ready else 'settings.ruleMode' }}">{{ '已接入' if kaka_ready else '规则模式' }}</b><span>{{ kaka_effective.model }}</span></div>
+    <div class="settings-summary-tile"><i data-i18n="settings.monitor">监控</i><b>{{ cfg.monitor.interval_sec }}s</b><span data-i18n="settings.pollingInterval">轮询间隔</span></div>
+    <div class="settings-summary-tile"><i>GitHub</i><b>{{ gh_configs|length }}</b><span data-i18n="settings.repoConfigs">仓库配置</span></div>
+    <div class="settings-summary-tile"><i data-i18n="settings.notify">通知</i><b class="{{ 'ok-text' if notify_cfg.enabled else '' }}" data-i18n="{{ 'settings.enabled' if notify_cfg.enabled else 'settings.disabled' }}">{{ '已开启' if notify_cfg.enabled else '未开启' }}</b><span>Webhook</span></div>
+    <div class="settings-summary-tile"><i data-i18n="settings.aiEval">AI 评测</i><b class="{{ 'ok-text' if ai_eval_runs and ai_eval_runs[0].total and ai_eval_runs[0].passed == ai_eval_runs[0].total else '' }}" data-i18n="{{ 'settings.notRun' if not ai_eval_runs else '' }}">{{ (ai_eval_runs[0].passed|string ~ '/' ~ ai_eval_runs[0].total|string) if ai_eval_runs else '未运行' }}</b><span data-i18n="settings.regressionPassRate">回归通过率</span></div>
+    <div class="settings-summary-tile"><i data-i18n="settings.aiSandbox">AI 沙箱</i><b>{{ ai_tool_audit_count }}</b><span data-i18n="settings.toolAuditRecords">工具调用记录</span></div>
+    {% if users %}<div class="settings-summary-tile"><i data-i18n="settings.accounts">账号</i><b>{{ users|length }}</b><span data-i18n="common.platformAccounts">平台账号</span></div>{% endif %}
+  </div>
+
+  <div class="work-toolbar">
+    <span class="tiny faint">设置项已收起为缩略卡，点开后再修改。</span>
+    <input type="search" id="settings-search" class="log-tool" placeholder="搜索设置项…" aria-label="搜索设置项">
+    <button class="btn ghost sm" id="btn-settings-expand">展开全部</button>
+    <button class="btn ghost sm" id="btn-settings-collapse">收起全部</button>
+  </div>
+
+  <nav class="settings-toc" aria-label="设置分组导航">
+    <a href="#set-llm" data-settings-group="model">模型与智能体</a>
+    <a href="#set-dataset-search" data-settings-group="search">检索与数据源</a>
+    <a href="#set-monitor" data-settings-group="infra">服务器与连接</a>
+    <a href="#set-notify" data-settings-group="collab">协作与通知</a>
+    <a href="#set-users" data-settings-group="admin">账号与高级</a>
+  </nav>
+
+  <div class="work-grid">
+
+    <section class="card work-card" data-work-card="llm">
+      <div class="sec-head">
+        <div class="sec-title">大模型</div>
+        <button class="work-toggle" data-work-toggle="llm" aria-expanded="false">配置 →</button>
+      </div>
+      <div class="work-preview">
+        <span class="preview-tag">LLM</span>
+        <span data-i18n="{{ 'settings.configured' if has_key else 'settings.notConfigured' }}">{{ '已配置' if has_key else '未配置' }}</span> · {{ cfg.llm.model }} · <span data-i18n="settings.temperature">温度</span> {{ cfg.llm.temperature }}
+      </div>
+      <div class="work-body" data-work-body="llm" style="display:none">
+        <div class="card-pad">
+          <label class="field"><span>接口地址（OpenAI 兼容）</span>
+            <input type="text" id="s-url" value="{{ cfg.llm.base_url }}"></label>
+          <div class="mono-list">
+            <div><span>智谱</span><code>https://open.bigmodel.cn/api/paas/v4</code></div>
+            <div><span>DeepSeek</span><code>https://api.deepseek.com/v1</code></div>
+            <div><span>Qwen</span><code>https://dashscope.aliyuncs.com/compatible-mode/v1</code></div>
+          </div>
+          <label class="field"><span>模型名</span>
+            <input type="text" id="s-model" value="{{ cfg.llm.model }}"></label>
+          <label class="field"><span>API Key</span>
+            <input type="password" id="s-key" placeholder="{{ api_key_masked or '填写你的 API Key' }}"></label>
+          <div class="hint" style="margin:-8px 0 12px">留空则保持原值不变。Key 只存在本机、仅对你这个账号生效。</div>
+          <label class="field"><span>温度</span>
+            <input type="number" id="s-temp" step="0.05" min="0" max="2" value="{{ cfg.llm.temperature }}"></label>
+          <div style="display:flex;gap:10px;flex-wrap:wrap">
+            <button class="btn primary" id="btn-save">保存</button>
+            <button class="btn" id="btn-test">测试连通性</button>
+            <span class="tiny" id="test-result" style="align-self:center"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card work-card" data-work-card="kaka">
+      <div class="sec-head">
+        <div class="sec-title">卡卡模型</div>
+        <button class="work-toggle" data-work-toggle="kaka" aria-expanded="false">配置 →</button>
+      </div>
+      <div class="work-preview">
+        <span class="preview-tag">KAKA</span>
+        <span data-i18n="{{ 'settings.llmConnected' if kaka_ready else 'settings.ruleModeLong' }}">{{ '已接入大模型' if kaka_ready else '规则模式（未接入大模型）' }}</span> · {{ kaka_effective.model }}
+      </div>
+      <div class="work-body" data-work-body="kaka" style="display:none">
+        <div class="card-pad">
+          <div class="hint" style="margin:0 0 12px">卡卡负责问答、实验建议与数据集抽取。留空就自动用上面「大模型」的配置；单独填写即可让卡卡用更便宜 / 更快的模型。</div>
+          <label class="field"><span>启用大模型驱动</span>
+            <select id="k-enabled">
+              <option value="1" {% if kaka_cfg.get('enabled', true) %}selected{% endif %}>启用 · 用模型回答</option>
+              <option value="0" {% if not kaka_cfg.get('enabled', true) %}selected{% endif %}>关闭 · 只用内置规则</option>
+            </select></label>
+          <label class="field"><span>卡卡模型名</span>
+            <input type="text" id="k-model" value="{{ kaka_cfg.get('model') or '' }}" placeholder="留空跟随主模型：{{ cfg.llm.model }}"></label>
+          <label class="field"><span>接口地址（可选）</span>
+            <input type="text" id="k-url" value="{{ kaka_cfg.get('base_url') or '' }}" placeholder="留空跟随主模型接口"></label>
+          <label class="field"><span>API Key（可选）</span>
+            <input type="password" id="k-key" placeholder="留空跟随主模型 Key"></label>
+          <div class="hint" style="margin:-8px 0 12px">Key 加密存本机、仅对你生效；留空保持原值不变。</div>
+          <label class="field"><span>温度</span>
+            <input type="number" id="k-temp" step="0.05" min="0" max="2" value="{{ kaka_cfg.get('temperature') or 0.2 }}"></label>
+          <label class="field"><span>最大输出 token</span>
+            <input type="number" id="k-maxtokens" min="128" max="8000" value="{{ kaka_cfg.get('max_tokens') or 1200 }}"></label>
+          <label class="field"><span>上下文窗口 token</span>
+            <input type="number" id="k-context-window" min="1000" step="1000" value="{{ kaka_cfg.get('context_window') or 128000 }}">
+            <span class="tiny faint">用量条按这个上限计算；0 或留空则按模型名推断，默认 128K。</span></label>
+          <div style="display:flex;gap:10px;flex-wrap:wrap">
+            <button class="btn primary" id="btn-kaka-save">保存卡卡配置</button>
+            <button class="btn" id="btn-kaka-test">测试卡卡模型</button>
+            <span class="tiny" id="kaka-test-result" style="align-self:center"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card work-card" data-work-card="skills">
+      <div class="sec-head">
+        <div class="sec-title">卡卡技能</div>
+        <button class="work-toggle" data-work-toggle="skills" aria-expanded="false">管理 →</button>
+      </div>
+      <div class="work-preview">
+        <span class="preview-tag">SKILLS</span>
+        <span id="skills-preview">从官方技能市场装配卡卡能力</span>
+      </div>
+      <div class="work-body" data-work-body="skills" style="display:none">
+        <div class="card-pad">
+          <div class="hint" style="margin:0 0 12px">从 ClawHub（OpenClaw 官方技能市场）搜索并导入技能；内置技能也可直接启用。导入的<b>仅是指南文本</b>，不会执行技能里的安装脚本或代码。</div>
+          <div class="hub-search">
+            <input type="text" id="hub-q" placeholder="搜索官方技能，如 pdf、excel、论文…" aria-label="搜索 ClawHub 技能">
+            <button class="btn primary sm" id="hub-search-btn">搜索</button>
+            <button class="btn ghost sm" id="hub-trending-btn">热门</button>
+          </div>
+          <div id="hub-results" class="hub-results" style="display:none"></div>
+          <div class="skill-section-label">已安装 / 内置技能</div>
+          <div id="skill-list" class="skill-list"><div class="tiny faint">加载中…</div></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card work-card" data-work-card="rsi">
+      <div class="sec-head">
+        <div class="sec-title">RSI 自进化</div>
+        <button class="work-toggle" data-work-toggle="rsi" aria-expanded="false">管理 →</button>
+      </div>
+      <div class="work-preview">
+        <span class="preview-tag">RSI</span>
+        <span id="rsi-preview">默认关闭 · 提案须人工审核</span>
+      </div>
+      <div class="work-body" data-work-body="rsi" style="display:none">
+        <div class="card-pad">
+          <div class="hint" style="margin:0 0 12px">受限自进化：卡卡只产出提示词 / 参数改进提案，须你逐条批准才生效，可回滚；不会自改代码或判据。</div>
+          <label class="field"><span>启用 RSI</span>
+            <select id="rsi-enabled">
+              <option value="0">关闭（默认）</option>
+              <option value="1">启用（仅生成提案，需人工批准）</option>
+            </select></label>
+          <label class="field"><span>最少样本数</span>
+            <input type="number" id="rsi-min" min="1" max="500" value="5"></label>
+          <label class="field"><span>观察窗口</span>
+            <input type="number" id="rsi-window" min="5" max="500" value="50"></label>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+            <button class="btn primary" id="btn-rsi-save">保存配置</button>
+            <button class="btn" id="btn-rsi-generate">生成提案</button>
+          </div>
+          <div class="tiny faint" id="rsi-stat"></div>
+          <div id="rsi-proposals" class="rsi-proposals" style="margin-top:10px"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card work-card" data-work-card="dataset-search">
+      <div class="sec-head">
+        <div class="sec-title">外部检索</div>
+        <button class="work-toggle" data-work-toggle="dataset-search" aria-expanded="false">配置 →</button>
+      </div>
+      <div class="work-preview">
+        <span class="preview-tag">SEARCH</span>
+        <span data-i18n="{{ 'settings.enabled' if cfg.dataset_search.enabled else 'settings.closed' }}">{{ '已开启' if cfg.dataset_search.enabled else '已关闭' }}</span> · <span data-i18n="{{ 'settings.preferTopVenues' if cfg.dataset_search.prefer_top_venues else 'settings.byRelevance' }}">{{ '优先 CCF-A / 中科院一区' if cfg.dataset_search.prefer_top_venues else '按相关度' }}</span> · <span data-i18n="{{ 'settings.unlimited' if not cfg.dataset_search.year_from else '' }}">{{ cfg.dataset_search.year_from or '不限' }}</span>–<span data-i18n="{{ 'settings.unlimited' if not cfg.dataset_search.year_to else '' }}">{{ cfg.dataset_search.year_to or '不限' }}</span>
+      </div>
+      <div class="work-body" data-work-body="dataset-search" style="display:none">
+        <div class="card-pad">
+          <div class="hint" style="margin:0 0 12px">开启后卡卡会从公开 API 搜真实论文并补全数据集链接；任一来源失败都会自动退回内置目录，不影响收集。</div>
+          <label class="field"><span>启用外部检索</span>
+            <select id="ds-enabled">
+              <option value="1" {% if cfg.dataset_search.enabled %}selected{% endif %}>开启</option>
+              <option value="0" {% if not cfg.dataset_search.enabled %}selected{% endif %}>关闭（只用内置目录）</option>
+            </select></label>
+          <label class="field"><span>论文偏好</span>
+            <select id="ds-top">
+              <option value="1" {% if cfg.dataset_search.prefer_top_venues %}selected{% endif %}>优先 CCF-A / 中科院一区</option>
+              <option value="0" {% if not cfg.dataset_search.prefer_top_venues %}selected{% endif %}>按相关度，不筛刊物</option>
+            </select></label>
+          <label class="field"><span>检索来源（逗号分隔）</span>
+            <input type="text" id="ds-sources" value="{{ cfg.dataset_search.sources|join(',') }}" placeholder="openalex,arxiv,huggingface,zenodo"></label>
+          <label class="field"><span>单源超时（秒）</span>
+            <input type="number" id="ds-timeout" min="3" max="30" value="{{ cfg.dataset_search.timeout }}"></label>
+          <label class="field"><span>最多论文数 / 链接数</span>
+            <div style="display:flex;gap:8px">
+              <input type="number" id="ds-papers" min="1" max="10" value="{{ cfg.dataset_search.max_papers }}">
+              <input type="number" id="ds-links" min="1" max="10" value="{{ cfg.dataset_search.max_links }}">
+            </div></label>
+          <label class="field"><span>论文年份范围（0 = 不限）</span>
+            <div style="display:flex;gap:8px;align-items:center">
+              <input type="number" id="ds-year-from" min="0" max="2100" value="{{ cfg.dataset_search.year_from }}" placeholder="起始年">
+              <span>—</span>
+              <input type="number" id="ds-year-to" min="0" max="2100" value="{{ cfg.dataset_search.year_to }}" placeholder="结束年">
+            </div></label>
+        </div>
+      </div>
+    </section>
+
+    <section class="card work-card" data-work-card="monitor">
+      <div class="sec-head">
+        <div class="sec-title">监控</div>
+        <button class="work-toggle" data-work-toggle="monitor" aria-expanded="false">配置 →</button>
+      </div>
+      <div class="work-preview">
+        <span class="preview-tag">MONITOR</span>
+        <span data-i18n="settings.polling">轮询</span> {{ cfg.monitor.interval_sec }} <span data-i18n="common.seconds">秒</span> · <span data-i18n="settings.stall">卡死提醒</span> {{ cfg.monitor.stall_warn_sec }} <span data-i18n="common.seconds">秒</span>
+      </div>
+      <div class="work-body" data-work-body="monitor" style="display:none">
+        <div class="card-pad">
+          <label class="field"><span>轮询间隔（秒）</span>
+            <input type="number" id="s-interval" min="1" max="60" value="{{ cfg.monitor.interval_sec }}"></label>
+          <div class="hint" style="margin:-8px 0 14px">越小越实时，但 SSH 连接会更频繁。建议 3–5 秒。</div>
+          <label class="field"><span>卡死提醒阈值（秒）</span>
+            <input type="number" id="s-stall" min="60" value="{{ cfg.monitor.stall_warn_sec }}"></label>
+          <div class="hint" style="margin:-8px 0 14px">日志超过这个时间没有增长，会在日志里提示可能卡住。</div>
+          <div style="border-top:1px solid var(--rule);padding-top:14px;margin-top:4px">
+            <div class="tiny faint" style="line-height:1.8">
+              <b>指标上报协议</b><br>
+              生成的代码会在训练过程中打印<br>
+              <span class="mono" style="color:var(--accent)">@@METRIC name=loss value=0.23 step=10</span><br>
+              监控端据此画曲线。你手写的代码也遵守这个格式，一样能被监控。
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card work-card" data-work-card="token">
+      <div class="sec-head">
+        <div class="sec-title">命令行登录令牌</div>
+        <button class="work-toggle" data-work-toggle="token" aria-expanded="false">生成 →</button>
+      </div>
+      <div class="work-preview">
+        <span class="preview-tag">CLI</span>
+        生成后设置环境变量 <span class="mono">REKIT_TOKEN</span>，旧令牌立即失效。
+      </div>
+      <div class="work-body" data-work-body="token" style="display:none">
+        <div class="card-pad">
+          <div class="hint" style="margin:0 0 12px">命令行用 <span class="mono">rekit login</span> 登录后会存令牌；也可以在这里生成后手动设置环境变量。令牌等同于账号密码，别外泄。</div>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <button class="btn" id="btn-token">生成新令牌</button>
+            <code class="mono" id="token-out" style="color:var(--accent);word-break:break-all"></code>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card work-card" data-work-card="github">
+      <div class="sec-head">
+        <div class="sec-title">GitHub 集成</div>
+        <span class="badge {{ 'ok' if gh_configs else 'idle' }}">{{ gh_configs|length }} <span data-i18n="common.repos">个仓库</span></span>
+        <button class="work-toggle" data-work-toggle="github" aria-expanded="false">配置 →</button>
+      </div>
+      <div class="work-preview">
+        <span class="preview-tag">GITHUB</span>
+        {{ gh_configs|length }} <span data-i18n="settings.repos">个仓库配置</span> · <span data-i18n="settings.reposHint">用于推送实验代码快照</span>
+      </div>
+      <div class="work-body" data-work-body="github" style="display:none">
+        <div class="card-pad">
+          <div class="hint" style="margin:0 0 12px">用 <b>fine-grained PAT</b>（只给选定仓库 Contents: read and write）。Token 加密存储，明文不会回传页面。</div>
+          <label class="field"><span>仓库（owner/repo）</span>
+            <input type="text" id="gh-repo" placeholder="例如 yzh189983/my-experiments"></label>
+          <label class="field"><span>GitHub Token</span>
+            <input type="password" id="gh-token" placeholder="{{ '留空则保持原 Token' if gh_configs else 'github_pat_...' }}"></label>
+          <label class="field"><span>默认分支</span>
+            <input type="text" id="gh-branch" value="main"></label>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+            <button class="btn primary sm" id="btn-gh-save">保存配置</button>
+            <button class="btn sm" id="btn-gh-test">测试连接</button>
+            <span class="tiny" id="gh-result" style="align-self:center"></span>
+          </div>
+          {% if gh_configs %}
+          <table class="mt" style="width:100%">
+            <thead><tr><th>仓库</th><th>Token</th><th style="width:70px"></th></tr></thead>
+            <tbody>
+            {% for c in gh_configs %}
+              <tr data-gh-row="{{ c.id }}" data-gh-repo="{{ c.repo_full_name }}" data-gh-branch="{{ c.default_branch }}">
+                <td class="mono tiny">{{ c.repo_full_name }}</td>
+                <td class="tiny faint">••••{{ c.token_hint }}</td>
+                <td><button class="btn sm danger" data-del-gh="{{ c.id }}">删除</button></td></tr>
+            {% endfor %}
+            </tbody>
+          </table>
+          <div class="tiny faint" style="margin-top:8px">点仓库行可载入到上方表单编辑。</div>
+          {% endif %}
+        </div>
+      </div>
+    </section>
+
+    <section class="card work-card" data-work-card="notify">
+      <div class="sec-head">
+        <div class="sec-title">通知告警</div>
+        <span class="badge {{ 'ok' if notify_cfg.enabled else 'idle' }}" data-i18n="{{ 'settings.enabled' if notify_cfg.enabled else 'settings.disabled' }}">{{ '已开启' if notify_cfg.enabled else '未开启' }}</span>
+        <button class="work-toggle" data-work-toggle="notify" aria-expanded="false">配置 →</button>
+      </div>
+      <div class="work-preview">
+        <span class="preview-tag">WEBHOOK</span>
+        <span data-i18n="{{ 'settings.enabled' if notify_cfg.enabled else 'settings.disabled' }}">{{ '已开启' if notify_cfg.enabled else '未开启' }}</span> · <span data-i18n="settings.pushHint">完成 / 失败 / 判据未通过推送</span>
+      </div>
+      <div class="work-body" data-work-body="notify" style="display:none">
+        <div class="card-pad">
+          <div class="hint" style="margin:0 0 12px">实验完成/失败、判据未通过时推送 Webhook（兼容企业微信/钉钉机器人）。通知按账号隔离，失败不影响实验本身。</div>
+          <label class="field" style="display:flex;align-items:center;gap:8px">
+            <input type="checkbox" id="nt-enabled" {% if notify_cfg.enabled %}checked{% endif %} style="width:auto">
+            <span>启用通知</span></label>
+          <label class="field"><span>Webhook 地址</span>
+            <input type="text" id="nt-url" value="{{ notify_cfg.webhook_url or '' }}" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."></label>
+          <label class="field"><span>触发事件（逗号分隔）</span>
+            <input type="text" id="nt-events" value="{{ notify_cfg.events|join(',') if notify_cfg.events is string else (notify_cfg.events or [])|join(',') }}" placeholder="finished,failed,criteria_failed"></label>
+          <label class="field"><span>免打扰时段（如 22:00-08:00，留空=不设）</span>
+            <input type="text" id="nt-quiet" value="{{ notify_cfg.quiet_hours or '' }}" placeholder="22:00-08:00"></label>
+          <div style="display:flex;gap:10px;flex-wrap:wrap">
+            <button class="btn primary sm" id="btn-nt-save">保存通知配置</button>
+            <button class="btn sm" id="btn-nt-test">发送测试消息</button>
+            <span class="tiny" id="nt-result" style="align-self:center"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card work-card" data-work-card="ai-eval">
+      <div class="sec-head">
+        <div class="sec-title">AI 评测与回归</div>
+        <span class="badge {{ 'ok' if ai_eval_runs and ai_eval_runs[0].total and ai_eval_runs[0].passed == ai_eval_runs[0].total else 'idle' }}">
+          {{ (ai_eval_runs[0].passed|string ~ '/' ~ ai_eval_runs[0].total|string) if ai_eval_runs else '未运行' }}
+        </span>
+        <button class="work-toggle" data-work-toggle="ai-eval" aria-expanded="false">评测 →</button>
+      </div>
+      <div class="work-preview">
+        <span class="preview-tag">EVAL</span>
+        {{ '最近一次 ' ~ ai_eval_runs[0].passed|string ~ '/' ~ ai_eval_runs[0].total|string ~ ' 通过' if ai_eval_runs else '内置 golden cases，运行后生成回归报告' }}
+      </div>
+      <div class="work-body" data-work-body="ai-eval" style="display:none">
+        <div class="card-pad">
+          <div class="hint" style="margin-bottom:12px">规则评测集不调用外部模型，可随时运行；结果写入回归历史，用于发现诊断/核验/脱敏等基础能力退化。</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
+            <button class="btn primary sm" id="btn-ai-eval-run">运行回归评测</button>
+            <span class="tiny" id="ai-eval-result"></span>
+          </div>
+          <div id="ai-eval-history">
+            {% if ai_eval_runs %}
+            <table class="grid-table" style="width:100%">
+              <thead><tr><th>时间</th><th>模型 / 版本</th><th>通过</th><th>明细</th></tr></thead>
+              <tbody>
+              {% for r in ai_eval_runs %}
+                <tr>
+                  <td class="mono tiny">{{ r.created_at|timestamp }}</td>
+                  <td class="tiny mono">{{ r.model }} / {{ r.prompt_version }}</td>
+                  <td class="tiny {{ 'ok-text' if r.passed == r.total and r.total else 'warn-text' }}">{{ r.passed }}/{{ r.total }}</td>
+                  <td class="tiny faint">{{ r.scores|selectattr('passed')|list|length }} 项通过 · {{ r.scores|rejectattr('passed')|list|length }} 项失败</td>
+                </tr>
+              {% endfor %}
+              </tbody>
+            </table>
+            {% else %}<div class="empty">还没有评测结果。</div>{% endif %}
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card work-card" data-work-card="ai-tools">
+      <div class="sec-head">
+        <div class="sec-title">AI 工具沙箱</div>
+        <span class="badge idle">{{ ai_tool_audit_count }} 次调用</span>
+        <button class="work-toggle" data-work-toggle="ai-tools" aria-expanded="false">调试 →</button>
+      </div>
+      <div class="work-preview">
+        <span class="preview-tag">SANDBOX</span>
+        白名单只读工具 + 写操作二次确认 + 全量审计；不执行 shell、不读密钥。
+      </div>
+      <div class="work-body" data-work-body="ai-tools" style="display:none">
+        <div class="card-pad">
+          <div class="hint" style="margin-bottom:12px">这里只能调用白名单工具。写操作第一次调用只返回预览，确认后才执行；所有调用都会记入审计。</div>
+          <div class="grid2">
+            <label class="field"><span>工具</span><select id="ai-tool-select"></select></label>
+            <label class="field"><span>确认写操作</span>
+              <span class="tiny faint" style="display:block;margin-bottom:4px">仅 move_experiment 等写工具需要</span>
+              <label class="tiny"><input type="checkbox" id="ai-tool-confirm" style="width:auto"> 我已确认执行</label>
+            </label>
+          </div>
+          <label class="field"><span>参数（JSON）</span>
+            <textarea id="ai-tool-args" rows="3" style="font-family:var(--mono);font-size:12px">{}</textarea></label>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
+            <button class="btn primary sm" id="btn-ai-tool-call">调用工具</button>
+            <span class="tiny" id="ai-tool-result"></span>
+          </div>
+          <div class="plan-label" style="margin-bottom:6px">最近调用审计</div>
+          <div id="ai-tool-audit"></div>
+        </div>
+      </div>
+    </section>
+
+    {% if users %}
+    <section class="card work-card" data-work-card="users">
+      <div class="sec-head">
+        <div class="sec-title">账号管理</div>
+        <span class="badge idle">{{ users|length }} <span data-i18n="common.accounts">个账号</span></span>
+        <button class="work-toggle" data-work-toggle="users" aria-expanded="false">管理 →</button>
+      </div>
+      <div class="work-preview">
+        <span class="preview-tag">USERS</span>
+        {{ users|length }} <span data-i18n="common.platformAccounts">个平台账号</span> · <span data-i18n="common.accountManageHint">添加 / 删除账号与角色</span>
+      </div>
+      <div class="work-body" data-work-body="users" style="display:none">
+        <div class="card-pad">
+          <table class="mt" style="width:100%;margin-bottom:14px">
+            <thead><tr><th>用户名</th><th>角色</th><th style="width:70px"></th></tr></thead>
+            <tbody>
+            {% for u in users %}
+              <tr><td>{{ u.username }}</td><td>{{ '管理员' if u.role=='admin' else '成员' }}</td>
+                <td>{% if u.id != current_user.id %}<button class="btn sm danger" data-del-user="{{ u.id }}">删除</button>{% endif %}</td></tr>
+            {% endfor %}
+            </tbody>
+          </table>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <input type="text" id="nu-name" placeholder="用户名" style="width:110px">
+            <input type="password" id="nu-pass" placeholder="密码（≥6 位）" style="width:140px">
+            <select id="nu-role" style="width:90px"><option value="member">成员</option><option value="admin">管理员</option></select>
+            <button class="btn sm accent" id="btn-add-user">添加账号</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    {% endif %}
+
+    {% if is_admin %}
+    <section class="card work-card" data-work-card="storage">
+      <div class="sec-head">
+        <div class="sec-title">数据存储</div>
+        <span class="badge idle">全局</span>
+        <button class="work-toggle" data-work-toggle="storage" aria-expanded="false">配置 →</button>
+      </div>
+      <div class="work-preview">
+        <span class="preview-tag">STORAGE</span>
+        {{ '本地 SQLite' if storage_cfg.backend in ('', 'sqlite') else (storage_cfg.backend ~ ' · ' ~ storage_cfg.host ~ '/' ~ storage_cfg.database) }}
+      </div>
+      <div class="work-body" data-work-body="storage" style="display:none">
+        <div class="card-pad">
+          <label class="field"><span>后端类型</span>
+            <select id="st-backend">
+              <option value="sqlite" {{ 'selected' if storage_cfg.backend in ('', 'sqlite') }}>SQLite（本地文件，默认）</option>
+              <option value="postgresql" {{ 'selected' if storage_cfg.backend == 'postgresql' }}>PostgreSQL</option>
+              <option value="mysql" {{ 'selected' if storage_cfg.backend == 'mysql' }}>MySQL</option>
+            </select></label>
+          <div class="st-conn-fields" id="st-conn-fields" style="{{ '' if storage_cfg.backend not in ('', 'sqlite') else 'display:none' }}">
+            <label class="field"><span>服务器地址</span>
+              <input type="text" id="st-host" value="{{ storage_cfg.host or '127.0.0.1' }}" placeholder="127.0.0.1"></label>
+            <label class="field"><span>端口</span>
+              <input type="number" id="st-port" value="{{ storage_cfg.port or '' }}" placeholder="留空用默认端口（5432 / 3306）"></label>
+            <label class="field"><span>数据库名</span>
+              <input type="text" id="st-database" value="{{ storage_cfg.database or 'rekit' }}" placeholder="rekit"></label>
+            <label class="field"><span>用户名</span>
+              <input type="text" id="st-user" value="{{ storage_cfg.user or '' }}" placeholder="数据库用户"></label>
+            <label class="field"><span>密码</span>
+              <input type="password" id="st-password" placeholder="{{ storage_password_masked or '填写数据库密码' }}"></label>
+            <label class="field"><span>SSL 模式（PostgreSQL）</span>
+              <input type="text" id="st-sslmode" value="{{ storage_cfg.sslmode or 'disable' }}" placeholder="disable / require / verify-full"></label>
+          </div>
+          <div class="hint" style="margin:-8px 0 12px">
+            当前为全局配置，影响所有账号。留空保持原值；密码不会回显，留空即不修改。切换后端需先建好空库并安装驱动（<code>pip install -e ".[postgres]"</code> 或 <code>".[mysql]"</code>），保存后<strong>重启服务</strong>才会连接新库。选回 SQLite 即恢复使用 <code>data/app.db</code>。
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+            <button class="btn primary sm" id="btn-storage-save">保存数据库配置</button>
+            <span class="tiny" id="storage-result"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card work-card" data-work-card="mail">
+      <div class="sec-head">
+        <div class="sec-title">邮件服务</div>
+        <span class="badge idle" data-i18n="{{ 'settings.enabled' if mail_cfg.enabled else 'settings.disabled' }}">{{ '已开启' if mail_cfg.enabled else '未开启' }}</span>
+        <button class="work-toggle" data-work-toggle="mail" aria-expanded="false">配置 →</button>
+      </div>
+      <div class="work-preview">
+        <span class="preview-tag">SMTP</span>
+        {{ (mail_cfg.host ~ ':' ~ mail_cfg.port) if mail_cfg.host else '未配置（找回密码不可用）' }}
+      </div>
+      <div class="work-body" data-work-body="mail" style="display:none">
+        <div class="card-pad">
+          <label class="field"><span>启用邮件 / 找回密码</span>
+            <select id="mail-enabled">
+              <option value="0" {{ '' if mail_cfg.enabled else 'selected' }}>关闭</option>
+              <option value="1" {{ 'selected' if mail_cfg.enabled else '' }}>开启</option>
+            </select></label>
+          <label class="field"><span>SMTP 服务器</span>
+            <input type="text" id="mail-host" value="{{ mail_cfg.host or '' }}" placeholder="smtp.example.com"></label>
+          <label class="field"><span>端口</span>
+            <input type="number" id="mail-port" value="{{ mail_cfg.port or 587 }}" placeholder="587 / 465"></label>
+          <label class="field"><span>账号</span>
+            <input type="text" id="mail-user" value="{{ mail_cfg.username or '' }}" placeholder="SMTP 用户名"></label>
+          <label class="field"><span>密码</span>
+            <input type="password" id="mail-password" placeholder="{{ mail_password_masked or '填写 SMTP 密码' }}"></label>
+          <label class="field"><span>发件人地址</span>
+            <input type="text" id="mail-from" value="{{ mail_cfg.from_addr or '' }}" placeholder="留空则用账号"></label>
+          <label class="field"><span>加密方式</span>
+            <select id="mail-ssl">
+              <option value="0" {{ '' if mail_cfg.use_ssl else 'selected' }}>STARTTLS（端口 587）</option>
+              <option value="1" {{ 'selected' if mail_cfg.use_ssl else '' }}>SSL/TLS（端口 465）</option>
+            </select></label>
+          <div class="hint" style="margin:-8px 0 12px">
+            开启后登录页显示「忘记密码」，注册时需填邮箱。密码明文填写、加密落盘、页面只显掩码，留空即不修改。保存后<strong>重启服务</strong>生效（与数据库配置相同）。用户需先注册邮箱才能找回密码。
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+            <button class="btn primary sm" id="btn-mail-save">保存邮件配置</button>
+            <button class="btn sm" id="btn-mail-test">发送测试邮件</button>
+            <input type="text" id="mail-test-to" placeholder="测试收件邮箱" style="width:180px">
+            <span class="tiny" id="mail-result"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/settings.js"></script>
+{% endblock %}

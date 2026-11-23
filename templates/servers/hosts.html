@@ -1,0 +1,85 @@
+{% extends "layouts/base.html" %}
+{% set active = 'hosts' %}
+{% block title %}服务器 · 科研实验助手{% endblock %}
+
+{% block body %}
+<div class="page-narrow">
+  <div class="page-head">
+    <div>
+      <div class="eyebrow">Compute · 运行服务器</div>
+      <h1>运行服务器</h1>
+      <p class="page-sub">实验会部署到这些服务器上跑。代码上传到 <span class="mono">workdir/exp&lt;id&gt;_r&lt;run&gt;</span>，用独立 venv，不污染你的环境。</p>
+    </div>
+  </div>
+
+  <div class="card sec">
+    <div class="sec-head"><div class="sec-title">已添加的服务器</div>
+      <span class="eyebrow">{{ hosts|length }} <span data-i18n="common.hosts">台</span></span></div>
+    {% if hosts %}
+    <div id="host-list">
+      {% for h in hosts %}
+      <div class="host-card" data-id="{{ h.id }}">
+        <div class="h-main">
+          <b>{{ h.name }}</b>
+          <small>{{ h.username }}@{{ h.host }}:{{ h.port }} · {{ '密钥' if h.auth_type=='key' else '密码' }}登录</small>
+          <div class="host-runs" id="host-runs-{{ h.id }}" data-host="{{ h.id }}">
+            <div class="host-run-empty">正在读取运行状态…</div>
+          </div>
+          <div class="host-processes" id="host-processes-{{ h.id }}" data-host="{{ h.id }}">
+            <div class="host-run-empty">正在扫描手动运行的 Python 脚本…</div>
+          </div>
+        </div>
+        {% if h.gpu %}<span class="badge ok">GPU</span>{% endif %}
+        <span class="tiny faint mono" id="test-{{ h.id }}"></span>
+        <a class="btn sm quiet" href="/terminal/{{ h.id }}">终端</a>
+        <button class="btn sm" onclick="testHost({{ h.id }})">测试连接</button>
+        <button class="btn sm danger" onclick="delHost({{ h.id }})">删除</button>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty">还没有服务器。在下面填一台，30 秒搞定。</div>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <div class="sec-head"><div class="sec-title">添加服务器</div></div>
+    <div class="card-pad">
+      <div class="grid2">
+        <label class="field"><span>名称</span>
+          <input type="text" id="f-name" placeholder="实验室 4090 服务器"></label>
+        <label class="field"><span>服务器地址</span>
+          <input type="text" id="f-host" placeholder="10.0.0.12 或 example.com"></label>
+        <label class="field"><span>端口</span>
+          <input type="number" id="f-port" value="22"></label>
+        <label class="field"><span>用户名</span>
+          <input type="text" id="f-user" placeholder="root"></label>
+        <label class="field"><span>认证方式</span>
+          <select id="f-auth">
+            <option value="password">密码</option>
+            <option value="key">SSH 私钥</option>
+          </select></label>
+        <label class="field" id="wrap-pass"><span>密码</span>
+          <input type="password" id="f-pass" placeholder="只存在本地数据库"></label>
+        <label class="field" id="wrap-key" style="display:none"><span>私钥路径</span>
+          <input type="text" id="f-key" placeholder="~/.ssh/id_rsa"></label>
+        <label class="field"><span>Python 解释器</span>
+          <input type="text" id="f-py" value="python3" placeholder="python3 或 /opt/conda/bin/python"></label>
+        <label class="field"><span>工作目录</span>
+          <input type="text" id="f-workdir" value="~/research-runs"></label>
+        <label class="field"><span>GPU</span>
+          <select id="f-gpu">
+            <option value="0">CPU / 不需要采集</option>
+            <option value="1">有 GPU（采集利用率与显存）</option>
+          </select></label>
+      </div>
+      <button class="btn primary" id="btn-add">添加服务器</button>
+      <span class="tiny faint" style="margin-left:10px">添加后点「测试连接」确认能通</span>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/hosts.js"></script>
+{% endblock %}
