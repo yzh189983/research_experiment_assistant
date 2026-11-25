@@ -62,7 +62,7 @@ async function loadFile(file) {
     if (!r.ok) throw new Error(d.error || `读取失败 ${r.status}`);
     ta.value = d.text;
     document.getElementById('file-name').textContent = d.name;
-    document.getElementById('file-meta').textContent = `${d.chars.toLocaleString()} 字 · ${(file.size / 1024).toFixed(0)} KB`;
+    document.getElementById('file-meta').textContent = `${fmt.count(d.chars)} 字 · ${(file.size / 1024).toFixed(0)} KB`;
     fileChip.hidden = false;
     const titleEl = document.getElementById('new-title');
     if (!titleEl.value.trim()) {
@@ -76,12 +76,61 @@ async function loadFile(file) {
   finally { hint.textContent = ''; }
 }
 
-const TEMPLATES = window.__PAGE__.templates;
+let TEMPLATES = window.__PAGE__.templates || [];
 const projectSel = document.getElementById('project-select');
 const templateSel = document.getElementById('template-select');
+
+// F11：内置模板 + 当前项目的自定义模板（选了项目后动态刷新）
+async function loadTemplates() {
+  if (!templateSel) return;
+  const pid = Number(projectSel && projectSel.value) || 0;
+  try {
+    const list = await api('/api/templates' + (pid ? '?project_id=' + pid : ''));
+    if (Array.isArray(list)) TEMPLATES = list;
+  } catch { return; }
+  const keep = templateSel.value;
+  const builtin = TEMPLATES.filter(t => !t.custom);
+  const own = TEMPLATES.filter(t => t.custom);
+  const opt = t => `<option value="${esc(t.id)}">${esc(t.name)}${t.has_content ? '（含方案/代码/判据）' : ''}</option>`;
+  templateSel.innerHTML = '<option value="">— 不使用模板 —</option>'
+    + (builtin.length ? `<optgroup label="内置模板">${builtin.map(opt).join('')}</optgroup>` : '')
+    + (own.length ? `<optgroup label="项目模板">${own.map(opt).join('')}</optgroup>` : '');
+  if (TEMPLATES.some(t => t.id === keep)) templateSel.value = keep;
+  renderTemplateParams(TEMPLATES.find(t => t.id === templateSel.value));
+}
+if (projectSel) projectSel.addEventListener('change', loadTemplates);
+loadTemplates();
+
+// F21：模板参数化 —— 从 {{占位符}} 自动生成「填参数」小表单
+const tplParamBox = document.getElementById('template-params');
+
+function renderTemplateParams(t) {
+  if (!tplParamBox) return;
+  const keys = (t && t.placeholders) || [];
+  if (!keys.length) { tplParamBox.style.display = 'none'; tplParamBox.innerHTML = ''; return; }
+  const old = collectTemplateParams();
+  tplParamBox.innerHTML = `<div class="tpl-params-head">模板参数 <em class="faint">留空则保留 {{占位符}}</em></div>`
+    + `<div class="tpl-params-grid">${keys.map(k => `
+        <label class="tpl-param"><span>${esc(k)}</span>
+          <input type="text" data-tpl-param="${esc(k)}" value="${esc(old[k] || '')}"
+                 placeholder="{{${esc(k)}}}">
+        </label>`).join('')}</div>`;
+  tplParamBox.style.display = '';
+}
+
+function collectTemplateParams() {
+  const out = {};
+  if (!tplParamBox) return out;
+  tplParamBox.querySelectorAll('[data-tpl-param]').forEach(el => {
+    const v = (el.value || '').trim();
+    if (v) out[el.dataset.tplParam] = v;
+  });
+  return out;
+}
+
 templateSel.onchange = async () => {
   const t = TEMPLATES.find(x => x.id === templateSel.value);
-  if (!t) return;
+  if (!t) { renderTemplateParams(null); return; }
   if (ta.value.trim() && !await confirmDanger({
     title: '套用实验模板', level: 'warn', confirmText: '套用',
     message: `用「${t.name}」的内容替换当前创新点？`,
@@ -90,6 +139,15 @@ templateSel.onchange = async () => {
   ta.value = t.innovation;
   const titleEl = document.getElementById('new-title');
   if (!titleEl.value.trim()) titleEl.value = t.name;
+  renderTemplateParams(t);
+  const tip = document.getElementById('template-tip');
+  const ph = (t.placeholders || []).length;
+  if (tip) tip.textContent = t.has_content
+    ? `所选模板会带出：实验方案 · 代码骨架 · 预注册判据${ph ? `（含 ${ph} 个可填参数）` : ''}`
+    : '';
+  // 模板里的占位符直接体现在创新点输入框，选了就提醒填参数
+  if (ph) tplParamBox.classList.add('flash');
+  setTimeout(() => tplParamBox.classList.remove('flash'), 700);
 };
 
 document.getElementById('btn-toggle-batch').onclick = () => {
@@ -112,6 +170,8 @@ document.getElementById('btn-batch-create').onclick = async () => {
         project_id: Number(projectSel.value) || 0,
         innovation: ta.value.trim(),
         params: params,
+        // F21：模板占位符先填空表单；参数矩阵里同名键逐组覆盖
+        template_params: collectTemplateParams(),
         title_prefix: document.getElementById('batch-prefix').value.trim(),
       }
     });
@@ -130,37 +190,155 @@ document.getElementById('btn-batch-create').onclick = async () => {
 };
 
 let cmpIds = [];
+let cmpData = null;
+let cmpTopOnly = false;
 const cmpModal = document.getElementById('compare-modal');
+const cmpTools = document.getElementById('cmp-tools');
 const btnCompare = document.getElementById('btn-compare');
+
+function cmpValue(row, name) {
+  const m = (row.metrics || {})[name];
+  if (!m) return null;
+  const v = m.mean != null ? m.mean : m.last;
+  return (v == null || !Number.isFinite(Number(v))) ? null : Number(v);
+}
+
+function cmpTopIds() {
+  if (!cmpData) return [];
+  const name = document.getElementById('cmp-metric').value;
+  const dir = document.getElementById('cmp-dir').value;
+  const filled = (cmpData.rows || [])
+    .map(r => ({ id: r.id, v: cmpValue(r, name) }))
+    .filter(x => x.v != null);
+  filled.sort((a, b) => (dir === 'max' ? b.v - a.v : a.v - b.v));
+  return filled.slice(0, 3).map(x => x.id);
+}
+
+function renderCompare() {
+  const body = document.getElementById('cmp-body');
+  if (!cmpData) return;
+  const names = cmpData.metric_names || [];
+  const target = document.getElementById('cmp-metric').value || names[0] || '';
+  const dir = document.getElementById('cmp-dir').value;
+  const tops = cmpTopIds();
+  const vals = (cmpData.rows || []).map(r => cmpValue(r, target)).filter(v => v != null);
+  const lo = vals.length ? Math.min(...vals) : 0;
+  const hi = vals.length ? Math.max(...vals) : 1;
+  const hint = document.getElementById('cmp-top3-hint');
+  hint.textContent = target
+    ? `按 ${target}（${dir === 'max' ? '越大越好' : '越小越好'}）排序，共 ${cmpData.rows.length} 组${cmpTopOnly ? '，仅显示前 3' : ''}`
+    : '';
+  const head = '<tr><th>实验</th><th>参数</th><th>状态</th>'
+    + names.map(n => `<th>${esc(n)}${n === target ? ' ★' : ''}</th>`).join('') + '<th></th></tr>';
+  const visible = cmpTopOnly ? (cmpData.rows || []).filter(r => tops.includes(r.id)) : (cmpData.rows || []);
+  const rows = visible.map(r => {
+    const params = Object.entries(r.params || {}).map(([k, v]) => `${k}=${v}`).join(' & ');
+    const cells = names.map(n => {
+      const v = cmpValue(r, n);
+      if (v == null) return '<td class="mono">—</td>';
+      let bg = '';
+      if (n === target && hi > lo) {
+        const t = (v - lo) / (hi - lo);
+        const good = dir === 'max' ? t : 1 - t;
+        bg = ` style="background:rgba(47,110,90,${(0.06 + good * 0.22).toFixed(3)})"`;
+      }
+      return `<td class="mono"${bg}>${esc(v)}</td>`;
+    }).join('');
+    const rank = tops.indexOf(r.id);
+    return `<tr class="${rank >= 0 ? 'cmp-top' : ''}">
+      <td><a href="/exp/${r.id}">${esc(r.title)}</a>${rank >= 0 ? ` <span class="pill sm ok">Top${rank + 1}</span>` : ''}</td>
+      <td class="tiny">${esc(params || '—')}</td>
+      <td>${statusBadge(r.run_status || r.status)}</td>${cells}
+      <td>${Object.keys(r.params || {}).length ? `<button class="btn ghost sm cmp-reuse" data-eid="${r.id}">复用组合</button>` : ''}</td>
+    </tr>`;
+  }).join('');
+  body.innerHTML = names.length || rows.length
+    ? `<table class="mt"><thead>${head}</thead><tbody>${rows}</tbody></table>`
+    : '<div class="empty">这些实验还没有可比对的指标，先运行几次再看。</div>';
+  body.querySelectorAll('.cmp-reuse').forEach(btn => {
+    btn.onclick = async () => {
+      const row = (cmpData.rows || []).find(r => r.id === Number(btn.dataset.eid));
+      if (!row) return;
+      btn.disabled = true;
+      try {
+        const r = await api('/api/experiments/batch', {
+          method: 'POST',
+          body: {
+            params: row.params,
+            innovation: '参数复用：' + row.title + '，沿用对比表中该组的参数配置，继续验证同一假设与判据是否稳定。',
+            title_prefix: row.title + ' · 复用',
+            project_id: row.project_id || 0
+          }
+        });
+        toast(`已按该组合创建 ${r.count} 个实验`);
+        if (r.ids && r.ids.length) location.href = '/exp/' + r.ids[0];
+      } catch (e) { toast(e.message, true); btn.disabled = false; }
+    };
+  });
+}
+
+const btnCmpShare = document.getElementById('cmp-share');
+if (btnCmpShare) btnCmpShare.onclick = async () => {
+  if (!cmpIds || cmpIds.length < 2) return toast('至少勾选两个实验', true);
+  const metric = document.getElementById('cmp-metric').value;
+  if (!metric) return toast('这些实验还没有可比对的指标', true);
+  btnCmpShare.disabled = true;
+  try {
+    const r = await api('/api/batch/share', {
+      method: 'POST',
+      body: { ids: cmpIds, metric, direction: document.getElementById('cmp-dir').value }
+    });
+    const hint = document.getElementById('cmp-top3-hint');
+    if (hint) hint.textContent = r.text || '已播报';
+    toast('已播报扫描结论');
+  } catch (e) { toast(e.message, true); }
+  btnCmpShare.disabled = false;
+};
+
+let cmpOpener = null;
 if (btnCompare) btnCompare.onclick = async () => {
   cmpIds = Array.from(document.querySelectorAll('.batch-check:checked')).map(x => Number(x.value));
   if (cmpIds.length < 2) return toast('至少勾选两个实验', true);
+  cmpOpener = document.activeElement;
   cmpModal.style.display = 'flex';
+  // T35：弹窗打开后把焦点移进去，Esc 关闭时再还回触发按钮
+  const firstFocus = cmpModal.querySelector('button:not([disabled]), select:not([disabled]), [href]');
+  if (firstFocus) firstFocus.focus();
   const body = document.getElementById('cmp-body');
   body.innerHTML = '<div class="empty">加载对比数据…</div>';
+  cmpTopOnly = false;
+  document.getElementById('cmp-top3').classList.remove('active');
   try {
     const d = await api('/api/batch/compare?ids=' + cmpIds.join(','));
+    cmpData = d;
     const names = d.metric_names || [];
-    const head = '<tr><th>实验</th><th>参数</th><th>状态</th>' + names.map(n => `<th>${esc(n)}</th>`).join('') + '</tr>';
-    const rows = (d.rows || []).map(r => {
-      const params = Object.entries(r.params || {}).map(([k, v]) => `${k}=${v}`).join(' & ');
-      const cells = names.map(n => {
-        const m = r.metrics[n];
-        return `<td class="mono">${m ? esc(m.last ?? '—') : '—'}</td>`;
-      }).join('');
-      return `<tr><td><a href="/exp/${r.id}">${esc(r.title)}</a></td>
-        <td class="tiny">${esc(params || '—')}</td>
-        <td>${statusBadge(r.run_status || r.status)}</td>${cells}</tr>`;
-    }).join('');
-    body.innerHTML = names.length || rows
-      ? `<table class="mt"><thead>${head}</thead><tbody>${rows}</tbody></table>`
-      : '<div class="empty">这些实验还没有可比对的指标，先运行几次再看。</div>';
+    document.getElementById('cmp-metric').innerHTML = names.map(n => `<option>${esc(n)}</option>`).join('');
+    cmpTools.style.display = names.length ? 'flex' : 'none';
+    renderCompare();
   } catch (e) { body.innerHTML = `<div class="empty" style="color:var(--err)">${esc(e.message)}</div>`; }
 };
-function closeCompare() { cmpModal.style.display = 'none'; document.getElementById('btn-compare').focus(); }
+['cmp-metric', 'cmp-dir'].forEach(id => {
+  document.getElementById(id).addEventListener('change', () => { if (cmpData) renderCompare(); });
+});
+document.getElementById('cmp-top3').onclick = () => {
+  cmpTopOnly = !cmpTopOnly;
+  document.getElementById('cmp-top3').classList.toggle('active', cmpTopOnly);
+  renderCompare();
+};
+function closeCompare() {
+  cmpModal.style.display = 'none';
+  // 打开它的按钮可能已随勾选状态隐藏，退回焦到仍然可见的那个
+  const back = (cmpOpener && cmpOpener.offsetParent) ? cmpOpener : document.getElementById('btn-compare');
+  if (back && back.offsetParent && back.focus) back.focus();
+}
 document.getElementById('cmp-close').onclick = closeCompare;
 cmpModal.onclick = e => { if (e.target === cmpModal) closeCompare(); };
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && cmpModal.style.display !== 'none') closeCompare(); });
+document.addEventListener('keydown', e => {
+  if (cmpModal.style.display === 'none') return;
+  if (e.key === 'Escape') { closeCompare(); return; }
+  // T35：Tab 焦点限制在弹窗内，避免跑到背后的列表上
+  trapDrawerFocus(cmpModal, e);
+});
 document.getElementById('cmp-retry').onclick = async () => {
   const hostId = Number(document.getElementById('cmp-host').value);
   if (!hostId) return toast('请先在「服务器」页添加一台服务器', true);
@@ -190,7 +368,9 @@ document.getElementById('btn-create').onclick = async () => {
   try {
     const r = await api('/api/experiments', {
       method: 'POST',
-      body: { title, innovation, template_id: templateSel.value, project_id: Number(projectSel.value) || 0 }
+      body: { title, innovation, template_id: templateSel.value,
+              project_id: Number(projectSel.value) || 0,
+              template_params: collectTemplateParams() }
     });
     location.href = '/exp/' + r.id;
   } catch (e) {
@@ -245,10 +425,11 @@ document.getElementById('btn-create').onclick = async () => {
   const sel = document.getElementById('exp-status');
   const proj = document.getElementById('exp-project');
   const arch = document.getElementById('exp-archived');
-  const items = Array.from(document.querySelectorAll('#exp-list .home-exp-card'));
-  const groups = Array.from(document.querySelectorAll('#exp-list .project-group'));
   if (!inp) return;
   function apply() {
+    // T34：卡片会被「加载更多」动态追加，每次筛选都重新取，避免闭包持有旧列表
+    const items = Array.from(document.querySelectorAll('#exp-list .home-exp-card'));
+    const groups = Array.from(document.querySelectorAll('#exp-list .project-group'));
     const q = inp.value.trim().toLowerCase();
     const st = sel.value;
     const showArch = arch.checked;
@@ -298,4 +479,97 @@ document.getElementById('btn-create').onclick = async () => {
   if (arch) arch.onchange = changed;
   if (proj) proj.onchange = changed;
   apply();
+})();
+
+/* ---------------- T34：首页实验列表「加载更多」 ---------------- */
+(function () {
+  const btn = document.getElementById('exp-load-more');
+  if (!btn) return;
+  const list = document.getElementById('exp-list');
+  if (!list) return;
+  let loading = false;
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function groupFor(pid, name) {
+    let g = list.querySelector(`.project-group[data-project-id="${pid}"]`);
+    if (g) return g;
+    g = document.createElement('div');
+    g.className = 'project-group';
+    g.dataset.projectId = pid;
+    const head = document.createElement('div');
+    head.className = 'exp-group-head';
+    head.innerHTML = pid
+      ? `<a href="/project/${pid}" data-i18n-raw>${esc(name || '项目')}</a>`
+      : '<span data-i18n="home.personalProject">个人项目</span>';
+    const grid = document.createElement('div');
+    grid.className = 'home-exp-grid';
+    g.append(head, grid);
+    list.appendChild(g);
+    return g;
+  }
+
+  function cardHtml(e) {
+    const tags = e.tags ? `<div class="home-exp-tags">${esc(e.tags)}</div>` : '';
+    const del = e.project_role === 'owner'
+      ? `<button class="home-exp-delete" type="button" data-del-exp="${e.id}" title="删除实验">×</button>`
+      : '';
+    return `<div class="home-exp-card" data-id="${e.id}" data-status="${esc(e.status)}"
+      data-archived="${e.archived ? 1 : 0}" data-project-id="${e.project_id || 0}"
+      data-project-role="${esc(e.project_role || '')}" data-tags="${esc(e.tags || '')}"
+      data-title="${esc(e.title)}">
+      <a class="home-exp-link" href="/exp/${e.id}">
+        <div class="home-exp-top">
+          <span class="home-exp-icon" data-i18n-raw>${esc(String(e.title || '·').slice(0, 1))}</span>
+          <span class="badge ${esc(e.status_cls || 'idle')}"><i class="dot"></i>${esc(e.status_label || e.status)}</span>
+        </div>
+        <b data-i18n-raw>${esc(e.title)}</b>
+        <small>No. ${String(e.id).padStart(3, '0')} · ${e.run_count || 0} <span data-i18n="common.runs">次运行</span> · ${esc(e.project_role || '')}</small>
+        ${tags}
+      </a>${del}</div>`;
+  }
+
+  btn.addEventListener('click', async () => {
+    if (loading) return;
+    loading = true;
+    btn.disabled = true;
+    const offset = parseInt(btn.dataset.offset, 10) || 0;
+    const limit = parseInt(btn.dataset.limit, 10) || 20;
+    const total = parseInt(btn.dataset.total, 10) || 0;
+    // T34：先摆一排固定高度的骨架卡，数据回来替换掉，避免列表高度跳动
+    const moreWrap = document.getElementById('exp-more-wrap');
+    if (moreWrap && !document.getElementById('exp-skel')) {
+      moreWrap.insertAdjacentHTML('beforebegin',
+        '<div class="skel-row" id="exp-skel" aria-hidden="true">'
+        + '<div class="skel-card"></div>'.repeat(4) + '</div>');
+    }
+    try {
+      const rows = await api(`/api/experiments?limit=${limit}&offset=${offset}`);
+      rows.forEach(e => {
+        const grid = groupFor(e.project_id || 0, e.project_name).querySelector('.home-exp-grid');
+        grid.insertAdjacentHTML('beforeend', cardHtml(e));
+      });
+      const loaded = offset + rows.length;
+      btn.dataset.offset = loaded;
+      // 新卡片也要服从当前筛选条件（搜索/状态/项目/归档）
+      const search = document.getElementById('exp-search');
+      if (search) search.dispatchEvent(new Event('input'));
+      if (!rows.length || rows.length < limit || (total && loaded >= total)) {
+        const wrap = document.getElementById('exp-more-wrap');
+        if (wrap) wrap.remove();
+      } else {
+        btn.textContent = `加载更多（还有 ${total ? total - loaded : '更多'} 条）`;
+      }
+    } catch (e) {
+      toast(e.message || '加载失败', true);
+    } finally {
+      const skel = document.getElementById('exp-skel');
+      if (skel) skel.remove();
+      loading = false;
+      btn.disabled = false;
+    }
+  });
 })();

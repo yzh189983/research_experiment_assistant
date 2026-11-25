@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ r.title }} · 实验报告</title>
 <style>
-  :root{--ink:#1B1B16;--muted:#5E5E54;--faint:#8A8A7E;--rule:#DCDAD0;--accent:#0F5F46}
+  :root{--ink:#1B1B16;--muted:#5E5E54;--faint:#6B6B60;--rule:#DCDAD0;--accent:#0F5F46}
   *{box-sizing:border-box}
   body{margin:0;background:#EDEBE4;color:var(--ink);
        font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
@@ -27,7 +27,7 @@
   .paper p{margin:8px 0}
   .verdict{background:#F4F7F4;border:1px solid #CFDFD5;padding:14px 18px;margin:18px 0}
   .verdict b{color:var(--accent)}
-  .muted{color:var(--muted)} .faint{color:var(--faint);font-size:11.5px}
+  .muted{color:var(--muted)} .faint{color:var(--muted);font-size:11.5px}
   ul{margin:8px 0;padding-left:22px}li{margin:4px 0}
   table{width:100%;border-collapse:collapse;margin:12px 0;font-size:12px}
   thead th{border-top:1.5px solid var(--ink);border-bottom:1px solid var(--ink);
@@ -49,6 +49,7 @@
     a{color:inherit;text-decoration:none}
   }
 </style>
+<meta name="i18n-map" content="{{ asset('js/i18n.map.js') }}">
 </head>
 <body>
 <a class="skip-link" href="#report-main" data-i18n="a11y.skip">跳到主要内容</a>
@@ -57,6 +58,13 @@
   <a href="/exp/{{ r.id }}" data-i18n="report.back">← 返回实验</a>
   <a href="/api/experiments/{{ r.id }}/report.md">Markdown</a>
   <a href="/api/experiments/{{ r.id }}/report.docx">Word</a>
+  <select id="tex-style" aria-label="投稿模板" style="width:auto">
+    <option value="neurips">NeurIPS</option>
+    <option value="acl">ACL</option>
+    <option value="cvpr">CVPR</option>
+  </select>
+  <a id="tex-link" href="/api/experiments/{{ r.id }}/report.tex?style=neurips" data-i18n="report.tex">LaTeX</a>
+  <a id="pdf-link" href="/api/experiments/{{ r.id }}/report.pdf?style=neurips" data-i18n="report.pdf">PDF</a>
   <button class="primary" onclick="window.print()" data-i18n="report.print">打印 / 另存为 PDF</button>
   <button type="button" class="lang-toggle" data-i18n-toggle aria-label="切换语言 / Switch language">文/A</button>
 </nav>
@@ -166,7 +174,20 @@
   <h2>九、实验过程摘要（审计轨迹）</h2>
   <pre>{{ process }}</pre>
 </article>
-<script src="/static/js/i18n.map.js"></script>
-<script src="/static/js/i18n.js"></script>
+<script src="{{ asset('js/i18n.js') }}"></script>
+<script>
+(function () {
+  var sel = document.getElementById('tex-style');
+  var tex = document.getElementById('tex-link');
+  var pdf = document.getElementById('pdf-link');
+  if (!sel || !tex || !pdf) return;
+  function sync() {
+    var s = sel.value;
+    tex.href = tex.href.replace(/style=[a-z]+/, 'style=' + s);
+    pdf.href = pdf.href.replace(/style=[a-z]+/, 'style=' + s);
+  }
+  sel.addEventListener('change', sync);
+})();
+</script>
 </body>
 </html>

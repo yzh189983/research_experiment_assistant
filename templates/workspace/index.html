@@ -53,7 +53,7 @@
           <div class="field-head">
             <span>所属项目 <em class="faint"><a href="/projects" style="color:var(--accent)">管理项目与成员</a></em></span>
           </div>
-          <select id="project-select" style="width:100%">
+          <select id="project-select" style="width:100%" aria-label="所属项目">
             {% for p in projects %}
             <option value="{{ p.id }}" data-i18n-raw {% if request.args.get('project_id')|string == p.id|string %}selected{% endif %}>{{ p.name }} · {{ p.role }}</option>
             {% endfor %}
@@ -63,15 +63,17 @@
           <div class="field-head">
             <span>实验模板 <em class="faint">选一个快速起步，也可自定义</em></span>
           </div>
-          <select id="template-select" style="width:100%">
+          <select id="template-select" style="width:100%" aria-label="实验模板">
             <option value="">— 不使用模板 —</option>
             {% for t in templates %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}
           </select>
+          <div class="tiny faint" id="template-tip" style="margin-top:4px"></div>
+          <div id="template-params" class="tpl-params" style="display:none"></div>
         </div>
       </div>
       <div class="field">
         <span>实验标题</span>
-        <input type="text" id="new-title" placeholder="例：反事实增强的医学 VQA 幻觉检测">
+        <input type="text" id="new-title" aria-label="实验标题" placeholder="例：反事实增强的医学 VQA 幻觉检测">
       </div>
       <div class="field">
         <div class="field-head">
@@ -79,7 +81,7 @@
           <button type="button" class="btn sm" id="btn-pick-file">从文件读取</button>
         </div>
         <div class="drop-wrap" id="drop-wrap">
-          <textarea id="new-innovation" rows="5" placeholder="例：现有的幻觉检测方法依赖输出置信度，但模型对自身知识边界的判断更可靠。我想验证：在医学 VQA 上，把反事实问题下的答案一致性（AIC）与原始的 epistemic 信号组合起来，能否比单一置信度更好地把幻觉样本区分出来。"></textarea>
+          <textarea id="new-innovation" rows="5" aria-label="创新点描述" placeholder="例：现有的幻觉检测方法依赖输出置信度，但模型对自身知识边界的判断更可靠。我想验证：在医学 VQA 上，把反事实问题下的答案一致性（AIC）与原始的 epistemic 信号组合起来，能否比单一置信度更好地把幻觉样本区分出来。"></textarea>
           <div class="drop-mask">松手即可读取 · 支持 .md .txt .docx .pdf</div>
         </div>
         <div class="file-chip" id="file-chip" hidden>
@@ -87,7 +89,7 @@
           <span class="faint" id="file-meta"></span>
           <button type="button" class="x" id="btn-clear-file" title="清掉文件内容" aria-label="清掉文件内容">×</button>
         </div>
-        <input type="file" id="file-input" hidden accept=".txt,.md,.markdown,.rst,.tex,.csv,.docx,.pdf">
+        <input type="file" id="file-input" hidden aria-label="从本地文件读取创新点" accept=".txt,.md,.markdown,.rst,.tex,.csv,.docx,.pdf">
       </div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
         <button class="btn primary" id="btn-create">创建实验 →</button>
@@ -97,10 +99,10 @@
 
       <div id="batch-panel" style="display:none;margin-top:14px;padding:13px 15px;background:var(--surface-2);border:1px solid var(--rule)">
         <div class="plan-label" style="margin-bottom:6px">参数矩阵（JSON，最多 50 组）</div>
-        <textarea id="batch-params" rows="3" style="width:100%;font-family:var(--mono);font-size:12px" placeholder='例：{"lr":[0.01,0.001],"batch_size":[32,64]}　→ 自动生成 4 个实验'>{"lr":[0.01,0.001],"batch_size":[32,64]}</textarea>
+        <textarea id="batch-params" rows="3" aria-label="参数矩阵 JSON" style="width:100%;font-family:var(--mono);font-size:12px" placeholder='例：{"lr":[0.01,0.001],"batch_size":[32,64]}　→ 自动生成 4 个实验'>{"lr":[0.01,0.001],"batch_size":[32,64]}</textarea>
         <div class="tiny faint" style="margin:6px 0 10px">每组参数会生成一个独立实验；创建后可逐个生成方案并排队运行。</div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <input type="text" id="batch-prefix" placeholder="标题前缀（可选）" style="width:170px">
+          <input type="text" id="batch-prefix" placeholder="标题前缀（可选）" style="width:170px" aria-label="批量创建实验的标题前缀">
           <button class="btn sm" id="btn-batch-create">批量创建</button>
           <span class="tiny faint" id="batch-hint"></span>
         </div>
@@ -163,7 +165,7 @@
         <div class="project-group" data-project-id="{{ pid or 0 }}">
           <div class="exp-group-head">
             {% if pid %}<a href="/project/{{ pid }}" data-i18n-raw>{{ group[0].project_name or '项目' }}</a>{% else %}<span data-i18n="home.personalProject">个人项目</span>{% endif %}
-            <span>{{ group|length }} <span data-i18n="common.items">项</span></span>
+            <span>{{ exp_group_counts.get(pid or 0, group|length) }} <span data-i18n="common.items">项</span></span>
           </div>
           <div class="home-exp-grid">
             {% for e in group %}
@@ -188,6 +190,13 @@
         </div>
         {% endfor %}
       </div>
+      {% if exp_has_more %}
+      <div class="home-exp-more" id="exp-more-wrap">
+        <button id="exp-load-more" class="btn ghost" type="button"
+                data-offset="{{ experiments|length }}" data-limit="{{ exp_page_size }}"
+                data-total="{{ exp_total }}">加载更多（还有 {{ exp_total - experiments|length }} 条）</button>
+      </div>
+      {% endif %}
       {% else %}
       <div class="empty" id="exp-empty">还没有实验，点右上角「新建实验」开始</div>
       {% endif %}
@@ -205,7 +214,7 @@
       <div class="exp-list">
         {% for e in batch_exps[:20] %}
         <label class="exp-item" style="cursor:pointer">
-          <input type="checkbox" class="batch-check" value="{{ e.id }}" checked>
+          <input type="checkbox" class="batch-check" value="{{ e.id }}" checked aria-label="选择实验 {{ e.title }}">
           <div class="t"><b data-i18n-raw>{{ e.title }}</b><small>{{ e.template_id }} · {{ e.run_count }} <span data-i18n="common.runs">次运行</span></small></div>
           {{ statusBadge(e.status) | safe }}
         </label>
@@ -257,10 +266,21 @@
       <div class="sec-title" id="cmp-title">批量实验对比</div>
       <button class="btn ghost sm" id="cmp-close" aria-label="关闭对比弹窗">关闭</button>
     </div>
+    <div id="cmp-tools" style="display:none;padding:10px 20px;border-bottom:1px solid var(--rule);gap:10px;align-items:center;flex-wrap:wrap">
+      <span class="tiny faint">目标指标</span>
+      <select id="cmp-metric" aria-label="目标指标" style="font:inherit;font-size:12px;padding:5px 8px;background:var(--surface);border:1px solid var(--rule);color:var(--ink)"></select>
+      <select id="cmp-dir" aria-label="优化方向" style="font:inherit;font-size:12px;padding:5px 8px;background:var(--surface);border:1px solid var(--rule);color:var(--ink)">
+        <option value="max">越大越好</option>
+        <option value="min">越小越好</option>
+      </select>
+      <button class="btn ghost sm" id="cmp-top3">只看 Top-3</button>
+      <button class="btn ghost sm" id="cmp-share">播报扫描结论</button>
+      <span class="tiny faint" id="cmp-top3-hint"></span>
+    </div>
     <div id="cmp-body" style="padding:14px 20px"></div>
     <div style="padding:12px 20px;border-top:1px solid var(--rule);display:flex;gap:8px;align-items:center;flex-wrap:wrap">
       <span class="tiny faint">续跑服务器</span>
-      <select id="cmp-host" style="font:inherit;font-size:12px;padding:5px 8px;background:var(--surface);border:1px solid var(--rule);color:var(--ink)">
+      <select id="cmp-host" style="font:inherit;font-size:12px;padding:5px 8px;background:var(--surface);border:1px solid var(--rule);color:var(--ink)" aria-label="续跑使用的服务器">
         {% for h in hosts %}<option value="{{ h.id }}">{{ h.name }}</option>{% endfor %}
       </select>
       <button class="btn sm" id="cmp-retry">重试失败项</button>
@@ -274,5 +294,5 @@
 <script>
 window.__PAGE__ = { templates: {{ templates | tojson }} };
 </script>
-<script src="/static/js/index.js"></script>
+<script src="{{ asset('js/index.js') }}"></script>
 {% endblock %}

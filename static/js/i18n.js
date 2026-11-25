@@ -36,6 +36,7 @@
       'home.timeline.recent': '最近',
       'common.runs': '次运行',
       'common.items': '项',
+      'common.loading': '加载中…',
       'common.records': '条',
       'projects.total': '个项目',
       'projects.cards': '张卡片',
@@ -90,11 +91,76 @@
       'settings.unlimited': '不限',
       'nav.projects': '项目',
       'nav.experiments': '实验',
+      'nav.calendar': '日历',
+      'calendar.title': '实验日历',
+      'calendar.monthPlan': '本月计划',
+      'calendar.monthDone': '完成',
+      'calendar.rate': '完成率',
+      'calendar.hours': '预计工时',
+      'calendar.today': '回到今天',
+      'calendar.new': '＋ 新建计划',
+      'calendar.hint': '点空白处新建，点条目编辑；改日期即可顺延。',
+      'calendar.w1': '一',
+      'calendar.w2': '二',
+      'calendar.w3': '三',
+      'calendar.w4': '四',
+      'calendar.w5': '五',
+      'calendar.w6': '六',
+      'calendar.w7': '日',
+      'calendar.newTitle': '新建计划',
+      'calendar.editTitle': '编辑计划',
+      'calendar.reset': '清空',
+      'calendar.f.title': '标题',
+      'calendar.f.date': '日期',
+      'calendar.f.project': '关联项目',
+      'calendar.f.exp': '关联实验',
+      'calendar.f.hours': '预计工时',
+      'calendar.f.status': '状态',
+      'calendar.f.note': '备注（完成结果 / 没做的原因）',
+      'calendar.f.none': '不关联',
+      'calendar.st.planned': '计划中',
+      'calendar.st.doing': '进行中',
+      'calendar.st.done': '已完成',
+      'calendar.st.skipped': '已跳过',
+      'calendar.save': '保存',
+      'calendar.delete': '删除',
+      'calendar.statsTitle': '本月情况',
+      'calendar.overdueTitle': '逾期未完成',
+      'calendar.none': '没有逾期，保持住。',
+      'calendar.errTitle': '请填写计划标题',
+      'calendar.errDate': '请选择日期',
+      'calendar.saved': '已保存',
+      'calendar.confirmDelete': '删除这条计划？',
+      'calendar.deleted': '已删除',
       'nav.hosts': '服务器',
+      'nav.knowledge': '知识库',
       'nav.terminal': '终端',
       'nav.profile': '个人主页',
       'nav.settings': '设置',
       'nav.logout': '退出',
+      'kn.title': '知识库',
+      'kn.sub': '跨项目检索结论与失败经验；只显示你有权限的项目。',
+      'kn.conclusions': '结论检索',
+      'kn.conclusionsHint': '全部项目 · 支持标签与指标反查',
+      'kn.qPh': '关键词：数据增强、学习率、OOM…',
+      'kn.tagPh': '标签',
+      'kn.metricPh': '指标名',
+      'kn.search': '检索',
+      'kn.emptyHint': '输入关键词后回车检索；留空则列出最近的结论。',
+      'kn.failures': '失败知识库',
+      'kn.failuresHint': '按报错类型聚合 · 看「同类失败后来有没有修好」',
+      'kn.loading': '加载中…',
+      'kn.searching': '检索中…',
+      'kn.noResults': '没有匹配的结论。换个关键词，或去项目页里先沉淀几条结论卡。',
+      'kn.searchFailed': '检索失败',
+      'kn.noFailures': '还没有带诊断的失败记录。运行失败后系统会自动诊断并归类，这里就长出来了。',
+      'kn.loadFailed': '加载失败',
+      'kn.stale': '依据已失效',
+      'kn.staleTitle': '引用的 run 已不存在',
+      'kn.basis': '依据',
+      'kn.recent': '最近实例',
+      'kn.willFix': '下次能修好',
+      'kn.fixed': '已修好',
       'brand.name': '科研实验助手',
       'footer.local': '本地运行 · 仅监听 127.0.0.1 · 数据存于 data/',
       'a11y.skip': '跳到主要内容',
@@ -124,14 +190,79 @@
       'report.title': '实验报告',
       'report.back': '← 返回实验',
       'report.print': '打印 / 另存为 PDF',
+      'report.tex': 'LaTeX',
+      'report.pdf': 'PDF（需服务器 pandoc）',
+      'report.style': '投稿模板',
       'terminal.readonly': '只读观察',
+      'terminal.modeShell': '命令行',
+      'terminal.modeShellTitle': '命令行模式',
+      'terminal.modeFiles': '文件',
+      'terminal.modeFilesTitle': '文件查看模式：左侧资源管理器 + 右侧卡卡',
+      'terminal.fmExplorer': '资源管理器',
+      'terminal.fmUp': '上级目录',
+      'terminal.fmRefresh': '刷新目录',
+      'terminal.fmCopy': '复制文件路径',
+      'terminal.fmAsk': '带着这个文件问卡卡',
+      'terminal.fmReload': '重新读取文件',
+      'terminal.fmNoFile': '未选择文件',
+      'terminal.fmHint': '从左侧选择一个文件查看内容',
+      'terminal.fmLoading': '正在读取…',
+      'terminal.fmLoadFail': '读取失败',
+      'terminal.fmEmptyDir': '空目录',
+      'terminal.fmEmptyFile': '（空文件）',
+      'terminal.fmLines': '行',
+      'terminal.fmTruncated': '仅显示前 200 行',
+      'terminal.fmCopied': '路径已复制',
+      'terminal.fmUpload': '上传文件到当前目录',
+      'terminal.fmDropHint': '松开上传到当前目录',
+      'terminal.fmDownload': '下载',
+      'terminal.fmCd': '在终端打开所在目录',
+      'terminal.fmReadOnly': '只读会话不能上传',
+      'terminal.fmPickFirst': '先在左侧选一个文件',
+      'terminal.fmPreviewFail': '这个文件没法预览，卡卡也拿不到内容',
+      'terminal.fmRwOff': '文件操作已关闭：只能下载、上传、在终端打开目录',
+      'terminal.fmRwOn': '文件操作已开启：可删除、编辑文件',
+      'terminal.fmRwOnToast': '已开启：可删除、编辑文件',
+      'terminal.fmRwOffToast': '已关闭：仅可下载、上传、在终端打开目录',
+      'terminal.fmRwNeedOn': '先开启文件操作（左侧的锁）',
+      'terminal.fmRwReadOnly': '只读会话不能开启文件操作',
+      'terminal.fmDelete': '删除',
+      'terminal.fmDeleteDir': '删除目录（含全部内容）',
+      'terminal.fmDeleteConfirm': '确定删除 ',
+      'terminal.fmDelDirConfirm': '确定删除目录 ',
+      'terminal.fmDelDirConfirm2': '再确认一次：',
+      'terminal.fmDeleteFail': '删除失败',
+      'terminal.fmDeleted': '已删除',
+      'terminal.fmEdit': '编辑这个文件',
+      'terminal.fmEditHint': '保存后直接覆盖远端文件',
+      'terminal.fmCancel': '取消',
+      'terminal.fmSave': '保存',
+      'terminal.fmSaved': '已保存',
+      'terminal.fmSaveFail': '保存失败',
+      'terminal.fmKaka': '卡卡 · 文件助手',
+      'terminal.fmTabChat': '问答',
+      'terminal.fmTabAgent': '任务',
+      'terminal.fmTabAgentTitle': '让智能体在这台机器上分步操作，每条命令都要你放行',
+      'terminal.fmKakaClear': '清空对话',
+      'terminal.fmKakaHint': '选中文件后可以直接问卡卡：这段代码在做什么、报错怎么修、有没有风险。',
+      'terminal.fmKakaPh': '问卡卡关于这个文件 / 这台机器的问题…',
+      'terminal.fmKakaSend': '发送',
+      'terminal.fmThinking': '卡卡正在看…',
+      'terminal.fmRule': '规则',
+      'terminal.fmFail': '请求失败',
+      'terminal.fmAskSummary': '总结这个文件',
+      'terminal.fmAskError': '这个报错怎么修',
+      'terminal.fmAskRisk': '有什么风险',
+      'terminal.fmAskPrompt': '请分析这个文件：它在做什么，有没有明显问题？',
+      'terminal.fmQSummary': '总结这个文件在做什么，有哪些明显问题',
+      'terminal.fmQError': '文件里出现的报错 / 异常怎么修？给出具体改法',
+      'terminal.fmQRisk': '这段代码运行前有哪些风险要注意？',
       'terminal.sideToggle': '侧边栏',
       'terminal.reconnect': '重连',
       'terminal.switchHost': '换服务器',
       'terminal.retry': '重新连接',
       'terminal.sideTabs': '侧边栏',
       'terminal.tabStats': '监控',
-      'terminal.tabUpload': '上传',
       'terminal.paneStats': '资源监控',
       'terminal.paneFiles': '文件浏览',
       'terminal.paneUpload': '文件上传',
@@ -172,7 +303,6 @@
       'terminal.sideClose': '收起侧边栏',
       'terminal.fontMinus': '缩小字号',
       'terminal.fontPlus': '放大字号',
-      'terminal.tabFiles': '文件',
       'terminal.tabProcs': '进程',
       'terminal.tabCmds': '命令',
       'terminal.loading': '加载中…',
@@ -209,6 +339,53 @@
       'terminal.paneEnv': '环境快照',
       'terminal.paneFwd': '端口转发',
       'terminal.paneSess': '会话录制',
+      'terminal.tabAgent': '智能体',
+      'terminal.paneAgent': '智能体执行',
+      'terminal.agentPh': '例：看看 /data 还剩多少空间，把 30 天前的旧日志清掉',
+      'terminal.agentHint': '智能体只负责拆解和准备命令，每条都要你点「执行」才会真正跑；「拒绝」会让它换个思路重排。',
+      'terminal.agentRoNotice': '只读观察模式：不能派发任务。',
+      'terminal.agentStart': '交给智能体',
+      'terminal.agentCancel': '取消任务',
+      'terminal.agentFiles': '文件',
+      'terminal.agentModalTitle': '这一步要动服务器',
+      'terminal.agentModalHint': '本地扫描没发现明显风险，仍请确认路径与后果。',
+      'terminal.agentModalNote': '说明原因（可选）',
+      'terminal.agentModalNotePh': '例：这批日志还要留着对比',
+      'terminal.agentSkip': '跳过',
+      'terminal.agentReject': '拒绝',
+      'terminal.agentApprove': '执行',
+      'terminal.agentSt_planning': '规划中',
+      'terminal.agentSt_running': '执行中',
+      'terminal.agentSt_awaiting': '等你确认',
+      'terminal.agentSt_pending': '待执行',
+      'terminal.agentSt_approved': '已批准',
+      'terminal.agentSt_rejected': '已拒绝',
+      'terminal.agentSt_skipped': '已跳过',
+      'terminal.agentSt_done': '完成',
+      'terminal.agentSt_failed': '失败',
+      'terminal.agentSt_cancelled': '已取消',
+      'terminal.agentHigh': '高危',
+      'terminal.agentMedium': '中危',
+      'terminal.agentDecide': '处理这一步',
+      'terminal.agentReady': '就绪',
+      'terminal.agentNoLLM': '未配置 LLM，无法规划',
+      'terminal.agentLoadFail': '加载失败',
+      'terminal.agentEmpty': '还没有任务。写个目标交给它。',
+      'terminal.agentStarted': '任务已创建，正在规划步骤',
+      'terminal.agentCancelled': '任务已取消',
+      'terminal.agentApproved': '已放行，正在执行',
+      'terminal.agentRejected': '已拒绝，智能体重新规划',
+      'terminal.agentSkipped': '已跳过，继续下一步',
+      'terminal.agentGoalShort': '目标太短，至少 4 个字',
+      'terminal.agentPlanningHint': '正在拆解目标…',
+      'terminal.agentAskFile': '看看这个文件是做什么的：',
+      'terminal.agentAskDir': '看看这个目录里有什么：',
+      'terminal.agentUseFile': '带上当前文件',
+      'terminal.agentUseFileTitle': '把当前目录或选中的文件写进目标框',
+      'terminal.agentFilesEmpty': '空目录',
+      'terminal.agentRiskHigh': '高危命令：在下面输入 yes 才能执行。',
+      'terminal.agentRiskWhy': '本地扫描提示：',
+      'terminal.agentRiskNone': '本地扫描没发现明显风险，仍请确认路径与后果。',
       'terminal.newSession': '新建会话',
       'terminal.newSessionTitle': '新建会话',
       'terminal.newSessionRo': '只读',
@@ -356,6 +533,7 @@
       'home.timeline.recent': 'Recent',
       'common.runs': 'runs',
       'common.items': 'items',
+      'common.loading': 'Loading…',
       'common.records': 'items',
       'projects.total': 'projects',
       'projects.cards': 'cards',
@@ -410,11 +588,76 @@
       'settings.unlimited': 'Any',
       'nav.projects': 'Projects',
       'nav.experiments': 'Experiments',
+      'nav.calendar': 'Calendar',
+      'calendar.title': 'Experiment calendar',
+      'calendar.monthPlan': 'Planned',
+      'calendar.monthDone': 'Done',
+      'calendar.rate': 'Completion',
+      'calendar.hours': 'Est. hours',
+      'calendar.today': 'Today',
+      'calendar.new': '+ New plan',
+      'calendar.hint': 'Click a blank day to plan, click a chip to edit; changing the date reschedules it.',
+      'calendar.w1': 'Mon',
+      'calendar.w2': 'Tue',
+      'calendar.w3': 'Wed',
+      'calendar.w4': 'Thu',
+      'calendar.w5': 'Fri',
+      'calendar.w6': 'Sat',
+      'calendar.w7': 'Sun',
+      'calendar.newTitle': 'New plan',
+      'calendar.editTitle': 'Edit plan',
+      'calendar.reset': 'Clear',
+      'calendar.f.title': 'Title',
+      'calendar.f.date': 'Date',
+      'calendar.f.project': 'Project',
+      'calendar.f.exp': 'Experiment',
+      'calendar.f.hours': 'Est. hours',
+      'calendar.f.status': 'Status',
+      'calendar.f.note': 'Note (result / why skipped)',
+      'calendar.f.none': 'None',
+      'calendar.st.planned': 'Planned',
+      'calendar.st.doing': 'Doing',
+      'calendar.st.done': 'Done',
+      'calendar.st.skipped': 'Skipped',
+      'calendar.save': 'Save',
+      'calendar.delete': 'Delete',
+      'calendar.statsTitle': 'This month',
+      'calendar.overdueTitle': 'Overdue',
+      'calendar.none': 'Nothing overdue — nice.',
+      'calendar.errTitle': 'Please enter a title',
+      'calendar.errDate': 'Please pick a date',
+      'calendar.saved': 'Saved',
+      'calendar.confirmDelete': 'Delete this plan?',
+      'calendar.deleted': 'Deleted',
       'nav.hosts': 'Servers',
+      'nav.knowledge': 'Knowledge',
       'nav.terminal': 'Terminal',
       'nav.profile': 'Profile',
       'nav.settings': 'Settings',
       'nav.logout': 'Log out',
+      'kn.title': 'Knowledge base',
+      'kn.sub': 'Search conclusions and failure lessons across projects; only projects you can access are shown.',
+      'kn.conclusions': 'Search conclusions',
+      'kn.conclusionsHint': 'All projects · filter by tag or metric',
+      'kn.qPh': 'Keyword: augmentation, learning rate, OOM…',
+      'kn.tagPh': 'Tag',
+      'kn.metricPh': 'Metric',
+      'kn.search': 'Search',
+      'kn.emptyHint': 'Type a keyword and press Enter; leave empty to list recent conclusions.',
+      'kn.failures': 'Failure knowledge',
+      'kn.failuresHint': 'Grouped by error type · did similar failures get fixed later?',
+      'kn.loading': 'Loading…',
+      'kn.searching': 'Searching…',
+      'kn.noResults': 'No matching conclusion. Try another keyword, or add a few conclusion cards in a project first.',
+      'kn.searchFailed': 'Search failed',
+      'kn.noFailures': 'No diagnosed failures yet. Failures are auto-diagnosed and grouped here.',
+      'kn.loadFailed': 'Failed to load',
+      'kn.stale': 'Evidence missing',
+      'kn.staleTitle': 'Referenced runs no longer exist',
+      'kn.basis': 'Based on',
+      'kn.recent': 'Recent cases',
+      'kn.willFix': 'Likely to fix next time',
+      'kn.fixed': 'fixed',
       'brand.name': 'Research Assistant',
       'footer.local': 'Runs locally · binds 127.0.0.1 only · data in data/',
       'a11y.skip': 'Skip to main content',
@@ -444,14 +687,79 @@
       'report.title': 'Experiment Report',
       'report.back': '← Back to experiment',
       'report.print': 'Print / Save as PDF',
+      'report.tex': 'LaTeX',
+      'report.pdf': 'PDF (needs pandoc)',
+      'report.style': 'Journal style',
       'terminal.readonly': 'Read-only',
+      'terminal.modeShell': 'Shell',
+      'terminal.modeShellTitle': 'Command line mode',
+      'terminal.modeFiles': 'Files',
+      'terminal.modeFilesTitle': 'File mode: explorer on the left, Kaka on the right',
+      'terminal.fmExplorer': 'Explorer',
+      'terminal.fmUp': 'Parent directory',
+      'terminal.fmRefresh': 'Refresh directory',
+      'terminal.fmCopy': 'Copy file path',
+      'terminal.fmAsk': 'Ask Kaka about this file',
+      'terminal.fmReload': 'Reload file',
+      'terminal.fmNoFile': 'No file selected',
+      'terminal.fmHint': 'Pick a file on the left to view it',
+      'terminal.fmLoading': 'Loading…',
+      'terminal.fmLoadFail': 'Failed to read',
+      'terminal.fmEmptyDir': 'Empty directory',
+      'terminal.fmEmptyFile': '(empty file)',
+      'terminal.fmLines': 'lines',
+      'terminal.fmTruncated': 'showing first 200 lines',
+      'terminal.fmCopied': 'Path copied',
+      'terminal.fmUpload': 'Upload files to current directory',
+      'terminal.fmDropHint': 'Release to upload into current directory',
+      'terminal.fmDownload': 'Download',
+      'terminal.fmCd': 'Open containing directory in terminal',
+      'terminal.fmReadOnly': 'Read-only session cannot upload',
+      'terminal.fmPickFirst': 'Pick a file on the left first',
+      'terminal.fmPreviewFail': 'This file cannot be previewed, so Kaka gets no content either',
+      'terminal.fmRwOff': 'File editing is off: download, upload and open-in-terminal only',
+      'terminal.fmRwOn': 'File editing is on: delete and edit files',
+      'terminal.fmRwOnToast': 'On: you can delete and edit files',
+      'terminal.fmRwOffToast': 'Off: download, upload and open-in-terminal only',
+      'terminal.fmRwNeedOn': 'Turn file editing on first (the lock on the left)',
+      'terminal.fmRwReadOnly': 'Read-only session cannot enable file editing',
+      'terminal.fmDelete': 'Delete',
+      'terminal.fmDeleteDir': 'Delete folder (with all contents)',
+      'terminal.fmDeleteConfirm': 'Delete ',
+      'terminal.fmDelDirConfirm': 'Delete folder ',
+      'terminal.fmDelDirConfirm2': 'Confirm again: ',
+      'terminal.fmDeleteFail': 'Delete failed',
+      'terminal.fmDeleted': 'Deleted',
+      'terminal.fmEdit': 'Edit this file',
+      'terminal.fmEditHint': 'Saving overwrites the remote file',
+      'terminal.fmCancel': 'Cancel',
+      'terminal.fmSave': 'Save',
+      'terminal.fmSaved': 'Saved',
+      'terminal.fmSaveFail': 'Save failed',
+      'terminal.fmKaka': 'Kaka · File assistant',
+      'terminal.fmTabChat': 'Ask',
+      'terminal.fmTabAgent': 'Task',
+      'terminal.fmTabAgentTitle': 'Let the agent work step by step on this host; every command needs your approval',
+      'terminal.fmKakaClear': 'Clear chat',
+      'terminal.fmKakaHint': 'With a file selected, ask Kaka what the code does, how to fix an error, or what risks it carries.',
+      'terminal.fmKakaPh': 'Ask Kaka about this file or this machine…',
+      'terminal.fmKakaSend': 'Send',
+      'terminal.fmThinking': 'Kaka is reading…',
+      'terminal.fmRule': 'rules',
+      'terminal.fmFail': 'Request failed',
+      'terminal.fmAskSummary': 'Summarize file',
+      'terminal.fmAskError': 'How to fix the error',
+      'terminal.fmAskRisk': 'Any risks',
+      'terminal.fmAskPrompt': 'Please analyze this file: what does it do, and is anything obviously wrong?',
+      'terminal.fmQSummary': 'Summarize what this file does and list any obvious problems',
+      'terminal.fmQError': 'How do I fix the errors or exceptions in this file? Give concrete changes',
+      'terminal.fmQRisk': 'What risks should I watch for before running this code?',
       'terminal.sideToggle': 'Sidebar',
       'terminal.reconnect': 'Reconnect',
       'terminal.switchHost': 'Switch server',
       'terminal.retry': 'Reconnect',
       'terminal.sideTabs': 'Sidebar',
       'terminal.tabStats': 'Stats',
-      'terminal.tabUpload': 'Upload',
       'terminal.paneStats': 'Resources',
       'terminal.paneFiles': 'Files',
       'terminal.paneUpload': 'Upload files',
@@ -492,7 +800,6 @@
       'terminal.sideClose': 'Close sidebar',
       'terminal.fontMinus': 'Decrease font size',
       'terminal.fontPlus': 'Increase font size',
-      'terminal.tabFiles': 'Files',
       'terminal.tabProcs': 'Procs',
       'terminal.tabCmds': 'Cmds',
       'terminal.loading': 'Loading…',
@@ -529,6 +836,53 @@
       'terminal.paneEnv': 'Environment snapshots',
       'terminal.paneFwd': 'Port forwarding',
       'terminal.paneSess': 'Session recordings',
+      'terminal.tabAgent': 'Agent',
+      'terminal.paneAgent': 'Agent runs',
+      'terminal.agentPh': 'e.g. check free space on /data and clean logs older than 30 days',
+      'terminal.agentHint': 'The agent only drafts and prepares commands — each one runs only after you approve; "Reject" makes it re-plan.',
+      'terminal.agentRoNotice': 'Read-only session: tasks cannot be dispatched.',
+      'terminal.agentStart': 'Run agent',
+      'terminal.agentCancel': 'Cancel task',
+      'terminal.agentFiles': 'Files',
+      'terminal.agentModalTitle': 'This step changes the server',
+      'terminal.agentModalHint': 'Local scan found nothing obvious; still verify the path and consequences.',
+      'terminal.agentModalNote': 'Reason (optional)',
+      'terminal.agentModalNotePh': 'e.g. keep these logs for comparison',
+      'terminal.agentSkip': 'Skip',
+      'terminal.agentReject': 'Reject',
+      'terminal.agentApprove': 'Run',
+      'terminal.agentSt_planning': 'Planning',
+      'terminal.agentSt_running': 'Running',
+      'terminal.agentSt_awaiting': 'Awaiting you',
+      'terminal.agentSt_pending': 'Pending',
+      'terminal.agentSt_approved': 'Approved',
+      'terminal.agentSt_rejected': 'Rejected',
+      'terminal.agentSt_skipped': 'Skipped',
+      'terminal.agentSt_done': 'Done',
+      'terminal.agentSt_failed': 'Failed',
+      'terminal.agentSt_cancelled': 'Cancelled',
+      'terminal.agentHigh': 'High risk',
+      'terminal.agentMedium': 'Medium',
+      'terminal.agentDecide': 'Review step',
+      'terminal.agentReady': 'Ready',
+      'terminal.agentNoLLM': 'No LLM configured, cannot plan',
+      'terminal.agentLoadFail': 'Load failed',
+      'terminal.agentEmpty': 'No tasks yet. Describe a goal to start.',
+      'terminal.agentStarted': 'Task created, planning steps',
+      'terminal.agentCancelled': 'Task cancelled',
+      'terminal.agentApproved': 'Approved, running now',
+      'terminal.agentRejected': 'Rejected, agent is replanning',
+      'terminal.agentSkipped': 'Skipped, moving on',
+      'terminal.agentGoalShort': 'Goal is too short, need at least 4 characters',
+      'terminal.agentPlanningHint': 'Breaking the goal into steps…',
+      'terminal.agentAskFile': 'Explain what this file does: ',
+      'terminal.agentAskDir': 'Show me what is in this directory: ',
+      'terminal.agentUseFile': 'Use current file',
+      'terminal.agentUseFileTitle': 'Put the current directory or selected file into the goal box',
+      'terminal.agentFilesEmpty': 'Empty directory',
+      'terminal.agentRiskHigh': 'High-risk command: type yes below to run it.',
+      'terminal.agentRiskWhy': 'Local scan says: ',
+      'terminal.agentRiskNone': 'Local scan found nothing obvious; still verify the path and consequences.',
       'terminal.newSession': 'New session',
       'terminal.newSessionTitle': 'New session',
       'terminal.newSessionRo': 'RO',
@@ -619,6 +973,46 @@
       'terminal.del': 'Delete',
       'terminal.pkgs': 'packages',
       'terminal.moreLines': 'Only the first 60 lines, export for the full list',
+      // T31：后端稳定错误码 → 英文文案（app.js 的 api() 会优先用这些）
+      'err.E_SERVER_ERROR': 'Server error, please retry later',
+      'err.E_UNAUTHENTICATED': 'Please sign in first',
+      'err.E_SESSION_EXPIRED': 'Session expired, please sign in again',
+      'err.E_CSRF_EXPIRED': 'Page expired, please refresh and retry',
+      'err.E_ORIGIN_REJECTED': 'Cross-site request rejected',
+      'err.E_NOT_FOUND': 'Not found or no permission',
+      'err.E_BAD_CREDENTIALS': 'Wrong username or password',
+      'err.E_REGISTER_CLOSED': 'Registration is closed, ask an admin for an account',
+      'err.E_USER_NOT_FOUND': 'No such user',
+      'err.E_PROJECT_ROLE_DENIED': 'Your project role cannot do this',
+      'err.E_PROJECT_NAME_INVALID': 'Project name must be 1-80 characters',
+      'err.E_ROLE_INVALID': 'Role must be owner / editor / viewer',
+      'err.E_EXPERIMENT_NOT_FOUND': 'Experiment not found',
+      'err.E_RUN_NOT_FOUND': 'Run not found',
+      'err.E_HOST_NOT_FOUND': 'Host not found',
+      'err.E_HOST_REQUIRED': 'Please choose a host to run on',
+      'err.E_SNAPSHOT_NOT_FOUND': 'Snapshot not found',
+      'err.E_RECORDING_NOT_FOUND': 'Recording not found',
+      'err.E_MESSAGE_NOT_FOUND': 'Message not found or no permission',
+      'err.E_NO_UPDATABLE_FIELDS': 'No updatable fields',
+      'err.E_PORT_INVALID': 'Port must be a number',
+      'err.E_TIME_FORMAT_INVALID': 'Invalid time format',
+      'err.E_MEMBER_ROLE_UPDATE_FAILED': 'Cannot update this member role',
+      'err.E_MEMBER_REMOVE_FAILED': 'Owner cannot be removed, or member not found',
+      'err.E_PERSONAL_WORKSPACE_READONLY': 'The personal workspace cannot be deleted',
+      'err.E_PROJECT_DELETE_FAILED': 'Cannot delete the project',
+      'err.E_PROJECT_ARCHIVE_FAILED': 'Cannot archive the project',
+      'err.E_EXPERIMENT_MOVE_FAILED': 'Cannot move the experiment to that project',
+      'err.E_INNOVATION_TOO_SHORT': 'Innovation note is too short (10+ characters)',
+      'err.E_NO_PARAM_COMBINATION': 'No parameter combination to create',
+      'err.E_COMPARE_IDS_REQUIRED': 'Pick experiments to compare first',
+      'err.E_METRIC_REQUIRED': 'Please name a metric',
+      'err.E_IDS_NOT_ARRAY': 'ids must be an array',
+      'err.E_NO_CODE_SNAPSHOT': 'This run did not capture a git snapshot',
+      'err.E_CONFIG_NOT_FOUND': 'Config not found',
+      'err.E_QUOTA_NOT_NUMBER': 'Monthly quota must be a number',
+      'err.E_QUOTA_NEGATIVE': 'Monthly quota cannot be negative',
+      'err.E_IS_A_DIRECTORY': 'This is a directory',
+      'err.E_MODE_INVALID': 'Mode must be autonomous or copilot',
       'terminal.envDelTitle': 'Delete environment snapshot',
       'terminal.envDelWarn': 'The stored dependency list is removed; the remote env is untouched',
       'terminal.diffAdded': 'added',
@@ -664,18 +1058,134 @@
     return d[key] !== undefined ? d[key] : (fallback !== undefined ? fallback : key);
   }
 
-  var MAP = global.I18N_MAP || {};       // zh -> en 整句映射
+  // T30：zh -> en 整句映射（i18n.map.js）按需加载——中文界面用不到，省下约 64KB。
+  // 映射文件地址由模板的 <meta name="i18n-map"> 提供（带内容指纹）。
+  function mapUrl() {
+    var m = document.querySelector('meta[name="i18n-map"]');
+    return m ? m.getAttribute('content') : '';
+  }
+
+  var mapWaiters = [];
+  var mapLoading = false;
+
+  function flushMap() {
+    var list = mapWaiters;
+    mapWaiters = [];
+    for (var i = 0; i < list.length; i++) {
+      try { list[i](); } catch (e) { /* 单个回调失败不影响其它 */ }
+    }
+  }
+
+  function loadMap(cb) {
+    if (global.I18N_MAP) { if (cb) cb(); return; }
+    var url = mapUrl();
+    if (!url) { if (cb) cb(); return; }
+    if (cb) mapWaiters.push(cb);
+    if (mapLoading) return;
+    mapLoading = true;
+    var s = document.createElement('script');
+    s.src = url;
+    s.async = true;
+    s.onload = s.onerror = function () { mapLoading = false; flushMap(); };
+    document.head.appendChild(s);
+  }
+
   var SKIP_TAGS = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEXTAREA: 0, CODE: 0 };
+
+  // 时长里的中文单位换成英文缩写：23小时44分 → 23h 44m
+  function durEn(s) {
+    return String(s)
+      .replace(/(\d+)\s*天/g, '$1d')
+      .replace(/(\d+)\s*(?:小时|时)/g, '$1h')
+      .replace(/(\d+)\s*(?:分钟|分)/g, '$1m')
+      .replace(/(\d+)\s*秒/g, '$1s')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  // T31：带变量的动态串（"已运行 23小时44分"）整句映射覆盖不了，
+  // 用模式兜底。只匹配中文固定词开头 + 明确结构，匹配不上就原样返回，
+  // 不会误伤用户数据（项目名、实验标题）。
+  var PATTERNS = [
+    [/^已运行\s*(.+)$/, function (m) { return 'Running for ' + durEn(m[1]); }],
+    [/^CPU\s*(\S+)\s*·\s*内存\s*(.+)$/, function (m) { return 'CPU ' + m[1] + ' · Mem ' + m[2]; }],
+    [/^PID\s*(\d+)\s*·\s*父进程\s*(\d+)$/, function (m) { return 'PID ' + m[1] + ' · Parent ' + m[2]; }],
+    [/^待办（(\d+)）$/, function (m) { return 'Todos (' + m[1] + ')'; }],
+    [/^(\d+)\s*个项目$/, function (m) { return m[1] + ' project(s)'; }],
+    [/^本月用量（(.+)）$/, function (m) { return 'This month (' + m[1] + ')'; }],
+    [/^共\s*(\d+)\s*条提案（含历史）$/, function (m) { return m[1] + ' proposal(s) total (incl. history)'; }],
+    [/^·\s*生效\s*(\d+)$/, function (m) { return '· ' + m[1] + ' active'; }],
+    [/^—\s*·\s*状态\s*(\S+)\s*·\s*生成于\s*(.+)$/, function (m) { return '— · Status ' + m[1] + ' · Generated ' + m[2]; }],
+    [/^实测数据点\s*(\d+)\s*条；$/, function (m) { return 'Observed data points: ' + m[1] + ';'; }],
+    [/^LLM 调用\s*(\d+)\s*次，总 token\s*([\d,]+)，成本\s*(.+)。$/, function (m) {
+      return 'LLM calls ' + m[1] + ', total token ' + m[2] + ', cost ' + m[3] + '.';
+    }],
+    [/^随机种子（seed）：(.+)$/, function (m) { return 'Random seed: ' + m[1]; }],
+    [/^服务器：(.+)$/, function (m) { return 'Server: ' + m[1]; }],
+    [/^代码快照 commit：(.+)$/, function (m) { return 'Code snapshot commit: ' + m[1]; }],
+    [/^采集时间：(.+)$/, function (m) { return 'Captured at: ' + m[1]; }],
+    [/^最近\s*(\d+)\s*次行为中\s*(\d+)\s*次被标记有用.*$/, function (m) {
+      return 'Of the last ' + m[1] + ' actions, ' + m[2] + ' were marked useful; keep the current phrasing and evidence structure.';
+    }],
+    [/^已读取\s*(.+)$/, function (m) { return 'Loaded ' + m[1]; }],
+    [/^已导入：(.+)$/, function (m) { return 'Imported: ' + m[1]; }],
+    [/^邀请链接已复制：(.+)$/, function (m) { return 'Invite link copied: ' + m[1]; }],
+    [/^邀请链接：(.+)$/, function (m) { return 'Invite link: ' + m[1]; }],
+    [/^新意：(.+)$/, function (m) { return 'Novelty: ' + m[1]; }],
+    [/^(\d+)\s*条记录$/, function (m) { return m[1] + ' record(s)'; }],
+    [/^最近一次\s*(\d+)\/(\d+)\s*通过$/, function (m) { return 'Last run: ' + m[1] + '/' + m[2] + ' passed'; }],
+    [/^(\d+)\s*项通过\s*·\s*(\d+)\s*项失败$/, function (m) { return m[1] + ' passed · ' + m[2] + ' failed'; }],
+    [/^预约对账（(.+)）$/, function (m) { return 'Reservation reconciliation (' + tr(m[1]) + ')'; }],
+    // val/acc（越高越好）验证集准确率 → val/acc (higher is better) Validation accuracy
+    [/^(\S+)（(越高越好|越低越好)）(.+)$/, function (m) {
+      return m[1] + ' (' + tr(m[2]) + ') ' + tr(m[3]);
+    }],
+    [/^未在指标中找到对应数值\s*(\d+)\s*条。$/, function (m) { return 'Numbers not found in metrics: ' + m[1] + '.'; }],
+    [/^(.+?)\s*·\s*实验$/, function (m) { return m[1] + ' · Experiment'; }],
+    [/^实现步骤\s*·\s*(.+)$/, function (m) { return 'Steps · ' + m[1]; }],
+    [/^预计耗时：(.+)$/, function (m) {
+      return 'Estimated time: ' + String(m[1]).replace(/^约\s*/, 'about ')
+        .replace(/（/g, ' (').replace(/）/g, ')')
+        .replace(/CPU 可跑/, 'runs on CPU')
+        .replace(/(\d+)\s*分钟?/g, '$1 min')
+        .replace(/(\d+)\s*小时/g, '$1 h');
+    }],
+    [/^(\d+)\s*个文件\s*·\s*入口\s*(.+)$/, function (m) { return m[1] + ' file(s) · entry ' + m[2]; }],
+    [/^(\d+)\s*行\s*·\s*(.+)$/, function (m) { return m[1] + ' lines · ' + m[2]; }],
+    [/^LLM 用量\s*调用次数(\d+)\s*总 Token\s*([\d,]+)\s*输入\s*\/\s*输出\s*([\d,]+)\/([\d,]+)\s*成本\s*(.*)$/, function (m) {
+      return 'LLM usage: ' + m[1] + ' calls, ' + m[2] + ' total tokens, in/out ' + m[3] + '/' + m[4] + ', cost ' + m[5];
+    }],
+    [/^卡卡：当前阶段\s*·\s*(\S+)$/, function (m) { return 'Kaka: current stage · ' + tr(m[1]); }]
+  ];
+
+  function matchPattern(raw) {
+    for (var i = 0; i < PATTERNS.length; i++) {
+      var m = raw.match(PATTERNS[i][0]);
+      if (m) return PATTERNS[i][1](m);
+    }
+    return '';
+  }
 
   function tr(s) {
     if (!s) return s;
+    // T31：跨行文本节点逐行翻译（报告页有 "实测数据点 0 条；\n 未在指标中找到…" 这种节点）
+    if (s.indexOf('\n') >= 0) {
+      var lines = s.split('\n');
+      var changed = false;
+      for (var i = 0; i < lines.length; i++) {
+        var one = tr(lines[i]);
+        if (one !== lines[i]) { lines[i] = one; changed = true; }
+      }
+      return changed ? lines.join('\n') : s;
+    }
     var raw = s.trim();
     if (!raw || !/[\u4e00-\u9fff]/.test(raw)) return s;   // 无中文，原样
     if (raw.indexOf('${') >= 0 || raw.indexOf('{{') >= 0 || raw.indexOf('{%') >= 0) return s; // 模板语法，跳过
+    var MAP = global.I18N_MAP || {};                      // 按需加载完成后才有内容
     var en = MAP[raw];
+    if (!en) en = matchPattern(raw);                      // T31：动态串模式兜底
     if (!en) return s;                                    // 无映射，保留中文
     if (s.charAt(0) === ' ' && s.charAt(s.length - 1) === ' ') return ' ' + en + ' ';
-    if (s.indexOf('\n') >= 0) return s.replace(raw, en);
     return en;
   }
 
@@ -754,6 +1264,12 @@
     if (!DICT[next]) return;
     lang = next;
     try { localStorage.setItem(KEY, next); } catch (e) { /* noop */ }
+    if (next === 'en' && !global.I18N_MAP) {
+      // 先翻显式 key，映射表到位后再整页重跑（动态串要它才翻得出来）
+      apply();
+      loadMap(apply);
+      return;
+    }
     apply();
   }
 
@@ -809,13 +1325,16 @@
         translateAttrs(document.body);
       }, 0);
     });
-    obs.observe(document.documentElement, { childList: true, subtree: true });
+    // characterData 必须监听：统计条这类元素是用 textContent 改已有文本节点的，
+    // 只监听 childList 会让「1 条记录」这种动态数字串永远停在中文。
+    obs.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
   }
 
   function boot() {
     initLangButton();
     bindRepaint();
     apply();
+    if (lang === 'en' && !global.I18N_MAP) loadMap(apply);   // T30：英文才拉映射表
     watchDom();
   }
 
@@ -825,12 +1344,46 @@
     boot();
   }
 
+  // T31：英文模式下还残留的中文（未 key 化、也没进映射表的串）。
+  // 控制台执行 I18n.missing() 即可拿到清单，逐条补 data-i18n 或 i18n.map.js。
+  function missing() {
+    if (lang !== 'en') return [];
+    var out = [];
+    var seen = {};
+    function push(raw) {
+      var s = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+      if (!s || s.length > 120) return;
+      if (!/[\u4e00-\u9fff]/.test(s)) return;
+      if (s.indexOf('${') >= 0 || s.indexOf('{{') >= 0 || s.indexOf('{%') >= 0) return;
+      if (seen[s]) return;
+      seen[s] = 1;
+      out.push(s);
+    }
+    if (document.body) {
+      var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+      var node;
+      while ((node = walker.nextNode())) {
+        var p = node.parentNode;
+        if (!p || SKIP_TAGS[p.nodeName]) continue;
+        if (p.closest && p.closest('[data-i18n-raw]')) continue;
+        push(node.nodeValue);
+      }
+      var attrs = ['placeholder', 'title', 'aria-label'];
+      document.querySelectorAll('[placeholder],[title],[aria-label]').forEach(function (el) {
+        attrs.forEach(function (a) { push(el.getAttribute(a)); });
+      });
+    }
+    return out;
+  }
+
   global.I18n = {
     t: t,
     set: set,
     toggle: toggle,
     get lang() { return lang; },
     apply: apply,
+    missing: missing,
+    loadMap: loadMap,
     languages: ['zh-CN', 'en']
   };
 })(window);

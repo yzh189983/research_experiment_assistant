@@ -17,6 +17,8 @@
       <span class="badge {{ 'ok' if perm.role == 'owner' else 'run' if perm.role == 'editor' else 'idle' }}">{{ perm.role }}</span>
       <span id="meta-status">{{ exp.status }}</span>
       <span id="meta-run"></span>
+      <span id="meta-ds"></span>
+      <span id="meta-cost"></span>
     </div>
   </div>
   <div class="exp-actions">
@@ -32,8 +34,14 @@
       </div>
     </details>
     <button class="btn sm btn-primary-action" id="btn-run">运行实验</button>
+    <label class="tiny faint" style="margin-left:8px;display:inline-flex;align-items:center;gap:4px"
+           title="全局并发到上限时排队，有空位会自动启动">
+      <input type="checkbox" id="run-queue-toggle"> 排队运行
+    </label>
   </div>
 </div>
+
+<div id="run-queue" class="run-queue" style="display:none"></div>
 
 <div id="checkpoint-banner" class="checkpoint-banner" style="display:none"></div>
 
@@ -97,7 +105,7 @@
         <div class="section-intro card-pad" style="padding-top:0">一句话说清研究问题与验证路径。展开后可直接修改或换一份文稿。</div>
         <div class="plan-block" id="innov-body">
           <div id="innov-text" data-i18n-raw style="white-space:pre-wrap;line-height:1.8;font-size:13.5px">{{ exp.innovation }}</div>
-          <input type="file" id="innov-file" hidden accept=".txt,.md,.markdown,.rst,.tex,.csv,.docx,.pdf">
+          <input type="file" id="innov-file" hidden aria-label="从本地文件读取创新点" accept=".txt,.md,.markdown,.rst,.tex,.csv,.docx,.pdf">
         </div>
       </div>
     </section>
@@ -117,6 +125,7 @@
       <div class="work-body" data-work-body="plan" style="display:none">
         <div class="section-intro card-pad" style="padding-top:0">把假设、数据集、基线和指标固定下来；生成后仍可继续迭代。</div>
         <div id="plan-body" data-i18n-raw></div>
+        <div id="dataset-bind" class="ds-bind"></div>
       </div>
     </section>
 
@@ -147,6 +156,7 @@
         <div class="sec-actions">
           <button class="btn ghost sm" id="btn-summarize" style="display:none">重新总结</button>
           <button class="btn ghost sm" id="btn-review" style="display:none">AI 自审</button>
+          <button class="btn ghost sm" id="btn-save-conclusion" style="display:none">存为结论卡</button>
           <button class="btn ghost sm" id="btn-export" style="display:none">导出 Markdown</button>
           <button class="btn ghost sm" id="btn-export-docx" style="display:none">导出 Word</button>
           <a class="btn ghost sm" id="btn-export-pdf" style="display:none" target="_blank">打印 / PDF</a>
@@ -158,6 +168,7 @@
         <div class="section-intro card-pad" style="padding-top:0">证据链、数字核验和 AI 审稿集中在这里；导出即带完整复现信息。</div>
         <div id="summary-body" data-i18n-raw></div>
         <div id="review-body"></div>
+        <div id="stats-compare" class="stats-compare"></div>
       </div>
     </section>
 
@@ -217,6 +228,8 @@
       <div class="work-body" data-work-body="usage" style="display:none">
         <div class="section-intro card-pad" style="padding-top:0">记录模型调用成本与复现所需环境，便于估算和交接。</div>
         <div id="usage-body"></div>
+        <div id="repro-box" class="repro-box"></div>
+        <div id="guard-box" class="guard-box"></div>
       </div>
     </section>
   </div>
@@ -312,6 +325,6 @@ window.__LLM_OK__ = {{ 'true' if llm_ok else 'false' }};
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/experiment.js"></script>
-<script src="/static/js/experiment-page.js"></script>
+<script src="{{ asset('js/experiment.js') }}"></script>
+<script src="{{ asset('js/experiment-page.js') }}"></script>
 {% endblock %}

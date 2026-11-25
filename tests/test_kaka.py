@@ -38,6 +38,33 @@ class TestKaka(unittest.TestCase):
     def test_ask_without_evidence_is_honest(self):
         r = kaka.ask(self.uid, "这次为什么失败？", eid=self.eid)
         self.assertIn("证据不足", r["answer"])
+
+    def test_chat_injects_extra_context_without_polluting_history(self):
+        """终端文件模式传的现场（主机 / 当前文件）要进模型上下文，但用户消息仍只存原问题。"""
+        captured = {}
+
+        def fake(messages, system=None, **kw):
+            captured["messages"] = messages
+            captured["system"] = system
+            return "这个文件在训练模型。"
+
+        with mock.patch.object(kaka, "_llm_ready", return_value=True), \
+             mock.patch.object(kaka, "_llm_chat", side_effect=fake):
+            r = kaka.chat(self.uid, "这个文件在做什么？", scope="global",
+                          extra_context="主机：lab\n当前文件：~/train.py\n文件内容（前 200 行）：\nimport torch")
+
+        text = captured["messages"][-1]["content"]
+        self.assertIn("train.py", text)
+        self.assertIn("这个文件在做什么？", text)
+
+        conv_id = r["conversation_id"]
+        users = [m["content"] for m in db.list_kaka_messages(conv_id, uid=self.uid, limit=10)
+                 if m["role"] == "user"]
+        self.assertIn("这个文件在做什么？", users)
+        self.assertNotIn("train.py", "".join(users), "现场上下文不该写进用户消息")
+
+        db.ex("DELETE FROM kaka_messages WHERE conversation_id=?", (conv_id,))
+        db.ex("DELETE FROM kaka_conversations WHERE id=?", (conv_id,))
         self.assertEqual(r["tier"], "unverified")
 
     def test_broadcast_whitelist_and_messages(self):

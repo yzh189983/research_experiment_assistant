@@ -31,6 +31,9 @@
   <button class="project-tab" data-detail-tab="experiments">实验</button>
   <button class="project-tab" data-detail-tab="discuss">讨论</button>
   <button class="project-tab" data-detail-tab="datasets">数据集</button>
+  <button class="project-tab" data-detail-tab="conclusions">结论库<span class="tab-badge">{{ conclusions|length }}</span></button>
+  <button class="project-tab" data-detail-tab="lineage">血缘<span class="tab-badge">{{ lineage.stale|length }}</span></button>
+  <button class="project-tab" data-detail-tab="templates">模板</button>
   <button class="project-tab" data-detail-tab="gpu">资源 / 排程</button>
   <button class="project-tab" data-detail-tab="shares">分享</button>
 </div>
@@ -44,12 +47,57 @@
       <div class="ov-stat"><span>成员</span><b>{{ members|length }}</b></div>
       <div class="ov-stat"><span>角色</span><b>{{ role }}</b></div>
     </div>
+    <div class="ov-usage" id="ov-usage" style="margin-top:14px"></div>
+    <div class="ov-cost" id="ov-cost" style="margin-top:10px"></div>
+
+    <div class="board-grid">
+      <div class="board-col">
+        <div class="plan-label">最近运行</div>
+        <div id="project-board-runs" class="board-runs">
+          {% for r in board.runs %}
+          <a class="board-run" href="/exp/{{ r.experiment_id }}" title="实验：{{ r.exp_title }}">
+            <span class="board-run-id">#{{ r.id }}</span>
+            <span class="pill sm {{ r.status }}">{{ r.status }}</span>
+            <span class="board-run-title">{{ r.exp_title }}</span>
+            <span class="board-spark">
+              {% for v in r.spark %}<i style="height:{{ (v * 100)|round(0, 'floor')|int }}%"></i>{% endfor %}
+            </span>
+            <span class="tiny faint">{{ (r.elapsed // 60) }}m</span>
+          </a>
+          {% else %}
+          <div class="side-empty">还没有运行记录</div>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="board-col">
+        <div class="plan-label">待办（{{ board.counts.criteria + board.counts.summary + board.counts.diagnosis + board.counts.join }}）</div>
+        <div class="board-todo">
+          {% for j in board.todo.join %}
+          <div class="todo-item"><span class="todo-tag warn">待审批</span>{{ j.username or ('用户 ' ~ j.user_id) }} 申请加入（{{ j.role }}）</div>
+          {% endfor %}
+          {% for x in board.todo.criteria %}
+          <div class="todo-item"><span class="todo-tag">方案</span><a href="/exp/{{ x.id }}">{{ x.title }}</a> 判据未确认</div>
+          {% endfor %}
+          {% for x in board.todo.summary %}
+          <div class="todo-item"><span class="todo-tag">总结</span><a href="/exp/{{ x.experiment_id }}">{{ x.title }}</a> run #{{ x.run_id }} 待总结</div>
+          {% endfor %}
+          {% for x in board.todo.diagnosis %}
+          <div class="todo-item"><span class="todo-tag bad">诊断</span><a href="/exp/{{ x.experiment_id }}">{{ x.title }}</a> run #{{ x.run_id }} 失败待诊断</div>
+          {% endfor %}
+          {% if not (board.todo.join or board.todo.criteria or board.todo.summary or board.todo.diagnosis) %}
+          <div class="side-empty">没有待办，保持节奏</div>
+          {% endif %}
+        </div>
+      </div>
+    </div>
     {% if role == 'owner' %}
     <div class="project-edit-form">
       <div class="plan-label">项目设置</div>
       <div class="project-create-fields">
-        <input type="text" id="edit-project-name" value="{{ project.name }}" placeholder="项目名称">
-        <input type="text" id="edit-project-desc" value="{{ project.description or '' }}" placeholder="项目说明">
+        <input type="text" id="edit-project-name" value="{{ project.name }}" placeholder="项目名称" aria-label="项目名称">
+        <input type="text" id="edit-project-desc" value="{{ project.description or '' }}" placeholder="项目说明" aria-label="项目说明">
+        <input type="number" id="edit-project-budget" value="{{ project.monthly_budget or 0 }}" min="0" step="0.01"
+               placeholder="月度预算" title="月度费用阈值，0 表示不限" style="width:120px" aria-label="月度预算（元）">
         <button class="btn sm" id="btn-project-save">保存修改</button>
         {% if project.kind != 'personal' %}
         <button class="btn sm danger" id="btn-project-delete">删除项目</button>
@@ -75,7 +123,7 @@
           <td class="tiny mono">{{ m.role }}</td>
           <td class="tiny faint">{{ m.global_role }}</td>
           <td>
-            {% if role == 'owner' and m.role != 'owner' %}
+            {% if perms.can_manage and m.role != 'owner' %}
             <button class="btn ghost sm" data-member-remove="{{ m.id }}">移除</button>
             {% else %}<span class="tiny faint">—</span>{% endif %}
           </td>
@@ -83,15 +131,31 @@
         {% endfor %}
       </tbody>
     </table>
-    {% if role == 'owner' %}
+    {% if perms.can_manage %}
     <div class="project-create-fields" style="margin-top:12px">
-      <input type="text" class="log-tool" id="member-username" placeholder="用户名" style="width:180px">
-      <select class="log-tool" id="member-role">
+      <input type="text" class="log-tool" id="member-username" placeholder="用户名" style="width:180px" aria-label="成员用户名">
+      <select class="log-tool" id="member-role" aria-label="成员角色">
         <option value="viewer">viewer · 只读</option>
         <option value="editor">editor · 可改可跑，不能删</option>
       </select>
       <button class="btn sm" id="btn-member-add">添加 / 更新成员</button>
     </div>
+
+    <div class="plan-label" style="margin-top:18px">邀请链接</div>
+    <div class="project-create-fields">
+      <select class="log-tool" id="invite-role" aria-label="邀请链接的角色">
+        <option value="viewer">viewer · 只读</option>
+        <option value="editor">editor · 可改可跑</option>
+      </select>
+      <input type="number" class="log-tool" id="invite-hours" value="72" min="1" max="720"
+             title="有效期（小时）" style="width:90px" aria-label="邀请有效期（小时）">
+      <input type="number" class="log-tool" id="invite-uses" value="0" min="0"
+             title="最多使用次数，0 表示不限" style="width:90px" aria-label="邀请可用次数">
+      <button class="btn sm" id="btn-invite-create">生成链接</button>
+    </div>
+    <div class="tiny faint" style="margin-top:6px">链接只带随机 token，可随时撤销；对方打开后提交申请，由项目管理员审批。</div>
+    <div id="invite-list" style="margin-top:10px"></div>
+    <div id="join-requests" style="margin-top:10px"></div>
     {% endif %}
   </div>
 </section>
@@ -134,7 +198,7 @@
     {% if role in ['owner', 'editor'] %}
     <div class="chat-compose-wrap">
       <div class="chat-compose">
-        <input type="text" id="chat-input" placeholder="发消息；输入 @ 选择对象，@卡卡 可提问，例如：@卡卡 最近进展" autocomplete="off">
+        <input type="text" id="chat-input" placeholder="发消息；输入 @ 选择对象，@卡卡 可提问，例如：@卡卡 最近进展" autocomplete="off" aria-label="项目对话输入框">
         <button type="button" id="btn-chat-send">发送</button>
       </div>
       <div class="mention-menu" id="mention-menu" style="display:none"></div>
@@ -151,10 +215,10 @@
   <div class="card-pad">
     {% if role in ['owner', 'editor'] %}
     <div class="ds-collect">
-      <input type="text" id="ds-query" placeholder="研究任务，例如：医学 VQA 幻觉检测 / ImageNet 图像分类">
-      <input type="number" id="dsq-year-from" min="0" max="2100" placeholder="起始年" style="width:88px" title="起始年份，留空不限">
+      <input type="text" id="ds-query" placeholder="研究任务，例如：医学 VQA 幻觉检测 / ImageNet 图像分类" aria-label="数据集检索关键词">
+      <input type="number" id="dsq-year-from" min="0" max="2100" placeholder="起始年" style="width:88px" title="起始年份，留空不限" aria-label="起始年份">
       <span class="tiny faint">—</span>
-      <input type="number" id="dsq-year-to" min="0" max="2100" placeholder="结束年" style="width:88px" title="结束年份，留空不限">
+      <input type="number" id="dsq-year-to" min="0" max="2100" placeholder="结束年" style="width:88px" title="结束年份，留空不限" aria-label="结束年份">
       <button type="button" class="btn sm" id="btn-ds-collect">让卡卡找数据集</button>
     </div>
     <div id="ds-candidates"></div>
@@ -162,35 +226,55 @@
     <div class="hint">你是 viewer，只能查看数据集资产。</div>
     {% endif %}
     <div id="ds-list" style="margin-top:14px">加载中…</div>
+    <div class="ds-diff">
+      <div class="sec-head" style="margin-top:18px">
+        <div class="sec-title">版本对比</div><span class="eyebrow">Version diff</span>
+      </div>
+      <p class="section-intro">选两个数据版本，比较行数、字段缺失率与类别分布；跨版本跑出来的指标不可直接当同一条件比。</p>
+      <div class="ds-diff-form">
+        <select id="ds-diff-a" aria-label="版本 A"><option value="">版本 A</option></select>
+        <span class="tiny faint">vs</span>
+        <select id="ds-diff-b" aria-label="版本 B"><option value="">版本 B</option></select>
+        <button type="button" class="btn sm" id="btn-ds-diff">对比</button>
+      </div>
+      <div id="ds-diff-out"></div>
+    </div>
   </div>
 </section>
 
 <section class="card detail-panel" data-detail-panel="gpu" style="display:none">
   <div class="sec-head"><div class="sec-title">服务器 GPU 资源与排程</div><span class="eyebrow">GPU Queue</span></div>
   <div class="card-pad">
-    <p class="section-intro">在项目里登记可用 GPU，团队成员按时间段排队；卡卡会盯着空闲状态，并在项目群聊提醒下一位使用。</p>
+    <p class="section-intro">一张物理卡全组只登记一次，登记后归属本项目；其他项目能看到它被占用，排程与空闲都按整张卡跨项目计算。卡卡会盯着空闲状态，并在项目群聊提醒下一位使用。</p>
     {% if role in ['owner', 'editor'] %}
     <details class="gpu-block">
       <summary>登记 GPU 资源</summary>
       <div class="gpu-form">
-        <select id="gpu-host"><option value="">选择服务器</option></select>
-        <input type="number" id="gpu-index" min="0" placeholder="GPU 编号" style="width:104px">
-        <input type="text" id="gpu-name" placeholder="名称，如 A100-0" style="width:150px">
-        <input type="number" id="gpu-mem" min="0" placeholder="显存 MB" style="width:108px">
-        <input type="text" id="gpu-note" placeholder="备注（可选）" style="width:170px">
+        <select id="gpu-host" aria-label="GPU 所在主机"><option value="">选择服务器</option></select>
+        <input type="number" id="gpu-index" min="0" placeholder="GPU 编号" style="width:104px" aria-label="GPU 编号">
+        <input type="text" id="gpu-name" placeholder="名称，如 A100-0" style="width:150px" aria-label="GPU 名称">
+        <input type="number" id="gpu-mem" min="0" placeholder="显存 MB" style="width:108px" aria-label="显存大小（MB）">
+        <input type="text" id="gpu-note" placeholder="备注（可选）" style="width:170px" aria-label="GPU 备注">
         <button type="button" class="btn sm" id="btn-gpu-add">登记</button>
       </div>
     </details>
     <details class="gpu-block">
       <summary>申请排队</summary>
       <div class="gpu-form">
-        <select id="gpu-resource"><option value="">选择 GPU</option></select>
-        <input type="datetime-local" id="gpu-start">
+        <select id="gpu-resource" aria-label="GPU 资源"><option value="">选择 GPU</option></select>
+        <input type="datetime-local" id="gpu-start" aria-label="预约开始时间">
         <span class="tiny faint">至</span>
-        <input type="datetime-local" id="gpu-end">
-        <select id="gpu-exp"><option value="0">不关联实验</option>{% for e in experiments %}<option value="{{ e.id }}">{{ e.title }}</option>{% endfor %}</select>
-        <input type="text" id="gpu-res-note" placeholder="备注（可选）" style="width:150px">
+        <input type="datetime-local" id="gpu-end" aria-label="预约结束时间">
+        <select id="gpu-exp" aria-label="预约关联实验"><option value="0">不关联实验</option>{% for e in experiments %}<option value="{{ e.id }}">{{ e.title }}</option>{% endfor %}</select>
+        <input type="text" id="gpu-res-note" placeholder="备注（可选）" style="width:150px" aria-label="预约备注">
+        <input type="text" id="gpu-res-cmd" placeholder="到点自动跑的命令（可选）" style="width:220px"
+               aria-label="到点自动启动的命令">
         <button type="button" class="btn sm" id="btn-gpu-book">申请</button>
+      </div>
+      <div class="tiny faint" style="margin-top:6px">
+        <label><input type="checkbox" id="gpu-auto-start"
+                      {% if project.reservation_auto_start %}checked{% endif %}>
+          到点自动启动（到点 + 预约填了命令 + 关联了实验时才自动跑；不勾则只提醒）</label>
       </div>
     </details>
     {% else %}
@@ -201,6 +285,135 @@
     <div id="gpu-resources">加载中…</div>
     <h4 class="gpu-subtitle">排队日程</h4>
     <div id="gpu-schedule">加载中…</div>
+
+    <h4 class="gpu-subtitle">预约对账（近 14 天）</h4>
+    <div class="tiny faint" style="margin-bottom:6px">
+      按「预约窗口内是否真的有 run 在跑」统计使用率；未使用记爽约，跑过窗口记超时占用。
+    </div>
+    <div class="project-create-fields" style="margin-bottom:8px">
+      <button class="btn ghost sm" id="btn-gpu-reconcile" data-pid="{{ project.id }}">重新对账</button>
+      <span class="tiny faint" id="gpu-reconcile-summary">
+        平均使用率 {{ (reconcile.avg_utilization * 100)|round(1) }}%，爽约 {{ reconcile.noshow|length }} 次
+      </span>
+    </div>
+    <div id="gpu-reconcile">
+      {% if reconcile.windows %}
+      <table class="grid-table">
+        <thead><tr><th>成员</th><th>卡</th><th>窗口</th><th>使用率</th><th>状态</th></tr></thead>
+        <tbody>
+        {% for w in reconcile.windows %}
+          <tr>
+            <td>{{ w.username or ('用户 ' ~ w.user_id) }}</td>
+            <td>{{ w.resource_name or '—' }}{% if w.gpu_index is not none %} #{{ w.gpu_index }}{% endif %}</td>
+            <td class="tiny">{{ w.start_at|timestamp }} → {{ w.end_at|timestamp }}</td>
+            <td>{{ (w.utilization * 100)|round(1) }}%</td>
+            <td>
+              {% if w.noshow %}<span class="pill sm bad">爽约</span>{% endif %}
+              {% if w.overrun %}<span class="pill sm warn">超时占用</span>{% endif %}
+              {% if not w.noshow and not w.overrun %}<span class="pill sm ok">正常</span>{% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <div class="side-empty">近 14 天没有预约记录</div>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<section class="card detail-panel" data-detail-panel="conclusions" style="display:none">
+  <div class="sec-head"><div class="sec-title">结论知识库</div><span class="eyebrow">Conclusions</span></div>
+  <div class="card-pad">
+    <p class="section-intro">把跑出来的结论沉淀成卡片，写清适用条件与反例；被实验 run 引用后会自动统计引用次数，改代码时据此判断哪些结论要复核。</p>
+    <div class="project-create-fields">
+      <input type="text" id="concl-q" placeholder="搜索结论 / 条件 / 标签" style="width:230px" aria-label="搜索结论或标签">
+      <button class="btn ghost sm" id="btn-concl-search">搜索</button>
+      {% if role in ['owner', 'editor'] %}
+      <button class="btn sm" id="btn-concl-new">新建结论</button>
+      {% endif %}
+    </div>
+    <div id="concl-list" style="margin-top:10px">
+      {% for c in conclusions %}
+      <div class="concl-card" data-cid="{{ c.id }}">
+        <div class="concl-head"><b>{{ c.title }}</b>
+          <span class="tiny faint">引用 {{ c.evidence|length }} 个 run</span>
+          {% if role in ['owner', 'editor'] %}
+          <button class="concl-del" data-cid="{{ c.id }}" title="删除">×</button>
+          {% endif %}
+        </div>
+        {% if c.body %}<div class="concl-body">{{ c.body }}</div>{% endif %}
+        {% if c.conditions %}<div class="tiny faint">适用：{{ c.conditions }}</div>{% endif %}
+        {% if c.counterexamples %}<div class="tiny faint">反例：{{ c.counterexamples }}</div>{% endif %}
+        {% if c.tags %}<div class="concl-tags">{% for tag in c.tags.split(',') %}<span class="pill sm">{{ tag }}</span>{% endfor %}</div>{% endif %}
+      </div>
+      {% else %}
+      <div class="side-empty">还没有结论卡。打开实验页，在总结里点「存为结论卡」即可沉淀。</div>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+
+<section class="card detail-panel" data-detail-panel="lineage" style="display:none">
+  <div class="sec-head"><div class="sec-title">实验血缘与影响分析</div><span class="eyebrow">Lineage</span></div>
+  <div class="card-pad">
+    <p class="section-intro">沿「从哪次运行派生」串起实验链。上游代码或数据版本变了，下游会被标为「依据已过期」，并列出引用了上游 run 的结论卡。</p>
+    {% if lineage.stale %}
+    <div class="warn-strip">有 {{ lineage.stale|length }} 个下游实验的依据已过期，建议复核。</div>
+    {% endif %}
+    <div class="lineage-list">
+      {% for n in lineage.nodes %}
+      <div class="lineage-node{% if n.stale %} stale{% endif %}" style="margin-left:{{ (n.parent_id and 22 or 0) }}px">
+        <div class="lineage-title">
+          {% if n.parent_id %}<span class="lineage-arrow">↳</span>{% endif %}
+          <a href="/exp/{{ n.id }}">{{ n.title }}</a>
+          <span class="pill sm {{ n.status }}">{{ n.status }}</span>
+          {% if n.stale %}<span class="pill sm bad">依据已过期</span>{% endif %}
+        </div>
+        <div class="tiny faint">
+          当前快照：{{ n.here.label }}{% if n.parent_id %}　·　fork 自：{{ n.upstream.label }}{% endif %}
+        </div>
+        {% if n.stale_conclusions %}
+        <div class="tiny">受影响结论：
+          {% for c in n.stale_conclusions %}<span class="pill sm">{{ c.title }}</span>{% endfor %}
+        </div>
+        {% endif %}
+      </div>
+      {% else %}
+      <div class="side-empty">还没有实验</div>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+
+<section class="card detail-panel" data-detail-panel="templates" style="display:none">
+  <div class="sec-head"><div class="sec-title">团队实验模板</div><span class="eyebrow">Templates</span></div>
+  <div class="card-pad">
+    <p class="section-intro">把组内跑通的方案（创新点 + 方案 + 代码 + 判据）存成模板，新实验一键套用，不用每次重写。</p>
+    {% if role in ['owner', 'editor'] %}
+    <details class="gpu-block">
+      <summary>从实验另存为模板</summary>
+      <div class="gpu-form">
+        <select id="tpl-exp" aria-label="模板关联实验"><option value="">选择实验</option>{% for e in experiments %}<option value="{{ e.id }}">{{ e.title }}</option>{% endfor %}</select>
+        <input type="text" id="tpl-name" placeholder="模板名，如 ResNet-50 基线" style="width:220px" aria-label="模板名称">
+        <button type="button" class="btn sm" id="btn-tpl-save">保存模板</button>
+      </div>
+    </details>
+    {% endif %}
+    <div id="tpl-list" style="margin-top:10px">
+      {% for t in templates %}
+      <div class="tpl-card" data-tid="{{ t.id }}">
+        <b>{{ t.name }}</b>
+        {% if t.innovation %}<div class="tiny faint">{{ t.innovation }}</div>{% endif %}
+        {% if role in ['owner', 'editor'] %}
+        <button class="concl-del" data-tid="{{ t.id }}" title="删除">×</button>
+        {% endif %}
+      </div>
+      {% else %}
+      <div class="side-empty">还没有自定义模板</div>
+      {% endfor %}
+    </div>
   </div>
 </section>
 
@@ -209,9 +422,9 @@
   <div class="card-pad">
     {% if role in ['owner', 'editor'] %}
     <div class="project-create-fields">
-      <input type="number" class="log-tool" id="share-ttl" value="168" title="有效期（小时）" style="width:120px">
-      <input type="number" class="log-tool" id="share-views" value="0" title="最大访问次数，0 不限" style="width:120px">
-      <input type="password" class="log-tool" id="share-pwd" placeholder="访问密码（可选）" style="width:170px">
+      <input type="number" class="log-tool" id="share-ttl" value="168" title="有效期（小时）" style="width:120px" aria-label="分享有效期（小时）">
+      <input type="number" class="log-tool" id="share-views" value="0" title="最大访问次数，0 不限" style="width:120px" aria-label="分享可访问次数">
+      <input type="password" class="log-tool" id="share-pwd" placeholder="访问密码（可选）" style="width:170px" aria-label="分享访问密码">
       <label class="tiny"><input type="checkbox" id="share-redact" style="width:auto"> 脱敏</label>
       <button class="btn sm" id="btn-share-create">创建链接</button>
     </div>
@@ -227,8 +440,9 @@
 window.__PAGE__ = {
   pid: {{ project.id }},
   canWrite: {{ 'true' if role in ['owner', 'editor'] else 'false' }},
+  canManage: {{ 'true' if perms.can_manage else 'false' }},
   chatMembers: {{ members | selectattr('username') | map(attribute='username') | list | tojson }}
 };
 </script>
-<script src="/static/js/project.js"></script>
+<script src="{{ asset('js/project.js') }}"></script>
 {% endblock %}

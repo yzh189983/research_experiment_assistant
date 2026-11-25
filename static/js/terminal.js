@@ -109,7 +109,8 @@
       x.tab.classList.toggle('on', x.id === id);
     });
     requestAnimationFrame(() => {
-      try { s.fit.fit(); } catch (e) { /* 尺寸未知时忽略 */ }
+      // 文件模式里终端是隐藏的，此时 fit 会把 cols/rows 算成很小，切回来再重算
+      if (fmState.mode === 'shell') { try { s.fit.fit(); } catch (e) { /* 尺寸未知时忽略 */ } }
       s.term.focus();
       updateStatus(s);
       updateRecordBtn(s);
@@ -288,6 +289,7 @@
 
   let rt = null;
   window.addEventListener('resize', () => {
+    if (fmState.mode !== 'shell') return;
     clearTimeout(rt);
     rt = setTimeout(() => {
       const s = active();
@@ -384,10 +386,7 @@
   };
   // ==================== 录制 / 导出（T-12） ====================
   function fmtSize(n) {
-    n = Number(n || 0);
-    if (n >= 1048576) return (n / 1048576).toFixed(1) + 'M';
-    if (n >= 1024) return Math.round(n / 1024) + 'K';
-    return n + 'B';
+    return fmt.bytes(n);
   }
 
   function applyRecordState(s, m) {
@@ -455,10 +454,13 @@
     localStorage.setItem('rekit.term.side', v ? '1' : '0');
     const s = active();
     if (v) {
-      if (s) { try { s.fit.fit(); } catch (e) { } }
+      if (s && fmState.mode === 'shell') { try { s.fit.fit(); } catch (e) { } }
       onTab(sb.tab);
     } else {
-      setTimeout(() => { const x = active(); if (x) { try { x.fit.fit(); } catch (e) { } } }, 240);
+      setTimeout(() => {
+        const x = active();
+        if (x && fmState.mode === 'shell') { try { x.fit.fit(); } catch (e) { } }
+      }, 240);
     }
   }
   // 注意：首次 setSide 放在脚本末尾，避免在下方常量初始化前触发 onTab。
@@ -481,7 +483,6 @@
 
   function onTab(which) {
     if (which === 'stats') loadStats();
-    if (which === 'files') { if (!sb.filesLoaded) { sb.filesLoaded = true; loadFiles(); } }
     if (which === 'procs') loadProcs();
     if (which === 'exp') { if (!sb.expLoaded) { sb.expLoaded = true; loadExperiments(); } }
     if (which === 'env') { if (!sb.envLoaded) { sb.envLoaded = true; loadEnvSnapshots(); } }
@@ -674,144 +675,86 @@
     if (!sb.open) return;
     if (sb.tab === 'stats') loadStats();
   }, 15000);
-  // ==================== 文件上传 ====================
-  const drop = document.getElementById('upload-drop');
-  const fileInput = document.getElementById('upload-file');
-  const uploadList = document.getElementById('upload-list');
-  const btnUpload = document.getElementById('btn-upload');
-  let picked = [];
+  // ==================== 文件模式：上传 / 下载 / 在终端打开 ====================
+  const fmUploadInput = document.getElementById('fm-upload-file');
+  const fmMask = document.getElementById('fm-drop-mask');
+  const fmExplorer = document.getElementById('fm-explorer');
 
-  function renderPicked() {
-    uploadList.innerHTML = '';
-    picked.forEach(f => {
-      const item = document.createElement('div');
-      item.className = 'upload-item';
-      item.innerHTML = '<span class="u-name">' + esc(f.name) + '</span>' +
-        '<span class="u-state">' + (f.size / 1024).toFixed(0) + ' KB</span>';
-      uploadList.appendChild(item);
+  function fmtKb(n) {
+    return fmt.bytes(n);
+  }
+
+  /** 重新读取树里某个已展开目录（上传完成后刷新用）。 */
+  function fmReloadDir(rel) {
+    if (!rel) { fmLoadRoot(); return; }
+    let node = null;
+    fmTree.querySelectorAll('.fm-row.dir').forEach(x => {
+      if ((x.dataset.rel || '') === rel) node = x;
     });
-    btnUpload.disabled = picked.length === 0 || READ_ONLY;
+    if (!node) { fmLoadRoot(); return; }
+    const kids = node.parentElement.querySelector('.fm-children');
+    if (!kids) { fmLoadRoot(); return; }
+    kids.classList.add('hide');
+    kids.dataset.loaded = '';
+    kids.innerHTML = '';
+    fmToggleDir(node, kids, rel);
   }
 
-  function pickFiles(files) {
-    picked = picked.concat(Array.from(files || []));
-    renderPicked();
-  }
-  drop.onclick = () => fileInput.click();
-  fileInput.onchange = () => { pickFiles(fileInput.files); fileInput.value = ''; };
-  ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => {
-    e.preventDefault(); drop.classList.add('drag');
-  }));
-  ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => {
-    e.preventDefault(); drop.classList.remove('drag');
-  }));
-  drop.addEventListener('drop', e => pickFiles(e.dataTransfer.files));
-
-  btnUpload.onclick = async () => {
-    if (!picked.length || READ_ONLY) return;
-    btnUpload.disabled = true;
-    const subdir = document.getElementById('upload-path').value.trim();
-    for (let i = 0; i < picked.length; i++) {
-      const f = picked[i];
+  async function fmUpload(files) {
+    const list = Array.from(files || []);
+    if (!list.length) return;
+    if (READ_ONLY) { toast(t('terminal.fmReadOnly', '只读会话不能上传'), true); return; }
+    const target = fmState.cwdRel || '';
+    let ok = 0;
+    for (const f of list) {
       const fd = new FormData();
-      fd.append('target_dir', subdir);
+      // 后端读的是 path（相对 ~ 的子目录）；旧侧边栏传 target_dir，目标目录一直没生效
+      fd.append('path', target);
       fd.append('file', f, f.name);
       try {
         const d = await api('/api/terminal/' + HOST.id + '/upload', { method: 'POST', body: fd });
-        if (!d.ok) throw new Error(d.error || '上传失败');
-        toast(f.name + ' ' + t('terminal.uploaded', '已上传'), false);
+        if (!d.ok) throw new Error(d.error || t('terminal.uploadFail', '上传失败'));
+        ok++;
+        toast(f.name + ' → ' + fmLabel(target), false);
       } catch (e) {
         toast(f.name + '：' + (e.message || t('terminal.uploadFail', '上传失败')), true);
       }
     }
-    picked = [];
-    renderPicked();
-    if (sb.tab === 'files') loadFiles();
+    if (ok) fmReloadDir(target);
+  }
+
+  function fmDownload(rel) {
+    const tok = new URLSearchParams(location.search).get('token');
+    window.open('/api/terminal/' + HOST.id + '/files/download?path=' +
+      encodeURIComponent(rel) + (tok ? '&token=' + encodeURIComponent(tok) : ''));
+  }
+
+  /** 在命令行模式里 cd 到该文件所在目录（终端在文件模式下是隐藏的，切回去） */
+  function fmOpenInTerminal(rel) {
+    const abs = fmAbs(rel);
+    const dir = abs.replace(/\/[^/]*$/, '') || '/';
+    setMode('shell');
+    insertCmd("cd '" + dir.replace(/'/g, "'\\''") + "'");
+  }
+
+  document.getElementById('fm-upload').onclick = () => {
+    if (READ_ONLY) { toast(t('terminal.fmReadOnly', '只读会话不能上传'), true); return; }
+    fmUploadInput.click();
   };
-
-  // ==================== 文件浏览 ====================
-  const fileList = document.getElementById('file-list');
-  const fileCrumb = document.getElementById('file-crumb');
-  const preview = document.getElementById('file-preview');
-  sb.cwd = '';
-  sb.home = '';
-
-  function fmtKb(n) {
-    if (n >= 1048576) return (n / 1048576).toFixed(1) + 'M';
-    if (n >= 1024) return Math.round(n / 1024) + 'K';
-    return n + 'B';
-  }
-
-  async function loadFiles(path) {
-    if (path !== undefined) sb.cwd = path;
-    fileList.innerHTML = '<div class="side-empty">' + t('terminal.loading', '加载中…') + '</div>';
-    try {
-      const d = await api('/api/terminal/' + HOST.id + '/files?path=' + encodeURIComponent(sb.cwd || ''));
-      if (!d.ok) throw new Error(d.error || '读取失败');
-      sb.home = d.home || '';
-      fileCrumb.textContent = (d.path || '~').replace(sb.home || '', '~');
-      fileCrumb.title = d.path || '';
-      fileList.innerHTML = '';
-      if (!d.entries.length) {
-        fileList.innerHTML = '<div class="side-empty">' + t('terminal.emptyDir', '空目录') + '</div>';
-        return;
-      }
-      d.entries.forEach(en => {
-        const row = document.createElement('div');
-        row.className = 'file-row';
-        row.innerHTML = '<span class="f-ico">' + (en.dir ? '▸' : '·') + '</span>' +
-          '<span class="f-name' + (en.dir ? ' dir' : '') + '" title="' + esc(en.name) + '">' +
-          esc(en.name) + '</span>' +
-          '<span class="f-size">' + (en.dir ? '' : fmtKb(en.size)) + '</span>' +
-          '<span class="f-acts">' +
-          (en.dir ? '' : '<button class="f-act" data-dl="1" title="下载">↓</button>') +
-          '<button class="f-act" data-cd="1" title="在终端里 cd">cd</button>' +
-          '</div>';
-        row.onclick = ev => {
-          const abs = (d.path || sb.home || '') + '/' + en.name;
-          if (en.dir) { loadFiles(abs.replace(sb.home, '') || ''); return; }
-          if (ev.target.dataset.dl) {
-            const tok = new URLSearchParams(location.search).get('token');
-            window.open('/api/terminal/' + HOST.id + '/files/download?path=' +
-              encodeURIComponent(abs.replace(sb.home, '') || '') + (tok ? '&token=' + encodeURIComponent(tok) : ''));
-            return;
-          }
-          if (ev.target.dataset.cd) {
-            insertCmd("cd '" + abs.replace(/'/g, "'\\''") + "'");
-            return;
-          }
-          openPreview(abs.replace(sb.home, '') || '', en.name);
-        };
-        fileList.appendChild(row);
-      });
-    } catch (e) {
-      fileList.innerHTML = '<div class="side-empty err">' + esc(e.message || '读取失败') + '</div>';
-    }
-  }
-
-  async function openPreview(path, name) {
-    preview.classList.remove('hide');
-    document.getElementById('file-preview-name').textContent = name;
-    document.getElementById('file-preview-body').textContent = t('terminal.loading', '加载中…');
-    try {
-      const d = await api('/api/terminal/' + HOST.id + '/files/preview?path=' +
-        encodeURIComponent(path) + '&lines=120');
-      document.getElementById('file-preview-body').textContent = d.ok
-        ? (d.lines.join('\n') || t('terminal.emptyFile', '（空文件）'))
-        : (d.error || '预览失败');
-    } catch (e) {
-      document.getElementById('file-preview-body').textContent = e.message || '预览失败';
-    }
-  }
-
-  document.getElementById('btn-file-up').onclick = () => {
-    if (!sb.cwd) return;
-    const parts = sb.cwd.split('/').filter(Boolean);
-    parts.pop();
-    loadFiles(parts.length ? '/' + parts.join('/') : '');
-  };
-  document.getElementById('btn-file-refresh').onclick = () => loadFiles();
-  document.getElementById('btn-preview-close').onclick = () => preview.classList.add('hide');
+  fmUploadInput.onchange = () => { fmUpload(fmUploadInput.files); fmUploadInput.value = ''; };
+  ['dragenter', 'dragover'].forEach(ev => fmExplorer.addEventListener(ev, e => {
+    if (READ_ONLY) return;
+    e.preventDefault();
+    fmMask.classList.remove('hide');
+  }));
+  fmExplorer.addEventListener('dragleave', e => {
+    if (!e.relatedTarget || !fmExplorer.contains(e.relatedTarget)) fmMask.classList.add('hide');
+  });
+  fmExplorer.addEventListener('drop', e => {
+    e.preventDefault();
+    fmMask.classList.add('hide');
+    fmUpload(e.dataTransfer && e.dataTransfer.files);
+  });
 
   // ==================== 进程面板 ====================
   const procList = document.getElementById('proc-list');
@@ -821,10 +764,8 @@
     if (ts == null || ts === '') return '—';
     const n = typeof ts === 'number' ? ts
       : (/^\d+(\.\d+)?$/.test(String(ts)) ? Number(ts) : 0);
-    if (!n) return String(ts).slice(0, 16);
-    const d = new Date(n * 1000);
-    const p = x => String(x).padStart(2, '0');
-    return (d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+    if (!n) return String(ts).slice(0, 16);      // 远端可能直接给字符串时间，原样截断
+    return fmt.short(n);
   }
 
   function authUrl(url) {
@@ -852,26 +793,37 @@
         t('terminal.noProc', '没有扫到手动运行的 Python 脚本') + '</div>';
       return;
     }
-    procList.innerHTML = '';
-    items.forEach(p => {
-      const row = document.createElement('div');
-      row.className = 'proc-item' + (String(p.pid) === String(pendingPid) ? ' hit' : '');
-      row.innerHTML = '<div class="proc-top">' +
-        '<span class="proc-pid">PID ' + esc(p.pid) + '</span>' +
-        '<span class="proc-stat">' + esc(p.cpu) + ' / ' + esc(p.mem) + '</span>' +
-        '</div>' +
-        '<div class="proc-script" title="' + esc(p.command || '') + '">' +
-        esc(p.script || p.command || '') + '</div>' +
-        '<div class="proc-meta"><span>' + esc(p.elapsed || '') + '</span>' +
-        '<button class="proc-act" data-cmd="1">' + t('terminal.showCmd', '命令') + '</button>' +
-        '<button class="proc-act danger" data-kill="1">' +
-        t('terminal.kill', '终止') + '</button></div>' +
-        '<pre class="proc-cmd hide">' + esc(p.command || '') + '</pre>';
-      row.querySelector('[data-cmd]').onclick = () => {
-        row.querySelector('.proc-cmd').classList.toggle('hide');
-      };
-      row.querySelector('[data-kill]').onclick = () => killProc(p);
-      procList.appendChild(row);
+    // T13：按 PID 复用节点，刷新时只更新变化的字段，滚动与选区不丢
+    renderList(procList, items, p => p.pid, (p, node) => {
+      if (!node) {
+        node = document.createElement('div');
+        node.className = 'proc-item';
+        node.innerHTML = '<div class="proc-top">' +
+          '<span class="proc-pid"></span>' +
+          '<span class="proc-stat"></span>' +
+          '</div>' +
+          '<div class="proc-script"></div>' +
+          '<div class="proc-meta"><span></span>' +
+          '<button class="proc-act" data-cmd="1">' + t('terminal.showCmd', '命令') + '</button>' +
+          '<button class="proc-act danger" data-kill="1">' +
+          t('terminal.kill', '终止') + '</button></div>' +
+          '<pre class="proc-cmd hide"></pre>';
+        node.querySelector('[data-cmd]').onclick = () => {
+          node.querySelector('.proc-cmd').classList.toggle('hide');
+        };
+        node.querySelector('[data-kill]').onclick = () => killProc(node._item || p);
+      }
+      node._item = p;
+      node.classList.toggle('hit', String(p.pid) === String(pendingPid));
+      const q = s => node.querySelector(s);
+      q('.proc-pid').textContent = 'PID ' + (p.pid == null ? '' : p.pid);
+      q('.proc-stat').textContent = (p.cpu || '') + ' / ' + (p.mem || '');
+      const script = q('.proc-script');
+      script.textContent = p.script || p.command || '';
+      script.title = p.command || '';
+      q('.proc-meta span').textContent = p.elapsed || '';
+      q('.proc-cmd').textContent = p.command || '';
+      return node;
     });
   }
 
@@ -919,36 +871,53 @@
     localStorage.setItem('rekit.term.cmds', JSON.stringify(list.slice(0, 40)));
   }
 
+  let cmdsBuilt = false;
   function renderCmds() {
+    // T13：内置命令是常量，只建一次；自定义命令按 label+cmd 复用节点
     const bi = document.getElementById('cmd-builtin');
-    bi.innerHTML = '';
-    BUILTIN_CMDS.forEach(c => {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'cmd-item';
-      row.innerHTML = '<span class="cmd-label">' + esc(c.label) + '</span>' +
-        '<code class="cmd-value">' + esc(c.cmd) + '</code>';
-      row.onclick = () => insertCmd(c.cmd);
-      bi.appendChild(row);
-    });
+    if (!cmdsBuilt) {
+      renderList(bi, BUILTIN_CMDS, c => c.cmd, (c, node) => {
+        if (!node) {
+          node = document.createElement('button');
+          node.type = 'button';
+          node.className = 'cmd-item';
+          node.innerHTML = '<span class="cmd-label"></span><code class="cmd-value"></code>';
+        }
+        node.querySelector('.cmd-label').textContent = c.label;
+        node.querySelector('.cmd-value').textContent = c.cmd;
+        node.onclick = () => insertCmd(c.cmd);
+        return node;
+      });
+      cmdsBuilt = true;
+    }
 
     const cu = document.getElementById('cmd-custom');
     const list = customCmds();
-    cu.innerHTML = list.length ? '' : '<div class="side-empty">' +
-      t('terminal.noCustomCmd', '还没有自定义命令，下面加一条') + '</div>';
-    list.forEach((c, i) => {
-      const row = document.createElement('div');
-      row.className = 'cmd-item custom';
-      row.innerHTML = '<span class="cmd-label">' + esc(c.label) + '</span>' +
-        '<code class="cmd-value">' + esc(c.cmd) + '</code>' +
-        '<button class="cmd-del" title="删除">×</button>';
-      row.onclick = ev => {
-        if (ev.target.classList.contains('cmd-del')) {
-          list.splice(i, 1); saveCustomCmds(list); renderCmds(); return;
-        }
-        insertCmd(c.cmd);
-      };
-      cu.appendChild(row);
+    if (!list.length) {
+      cu.innerHTML = '<div class="side-empty">' +
+        t('terminal.noCustomCmd', '还没有自定义命令，下面加一条') + '</div>';
+      return;
+    }
+    renderList(cu, list, c => c.label + '\u0000' + c.cmd, (c, node) => {
+      if (!node) {
+        node = document.createElement('div');
+        node.className = 'cmd-item custom';
+        node.innerHTML = '<span class="cmd-label"></span><code class="cmd-value"></code>' +
+          '<button class="cmd-del" title="删除">×</button>';
+        node.onclick = ev => {
+          if (ev.target.classList.contains('cmd-del')) {
+            const cur = customCmds();
+            const at = cur.findIndex(x => x.label === node._item.label && x.cmd === node._item.cmd);
+            if (at >= 0) cur.splice(at, 1);
+            saveCustomCmds(cur); renderCmds(); return;
+          }
+          insertCmd(node._item.cmd);
+        };
+      }
+      node._item = c;
+      node.querySelector('.cmd-label').textContent = c.label;
+      node.querySelector('.cmd-value').textContent = c.cmd;
+      return node;
     });
   }
 
@@ -1133,14 +1102,14 @@
   }
 
   function stopLogPoll() {
-    if (sb.logs.timer) { clearInterval(sb.logs.timer); sb.logs.timer = null; }
+    // T11：可见性轮询器用 stop()，不再直接 clearInterval
+    if (sb.logs.timer) { sb.logs.timer.stop(); sb.logs.timer = null; }
   }
 
   function startLogPoll() {
     stopLogPoll();
     if (!sb.logs.runId) return;
-    fetchLog();
-    sb.logs.timer = setInterval(fetchLog, 2500);
+    sb.logs.timer = everyVisible(fetchLog, 2500);
   }
 
   async function fetchLog() {
@@ -1692,7 +1661,768 @@
   document.getElementById('btn-rec-search').onclick = loadRecordings;
   recQ.onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); loadRecordings(); } };
 
+  // ==================== 视图模式：命令行 / 文件查看 ====================
+  const fmState = {
+    mode: localStorage.getItem('rekit.term.mode') === 'files' ? 'files' : 'shell',
+    home: '', cwdRel: '', file: null, busy: false, loaded: false,
+    // 右侧文件助手面板当前页：问答 / 任务（任务 = F23 智能体，内嵌在文件页里）
+    kakaTab: 'chat',
+    // 文件操作开关：关闭时只能下载 / 上传 / 在终端打开目录，删除和编辑要显式开启
+    allowWrite: false, editing: false
+  };
+  const fmBox = document.getElementById('term-files');
+  const fmTree = document.getElementById('fm-tree');
+  const fmCrumb = document.getElementById('fm-crumb');
+  const fmFileName = document.getElementById('fm-file-name');
+  const fmMeta = document.getElementById('fm-file-meta');
+  const fmBody = document.getElementById('fm-view-body');
+  const fmLog = document.getElementById('fm-kaka-log');
+  const fmInput = document.getElementById('fm-kaka-input');
+  const fmSend = document.getElementById('fm-kaka-send');
+  const fmRwBtn = document.getElementById('fm-rw');
+  const fmEditBtn = document.getElementById('fm-edit');
+  const fmEditorWrap = document.getElementById('fm-editor-wrap');
+  const fmEditor = document.getElementById('fm-editor');
+  const fmEditSave = document.getElementById('fm-edit-save');
+
+  const fmLabel = rel => (rel ? '~/' + rel : '~');
+  const fmJoin = (base, name) => (base ? base.replace(/\/+$/, '') + '/' + name : name);
+  const fmAbs = rel => (fmState.home ? fmState.home.replace(/\/+$/, '') + '/' + rel : rel);
+
+  function setMode(m, silent) {
+    fmState.mode = m === 'files' ? 'files' : 'shell';
+    localStorage.setItem('rekit.term.mode', fmState.mode);
+    page.classList.toggle('files-mode', fmState.mode === 'files');
+    fmBox.classList.toggle('hide', fmState.mode !== 'files');
+    document.querySelectorAll('#mode-switch .mode-btn').forEach(b => {
+      const on = b.dataset.mode === fmState.mode;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    if (fmState.mode === 'files') {
+      if (!fmState.loaded) { fmState.loaded = true; fmLoadRoot(); }
+      // 文件页里如果正停在「任务」页，轮询要跟着模式一起恢复
+      if (fmState.kakaTab === 'agent') { agSyncCwd(); agStartPoll(); }
+    } else {
+      agStopPoll();
+      if (!silent) {
+        const s = active();
+        if (s) requestAnimationFrame(() => { try { s.fit.fit(); } catch (e) { } s.term.focus(); });
+      }
+    }
+  }
+
+  /** 按开关状态刷新界面：锁图标、编辑按钮、每行的删除按钮。 */
+  function fmApplyWriteUI() {
+    const on = !!fmState.allowWrite;
+    fmRwBtn.classList.toggle('on', on);
+    fmRwBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    fmRwBtn.textContent = on ? '🔓' : '🔒';
+    fmRwBtn.title = on ? t('terminal.fmRwOn', '文件操作已开启：可删除、编辑文件')
+      : t('terminal.fmRwOff', '文件操作已关闭：只能下载、上传、在终端打开目录');
+    fmEditBtn.classList.toggle('hide', !(on && fmState.file));
+    fmTree.querySelectorAll('.fm-row').forEach(row => {
+      const acts = row.querySelector('.fm-acts');
+      if (!acts) return;
+      const old = acts.querySelector('[data-act="del"]');
+      if (on && !old) {
+        const isDir = row.classList.contains('dir');
+        const del = document.createElement('button');
+        del.type = 'button'; del.className = 'fm-act danger';
+        del.dataset.act = 'del';
+        del.dataset.dir = isDir ? '1' : '0';
+        del.title = isDir ? t('terminal.fmDeleteDir', '删除目录（含全部内容）')
+          : t('terminal.fmDelete', '删除');
+        del.textContent = '✕';
+        acts.appendChild(del);
+      } else if (!on && old) {
+        old.remove();
+      }
+    });
+  }
+
+  async function fmSetWrite(allow) {
+    if (READ_ONLY) {
+      toast(t('terminal.fmRwReadOnly', '只读会话不能开启文件操作'), true);
+      return;
+    }
+    const d = await api('/api/terminal/' + HOST.id + '/file-ops', {
+      method: 'POST', body: { allow: !!allow }
+    });
+    if (!d.ok) { toast(d.error || t('terminal.fmFail', '请求失败'), true); return; }
+    fmState.allowWrite = !!d.allow;
+    if (!fmState.allowWrite) fmEndEdit();
+    fmApplyWriteUI();
+    toast(fmState.allowWrite
+      ? t('terminal.fmRwOnToast', '已开启：可删除、编辑文件')
+      : t('terminal.fmRwOffToast', '已关闭：仅可下载、上传、在终端打开目录'), false);
+  }
+
+  async function fmDelete(rel, name, isDir) {
+    if (!fmState.allowWrite) {
+      toast(t('terminal.fmRwNeedOn', '先开启文件操作（左侧的锁）'), true);
+      return;
+    }
+    if (isDir) {
+      // 目录是递归删除，问两次：第一次确认对象，第二次确认后果
+      if (!window.confirm(t('terminal.fmDelDirConfirm', '确定删除目录 ') + name + ' 及其全部内容？')) return;
+      if (!window.confirm(t('terminal.fmDelDirConfirm2',
+        '再确认一次：' + name + ' 里的所有文件都会被永久删除，无法恢复。继续？'))) return;
+    } else if (!window.confirm(t('terminal.fmDeleteConfirm', '确定删除 ') + name + ' ？此操作不可撤销')) {
+      return;
+    }
+    const q = '/files?path=' + encodeURIComponent(rel) + (isDir ? '&recursive=1' : '');
+    const d = await api('/api/terminal/' + HOST.id + q, { method: 'DELETE' });
+    if (!d.ok) { toast(d.error || t('terminal.fmDeleteFail', '删除失败'), true); return; }
+    // 正在查看的文件被删（或被删目录里的文件）时清空预览，避免还留着已不存在的内容
+    if (fmState.file && (fmState.file.rel === rel || (isDir && fmState.file.rel.startsWith(rel + '/')))) {
+      fmClearFile();
+    }
+    toast(t('terminal.fmDeleted', '已删除'), false);
+    fmReloadDir(rel.split('/').slice(0, -1).join('/'));
+  }
+
+  function fmClearFile() {
+    fmState.file = null;
+    fmEndEdit();
+    fmFileName.textContent = t('terminal.fmNoFile', '未选择文件');
+    fmMeta.textContent = '';
+    fmBody.textContent = t('terminal.fmHint', '从左侧选择一个文件查看内容');
+    fmTree.querySelectorAll('.fm-row.cur').forEach(x => x.classList.remove('cur'));
+    fmApplyWriteUI();
+  }
+
+  async function fmStartEdit() {
+    if (!fmState.file) return;
+    if (!fmState.allowWrite) {
+      toast(t('terminal.fmRwNeedOn', '先开启文件操作（左侧的锁）'), true);
+      return;
+    }
+    fmEditBtn.disabled = true;
+    // 先切到编辑态，避免点了没反应；正文用预览内容占位，拿到全文再替换
+    fmEditor.value = String(fmState.file.text || '');
+    fmEditorWrap.classList.remove('hide');
+    fmBody.classList.add('hide');
+    fmState.editing = true;
+    fmEditSave.disabled = true;
+    const d = await api('/api/terminal/' + HOST.id + '/files/raw?path=' +
+      encodeURIComponent(fmState.file.rel));
+    fmEditBtn.disabled = false;
+    if (!d.ok) {
+      fmEndEdit();
+      toast(d.error || t('terminal.fmLoadFail', '读取失败'), true);
+      return;
+    }
+    // 编辑必须拿全文，预览只有前 200 行，拿它存回去会截断文件
+    fmEditor.value = d.text || '';
+    fmEditSave.disabled = false;
+    fmEditor.focus();
+  }
+
+  function fmEndEdit() {
+    fmState.editing = false;
+    fmEditorWrap.classList.add('hide');
+    fmBody.classList.remove('hide');
+  }
+
+  async function fmSaveEdit() {
+    if (!fmState.file || !fmState.editing) return;
+    fmEditSave.disabled = true;
+    const d = await api('/api/terminal/' + HOST.id + '/files/write', {
+      method: 'POST',
+      body: { path: fmState.file.rel, content: fmEditor.value }
+    });
+    fmEditSave.disabled = false;
+    if (!d.ok) { toast(d.error || t('terminal.fmSaveFail', '保存失败'), true); return; }
+    const rel = fmState.file.rel, name = fmState.file.name;
+    toast(t('terminal.fmSaved', '已保存'), false);
+    fmEndEdit();
+    fmOpenFile(rel, name);
+  }
+
+  async function fmLoadRoot() {
+    fmTree.innerHTML = '<div class="fm-empty">' + esc(t('terminal.fmLoading', '正在读取目录…')) + '</div>';
+    const d = await api('/api/terminal/' + HOST.id + '/files?path=');
+    if (!d.ok) {
+      fmTree.innerHTML = '<div class="fm-empty err">' +
+        esc(d.error || t('terminal.fmLoadFail', '目录读取失败')) + '</div>';
+      return;
+    }
+    fmState.home = d.home || '';
+    fmState.cwdRel = '';
+    fmState.allowWrite = !!d.allow_write;
+    fmCrumb.textContent = fmLabel('');
+    agSyncCwd();                       // 目录变了，任务面板的上下文跟着走
+    fmRenderNodes(fmTree, d.entries || [], '');
+    fmApplyWriteUI();
+  }
+
+  function fmRenderNodes(box, entries, baseRel, depth) {
+    box.innerHTML = '';
+    depth = depth || 0;
+    if (!entries.length) {
+      box.innerHTML = '<div class="fm-empty">' + esc(t('terminal.fmEmptyDir', '空目录')) + '</div>';
+      return;
+    }
+    entries.forEach(ent => {
+      const rel = fmJoin(baseRel, ent.name);
+      const wrap = document.createElement('div');
+      wrap.className = 'fm-item';
+      const row = document.createElement('div');
+      row.className = 'fm-row' + (ent.dir ? ' dir' : '');
+      row.dataset.rel = rel;
+      row.dataset.depth = String(depth);
+      row.style.paddingLeft = (8 + depth * 13) + 'px';
+      row.innerHTML = '<span class="fm-caret">' + (ent.dir ? '▸' : '') + '</span>' +
+        '<span class="fm-name"></span><span class="fm-size"></span><span class="fm-acts"></span>';
+      row.querySelector('.fm-name').textContent = ent.name;
+      row.querySelector('.fm-name').title = ent.name;
+      if (!ent.dir) {
+        row.querySelector('.fm-size').textContent = fmtKb(ent.size);
+        const acts = row.querySelector('.fm-acts');
+        const dl = document.createElement('button');
+        dl.type = 'button'; dl.className = 'fm-act'; dl.dataset.act = 'dl';
+        dl.title = t('terminal.fmDownload', '下载'); dl.textContent = '↓';
+        const cd = document.createElement('button');
+        cd.type = 'button'; cd.className = 'fm-act'; cd.dataset.act = 'cd';
+        cd.title = t('terminal.fmCd', '在终端打开所在目录'); cd.textContent = 'cd';
+        acts.appendChild(dl);
+        acts.appendChild(cd);
+      }
+      // 删除按钮：文件和目录都给，目录走递归删除（前端会要求确认两次）
+      if (fmState.allowWrite) {
+        const acts = row.querySelector('.fm-acts');
+        const del = document.createElement('button');
+        del.type = 'button'; del.className = 'fm-act danger'; del.dataset.act = 'del';
+        del.dataset.dir = ent.dir ? '1' : '0';
+        del.title = ent.dir ? t('terminal.fmDeleteDir', '删除目录（含全部内容）')
+          : t('terminal.fmDelete', '删除');
+        del.textContent = '✕';
+        acts.appendChild(del);
+      }
+      const kids = document.createElement('div');
+      kids.className = 'fm-children hide';
+      wrap.appendChild(row);
+      wrap.appendChild(kids);
+      if (ent.dir) {
+        row.onclick = ev => {
+          const act = ev.target && ev.target.dataset ? ev.target.dataset.act : '';
+          if (act === 'del') { fmDelete(rel, ent.name, true); return; }
+          fmToggleDir(row, kids, rel);
+        };
+      } else {
+        row.onclick = ev => {
+          const act = ev.target && ev.target.dataset ? ev.target.dataset.act : '';
+          if (act === 'dl') { fmDownload(rel); return; }
+          if (act === 'cd') { fmOpenInTerminal(rel); return; }
+          if (act === 'del') { fmDelete(rel, ent.name); return; }
+          fmPick(row, rel, ent.name);
+        };
+      }
+      box.appendChild(wrap);
+    });
+  }
+
+  async function fmToggleDir(row, kids, rel) {
+    if (!kids.classList.contains('hide')) {
+      kids.classList.add('hide');
+      row.classList.remove('open');
+      return;
+    }
+    kids.classList.remove('hide');
+    row.classList.add('open');
+    fmState.cwdRel = rel;
+    fmCrumb.textContent = fmLabel(rel);
+    agSyncCwd();
+    fmTree.querySelectorAll('.fm-row.cur').forEach(x => x.classList.remove('cur'));
+    row.classList.add('cur');
+    if (kids.dataset.loaded === '1') return;
+    kids.innerHTML = '<div class="fm-empty">…</div>';
+    const d = await api('/api/terminal/' + HOST.id + '/files?path=' + encodeURIComponent(rel));
+    if (!d.ok) {
+      kids.innerHTML = '<div class="fm-empty err">' +
+        esc(d.error || t('terminal.fmLoadFail', '目录读取失败')) + '</div>';
+      return;
+    }
+    kids.dataset.loaded = '1';
+    fmRenderNodes(kids, d.entries || [], rel, (Number(row.dataset.depth) || 0) + 1);
+  }
+
+  function fmPick(row, rel, name) {
+    fmTree.querySelectorAll('.fm-row.cur').forEach(x => x.classList.remove('cur'));
+    row.classList.add('cur');
+    fmOpenFile(rel, name);
+  }
+
+  async function fmOpenFile(rel, name) {
+    fmFileName.textContent = name || rel.split('/').pop();
+    fmMeta.textContent = fmLabel(rel);
+    fmBody.textContent = t('terminal.fmLoading', '正在读取…');
+    try {
+      const d = await api('/api/terminal/' + HOST.id + '/files/preview?path=' +
+        encodeURIComponent(rel) + '&lines=200');
+      if (!d.ok) {
+        fmState.file = null;
+        fmBody.textContent = d.error || t('terminal.fmLoadFail', '读取失败');
+        toast(t('terminal.fmPreviewFail', '这个文件没法预览，卡卡也拿不到内容'), true);
+        return;
+      }
+      const lines = d.lines || [];
+      const text = lines.join('\n');
+      fmState.file = { rel, name: name || rel.split('/').pop(), text, path: d.path || fmAbs(rel) };
+      fmBody.textContent = text || t('terminal.fmEmptyFile', '（空文件）');
+      fmMeta.textContent = (d.path || fmAbs(rel)) + ' · ' + lines.length + ' ' +
+        t('terminal.fmLines', '行') +
+        (d.truncated ? ' · ' + t('terminal.fmTruncated', '仅显示前 200 行') : '');
+      fmEndEdit();
+      fmApplyWriteUI();
+    } catch (e) {
+      fmState.file = null;
+      fmBody.textContent = e.message || t('terminal.fmLoadFail', '读取失败');
+      toast(t('terminal.fmPreviewFail', '这个文件没法预览，卡卡也拿不到内容'), true);
+    }
+  }
+
+  function fmGoUp() {
+    const cur = fmTree.querySelector('.fm-row.cur.dir');
+    if (!cur) return;
+    const kids = cur.parentElement.querySelector('.fm-children');
+    if (kids) { kids.classList.add('hide'); }
+    cur.classList.remove('open', 'cur');
+    const parentRel = (cur.dataset.rel || '').split('/').slice(0, -1).join('/');
+    let target = null;
+    fmTree.querySelectorAll('.fm-row.dir').forEach(x => {
+      if ((x.dataset.rel || '') === parentRel) target = x;
+    });
+    if (target) {
+      target.classList.add('cur');
+      if (target.scrollIntoView) target.scrollIntoView({ block: 'nearest' });
+    }
+    fmState.cwdRel = parentRel;
+    fmCrumb.textContent = fmLabel(parentRel);
+    agSyncCwd();
+  }
+
+  function fmContext() {
+    const out = [];
+    out.push('主机：' + (HOST.name || '') + '（' + (HOST.username || '') + '@' +
+      (HOST.host || '') + '）');
+    out.push('当前目录：' + fmLabel(fmState.cwdRel));
+    if (!fmState.file) {
+      // 明确写出来，避免模型把「没内容」误判成「用户没说清楚」而反问
+      out.push('正在查看的文件：（用户还没有点开任何文件）');
+      return out.join('\n');
+    }
+    const full = String(fmState.file.text || '');
+    out.push('正在查看的文件：' + (fmState.file.path || fmAbs(fmState.file.rel)));
+    if (!full.trim()) {
+      out.push('文件内容：（空文件）');
+    } else {
+      const cap = 3500;
+      const body = full.slice(0, cap);
+      out.push('文件内容（预览前 200 行' +
+        (full.length > cap ? '，过长已截断，共 ' + full.length + ' 字符' : '') + '）：\n' + body);
+    }
+    return out.join('\n');
+  }
+
+  function fmAppend(role, text, tagText) {
+    const row = document.createElement('div');
+    row.className = 'fm-msg ' + role;
+    if (tagText) {
+      const tag = document.createElement('span');
+      tag.className = 'fm-tag';
+      tag.textContent = tagText;
+      row.appendChild(tag);
+    }
+    const bubble = document.createElement('div');
+    bubble.className = 'fm-bubble';
+    bubble.textContent = text;
+    row.appendChild(bubble);
+    fmLog.appendChild(row);
+    fmLog.scrollTop = fmLog.scrollHeight;
+    return row;
+  }
+
+  async function fmAsk(q, needFile) {
+    q = String(q || '').trim();
+    if (!q || fmState.busy) return;
+    // 「带着文件问」却没打开文件时直接拦下，否则会把一个没有文件内容的提问发出去，
+    // 模型只能回一句「我没收到文件」。
+    if (needFile && !fmState.file) {
+      toast(t('terminal.fmPickFirst', '先在左侧选一个文件'), true);
+      return;
+    }
+    fmState.busy = true;
+    fmSend.disabled = true;
+    const hint = fmLog.querySelector('.fm-kaka-hint');
+    if (hint) hint.remove();
+    fmAppend('user', q);
+    const pending = fmAppend('bot', t('terminal.fmThinking', '卡卡正在看…'));
+    try {
+      const d = await api('/api/kaka/chat', {
+        method: 'POST',
+        body: JSON.stringify({ message: q, scope: 'global', context: fmContext() })
+      });
+      pending.remove();
+      if (d && d.error) fmAppend('err', d.error);
+      else fmAppend('bot', (d && d.answer) || '—',
+        d && d.source === 'llm' ? (d.model || 'LLM') : t('terminal.fmRule', '规则'));
+    } catch (e) {
+      pending.remove();
+      fmAppend('err', e.message || t('terminal.fmFail', '请求失败'));
+    }
+    fmState.busy = false;
+    fmSend.disabled = false;
+  }
+
+  document.querySelectorAll('#mode-switch .mode-btn').forEach(b => {
+    b.onclick = () => setMode(b.dataset.mode);
+  });
+  fmRwBtn.onclick = () => fmSetWrite(!fmState.allowWrite);
+  fmEditBtn.onclick = fmStartEdit;
+  fmEditSave.onclick = fmSaveEdit;
+  document.getElementById('fm-edit-cancel').onclick = fmEndEdit;
+  fmEditor.addEventListener('keydown', ev => {
+    if ((ev.ctrlKey || ev.metaKey) && (ev.key === 's' || ev.key === 'S')) {
+      ev.preventDefault(); fmSaveEdit();
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault(); fmEndEdit();
+    }
+  });
+  document.getElementById('fm-up').onclick = fmGoUp;
+  document.getElementById('fm-refresh').onclick = () => { fmState.loaded = true; fmLoadRoot(); };
+  document.getElementById('fm-reload').onclick = () => {
+    if (fmState.file) fmOpenFile(fmState.file.rel, fmState.file.name);
+    else fmLoadRoot();
+  };
+  document.getElementById('fm-copy').onclick = async () => {
+    if (!fmState.file) return;
+    const p = fmState.file.path || fmAbs(fmState.file.rel);
+    try {
+      await navigator.clipboard.writeText(p);
+      toast(t('terminal.fmCopied', '路径已复制'), false);
+    } catch (e) { toast(p, false); }
+  };
+  document.getElementById('fm-ask').onclick = () => {
+    fmAsk(t('terminal.fmAskPrompt', '请分析这个文件：它在做什么，有没有明显问题？'), true);
+  };
+  fmSend.onclick = () => { const v = fmInput.value; fmInput.value = ''; fmAsk(v); };
+  fmInput.onkeydown = ev => {
+    if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); fmSend.click(); }
+  };
+  document.getElementById('fm-kaka-clear').onclick = () => {
+    fmLog.innerHTML = '<div class="fm-kaka-hint">' +
+      esc(t('terminal.fmKakaHint', '选中文件后可以直接问卡卡：这段代码在做什么、报错怎么修、有没有风险。')) +
+      '</div>';
+  };
+  document.querySelectorAll('#fm-kaka-suggest button').forEach(b => {
+    b.onclick = () => {
+      const kind = b.dataset.q;
+      const q = kind === 'summary' ? t('terminal.fmQSummary', '总结这个文件在做什么，有哪些明显问题')
+        :         kind === 'error' ? t('terminal.fmQError', '文件里出现的报错 / 异常怎么修？给出具体改法')
+          : t('terminal.fmQRisk', '这段代码运行前有哪些风险要注意？');
+      fmAsk(q, true);
+    };
+  });
+
+  // ==================== F23 终端智能体 ====================
+  // 前端只做三件事：把目标送上去、把状态画出来、把「执行/拒绝/跳过」传回去。
+  // 没有任何接口允许前端直接提交命令——所有命令都由后端落库后等审批。
+  const ag = { tasks: [], taskId: null, detail: null, timer: null, prompted: new Set(), cwd: '', rel: '', pending: null };
+  const agEl = id => document.getElementById(id);
+
+  // 智能体挂在「文件」模式右侧的卡卡面板里（不是命令行侧栏）：
+  // 文件页本来就有当前目录与选中文件，派任务时能直接当上下文。
+  function setFmKakaTab(name) {
+    fmState.kakaTab = name === 'agent' ? 'agent' : 'chat';
+    const tab = fmState.kakaTab;
+    const chat = agEl('fm-kaka-chat');
+    const pane = agEl('fm-kaka-agent');
+    if (chat) chat.classList.toggle('hide', tab !== 'chat');
+    if (pane) pane.classList.toggle('hide', tab !== 'agent');
+    document.querySelectorAll('#fm-kaka-tabs button').forEach(b => {
+      const on = b.dataset.fmTab === tab;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    if (tab === 'agent') { agSyncCwd(); agLoadTasks(); agStartPoll(); } else { agStopPoll(); }
+  }
+
+  // 文件模式当前目录 → 智能体上下文（只用于展示与派任务时的 cwd）
+  function agSyncCwd() {
+    ag.rel = fmState.cwdRel || '';
+    ag.cwd = fmState.home ? fmAbs(ag.rel) : '';
+    const el = agEl('agent-cwd');
+    if (el) el.textContent = fmLabel(ag.rel);
+  }
+
+  // 只读会话：入口直接封掉，别等用户写完目标才挨一句「只读观察模式」
+  if (READ_ONLY) {
+    const ro = agEl('agent-ro');
+    if (ro) ro.style.display = '';
+    agEl('agent-goal').disabled = true;
+    agEl('btn-agent-start').disabled = true;
+  }
+
+  function agStatusText(s) {
+    const map = {
+      planning: t('terminal.agentSt_planning', '规划中'),
+      running: t('terminal.agentSt_running', '执行中'),
+      awaiting: t('terminal.agentSt_awaiting', '等你确认'),
+      pending: t('terminal.agentSt_pending', '待执行'),
+      approved: t('terminal.agentSt_approved', '已批准'),
+      rejected: t('terminal.agentSt_rejected', '已拒绝'),
+      skipped: t('terminal.agentSt_skipped', '已跳过'),
+      done: t('terminal.agentSt_done', '完成'),
+      failed: t('terminal.agentSt_failed', '失败'),
+      cancelled: t('terminal.agentSt_cancelled', '已取消'),
+    };
+    return map[s] || s;
+  }
+
+  function agPaneVisible() {
+    return fmState.mode === 'files' && fmState.kakaTab === 'agent';
+  }
+
+  async function agLoadTasks() {
+    try {
+      const d = await api('/api/terminal/' + HOST.id + '/agent/tasks', { fresh: true });
+      ag.tasks = d.tasks || [];
+      const usable = !!d.ready && !READ_ONLY;
+      agEl('agent-status').textContent = d.ready
+        ? t('terminal.agentReady', '就绪')
+        : t('terminal.agentNoLLM', '未配置 LLM，无法规划');
+      agEl('btn-agent-start').disabled = !usable;
+      if (!ag.taskId && ag.tasks.length) ag.taskId = ag.tasks[0].id;
+      agRenderTasks();
+      if (ag.taskId) await agLoadDetail();
+    } catch (e) {
+      agEl('agent-status').textContent = t('terminal.agentLoadFail', '加载失败');
+    }
+  }
+
+  function agRenderTasks() {
+    const box = agEl('agent-tasks');
+    if (!ag.tasks.length) {
+      box.innerHTML = '<div class="tiny faint">' + t('terminal.agentEmpty', '还没有任务。写个目标交给它。') + '</div>';
+      return;
+    }
+    box.innerHTML = ag.tasks.map(x => {
+      const prog = x.steps_total
+        ? `<span class="agent-badge">${x.steps_done || 0}/${x.steps_total}</span>` : '';
+      return `
+      <button type="button" class="agent-task ${x.id === ag.taskId ? 'on' : ''}" data-tid="${x.id}">
+        <span class="agent-goal">#${x.id} ${esc((x.goal || '').slice(0, 42))}</span>
+        ${prog}
+        <span class="agent-badge ${esc(x.status)}">${esc(agStatusText(x.status))}</span>
+      </button>`;
+    }).join('');
+    box.querySelectorAll('.agent-task').forEach(b => {
+      b.onclick = () => {
+        ag.taskId = Number(b.dataset.tid);
+        ag.prompted.clear();
+        agRenderTasks();
+        agLoadDetail();
+      };
+    });
+  }
+
+  async function agLoadDetail() {
+    if (!ag.taskId) return;
+    try {
+      const d = await api('/api/terminal/' + HOST.id + '/agent/tasks/' + ag.taskId, { fresh: true });
+      ag.detail = d.data || null;
+      agRenderSteps();
+      agMaybePrompt();
+    } catch (e) { /* 任务被删或不属于本机，安静忽略 */ }
+  }
+
+  function agRenderSteps() {
+    const box = agEl('agent-steps');
+    const task = ag.detail && ag.detail.task;
+    const steps = (ag.detail && ag.detail.steps) || [];
+    if (!task) { box.innerHTML = ''; agEl('btn-agent-cancel').style.display = 'none'; return; }
+    const live = !['done', 'failed', 'cancelled'].includes(task.status);
+    agEl('btn-agent-cancel').style.display = live ? '' : 'none';
+    // 目标 + 状态常驻在流水顶部：切换任务时先看到「我在看哪个任务」，规划中也不至于空白
+    let html = `<div class="agent-summary">
+      <div class="agent-step-meta">#${task.id} · ${esc(agStatusText(task.status))}</div>
+      ${esc(task.goal || '')}
+      ${task.summary ? `<div class="agent-finish">${esc(task.summary)}</div>` : ''}
+    </div>`;
+    if (!steps.length && live) {
+      html += `<div class="tiny faint">${t('terminal.agentPlanningHint', '正在拆解目标…')}</div>`;
+    }
+    html += steps.map(s => {
+      const risk = s.risk === 'high'
+        ? `<span class="agent-badge high">${t('terminal.agentHigh', '高危')}</span>`
+        : s.risk === 'medium'
+          ? `<span class="agent-badge medium">${t('terminal.agentMedium', '中危')}</span>` : '';
+      const meta = [`#${(s.idx || 0) + 1}`, agStatusText(s.status)];
+      if (s.exit_code != null) meta.push('exit ' + s.exit_code);
+      const decide = s.status === 'awaiting'
+        ? `<div class="agent-btns"><button type="button" class="btn primary sm" data-decide="${s.id}">${t('terminal.agentDecide', '处理这一步')}</button></div>`
+        : '';
+      const out = s.output ? `<pre class="agent-out">${esc(String(s.output).slice(-1500))}</pre>` : '';
+      const note = s.decision_note ? `<div class="tiny faint">${esc(s.decision_note)}</div>` : '';
+      return `<div class="agent-step">
+        <div class="agent-step-meta">${esc(meta.join(' · '))}${risk}</div>
+        <pre class="agent-cmd">${esc(s.command)}</pre>
+        ${s.intent ? `<div class="tiny faint">${esc(s.intent)}</div>` : ''}
+        ${note}${decide}${out}
+      </div>`;
+    }).join('');
+    box.innerHTML = html;
+    box.querySelectorAll('[data-decide]').forEach(b => {
+      b.onclick = () => {
+        const s = steps.find(x => String(x.id) === b.dataset.decide);
+        if (s) agOpenModal(s);
+      };
+    });
+  }
+
+  function agMaybePrompt() {
+    if (!agPaneVisible() || agEl('agent-modal').style.display !== 'none') return;
+    const s = ((ag.detail && ag.detail.steps) || []).find(x => x.status === 'awaiting');
+    if (!s || ag.prompted.has(s.id)) return;
+    ag.prompted.add(s.id);
+    agOpenModal(s);
+  }
+
+  function agOpenModal(step) {
+    ag.pending = step;
+    const high = step.risk === 'high';
+    const why = (step.reasons || []).join('；');
+    agEl('agent-modal-cmd').textContent = step.command;
+    agEl('agent-modal-intent').textContent = step.intent || '';
+    agEl('agent-modal-note').value = '';
+    agEl('agent-modal-risk').textContent = high
+      ? t('terminal.agentRiskHigh', '高危命令：在下面输入 yes 才能执行。') + (why ? ' ' + why : '')
+      : why
+        ? t('terminal.agentRiskWhy', '本地扫描提示：') + why
+        : t('terminal.agentRiskNone', '本地扫描没发现明显风险，仍请确认路径与后果。');
+    agEl('agent-modal-approve').disabled = high;
+    agEl('agent-modal').style.display = 'flex';
+    (high ? agEl('agent-modal-note') : agEl('agent-modal-approve')).focus();
+  }
+
+  function agCloseModal() {
+    agEl('agent-modal').style.display = 'none';
+    ag.pending = null;
+  }
+
+  // T35：三态确认弹窗也要能用键盘走完——Esc 视为拒绝，Tab 不跑到背后的终端
+  document.addEventListener('keydown', e => {
+    const box = agEl('agent-modal');
+    if (!box || box.style.display === 'none') return;
+    if (e.key === 'Escape') { e.preventDefault(); agDecide('reject'); return; }
+    if (typeof trapDrawerFocus === 'function') trapDrawerFocus(box, e);
+  });
+
+  async function agDecide(act) {
+    const step = ag.pending;
+    if (!step) return;
+    if (READ_ONLY) {           // 观察模式没有任何执行入口，连放行也不行
+      agCloseModal();
+      return toast(t('terminal.roNotice', '只读观察模式：输入已禁用'), true);
+    }
+    const note = agEl('agent-modal-note').value.trim();
+    agCloseModal();
+    try {
+      await api('/api/terminal/' + HOST.id + '/agent/steps/' + step.id + '/' + act, {
+        method: 'POST',
+        body: { note: act === 'approve' ? '' : note },
+      });
+      toast(act === 'approve' ? t('terminal.agentApproved', '已放行，正在执行')
+        : act === 'reject' ? t('terminal.agentRejected', '已拒绝，智能体重新规划')
+          : t('terminal.agentSkipped', '已跳过，继续下一步'), false);
+    } catch (e) {
+      toast(e.message || String(e), true);
+    }
+    agLoadDetail();
+  }
+
+  async function agStartTask() {
+    const goal = agEl('agent-goal').value.trim();
+    if (READ_ONLY) return toast(t('terminal.roNotice', '只读观察模式：输入已禁用'), true);
+    if (goal.length < 4) return toast(t('terminal.agentGoalShort', '目标太短，至少 4 个字'), true);
+    agSyncCwd();                 // 以文件页当前目录为准，避免用的是切 tab 时的旧路径
+    const btn = agEl('btn-agent-start');
+    btn.disabled = true;
+    try {
+      const d = await api('/api/terminal/' + HOST.id + '/agent/tasks', {
+        method: 'POST',
+        body: { goal, cwd: ag.cwd },
+      });
+      ag.taskId = (d.data && d.data.id) || null;
+      ag.prompted.clear();
+      agEl('agent-goal').value = '';
+      await agLoadTasks();
+      toast(t('terminal.agentStarted', '任务已创建，正在规划步骤'), false);
+    } catch (e) {
+      toast(e.message || String(e), true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function agCancelTask() {
+    if (!ag.taskId) return;
+    try {
+      await api('/api/terminal/' + HOST.id + '/agent/tasks/' + ag.taskId + '/cancel', { method: 'POST' });
+      toast(t('terminal.agentCancelled', '任务已取消'), false);
+      agLoadTasks();
+    } catch (e) {
+      toast(e.message || String(e), true);
+    }
+  }
+
+  function agStartPoll() {
+    if (ag.timer) return;
+    ag.timer = setInterval(() => {
+      if (!agPaneVisible()) return;
+      const live = ag.detail && ag.detail.task
+        && !['done', 'failed', 'cancelled'].includes(ag.detail.task.status);
+      if (live) agLoadDetail();       // 有在跑的任务才持续拉，静止任务不打扰后端
+    }, 2000);
+  }
+
+  function agStopPoll() {
+    if (ag.timer) { clearInterval(ag.timer); ag.timer = null; }
+  }
+
+  agEl('btn-agent-refresh').onclick = () => { agSyncCwd(); agLoadTasks(); };
+  agEl('btn-agent-start').onclick = agStartTask;
+  agEl('btn-agent-cancel').onclick = agCancelTask;
+  // 文件页里派任务：把当前目录 / 选中文件直接写进目标，省得再抄路径
+  agEl('agent-use-file').onclick = () => {
+    agSyncCwd();
+    const sel = fmState.file;
+    agEl('agent-goal').value = sel && sel.rel
+      ? t('terminal.agentAskFile', '看看这个文件是做什么的：') + '~/' + sel.rel
+      : t('terminal.agentAskDir', '看看这个目录里有什么：') + (ag.rel ? '~/' + ag.rel : '~');
+    agEl('agent-goal').focus();
+  };
+  document.querySelectorAll('#fm-kaka-tabs button').forEach(b => {
+    b.onclick = () => setFmKakaTab(b.dataset.fmTab);
+  });
+  agEl('agent-modal-skip').onclick = () => agDecide('skip');
+  agEl('agent-modal-reject').onclick = () => agDecide('reject');
+  agEl('agent-modal-approve').onclick = () => agDecide('approve');
+  agEl('agent-modal-note').oninput = () => {
+    if (ag.pending && ag.pending.risk === 'high') {
+      agEl('agent-modal-approve').disabled = agEl('agent-modal-note').value.trim() !== 'yes';
+    }
+  };
+  agEl('agent-modal').onclick = e => { if (e.target.id === 'agent-modal') agCloseModal(); };
+  document.addEventListener('keydown', e => {
+    if (agEl('agent-modal').style.display !== 'none' && e.key === 'Escape') agCloseModal();
+  });
+
   // ==================== 启动 ====================
   setSide(sb.open);
+  setMode(fmState.mode, true);
+  setFmKakaTab(fmState.kakaTab);   // 文件助手默认停在「问答」，切到「任务」才起智能体轮询
   newSession({ readOnly: READ_ONLY });
 })();

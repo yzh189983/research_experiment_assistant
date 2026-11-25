@@ -372,3 +372,9 @@ select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible{
 @media print{
   .skip-link,.lang-toggle{display:none !important}
 }
+
+/* 仅供读屏的内容（骨架屏在用，视觉上不占位） */
+.sr-only{
+  position:absolute; width:1px; height:1px; padding:0; margin:-1px;
+  overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; border:0;
+}

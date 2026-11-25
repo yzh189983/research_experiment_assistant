@@ -18,6 +18,9 @@
     <div class="sec-head"><div class="sec-title">需要访问密码</div></div>
     <div class="card-pad">
       <p class="hint">这个分享链接设置了密码。请输入密码后查看。</p>
+      {% if pwd_locked %}
+      <p class="hint" style="color:var(--danger)">密码错误次数过多，链接已锁定 10 分钟，请稍后再试。</p>
+      {% endif %}
       <form method="get" action="/observe/{{ token }}" style="display:flex;gap:10px;align-items:end;flex-wrap:wrap">
         <label class="field" style="margin:0;flex:1;min-width:160px"><span>访问密码</span>
           <input type="password" name="p" autocomplete="off" required></label>
@@ -127,6 +130,6 @@ window.__PAGE__ = {
   pwd: {{ (request.args.get('p','')) | tojson }}
 };
 </script>
-<script src="/static/js/observe.js"></script>
+<script src="{{ asset('js/observe.js') }}"></script>
 {% endif %}
 {% endblock %}

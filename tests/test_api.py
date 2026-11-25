@@ -42,10 +42,14 @@ class TestApi(unittest.TestCase):
         with self.client.session_transaction() as sess:
             sess.clear()
             sess["uid"] = uid
+            sess["_csrf"] = "test-csrf"
+        # T22：浏览器由页面 meta 注入 CSRF token，测试统一带上，避免写请求 403
+        self.client.environ_base["HTTP_X_CSRF_TOKEN"] = "test-csrf"
 
     def _logout(self):
         with self.client.session_transaction() as sess:
             sess.clear()
+        self.client.environ_base.pop("HTTP_X_CSRF_TOKEN", None)
 
     def test_unauthenticated_api_blocked(self):
         self._logout()
@@ -124,6 +128,52 @@ class TestApi(unittest.TestCase):
             "project_id": personal}).status_code, 200)
         self.assertEqual(self.client.delete(f"/api/projects/{pid}").status_code, 200)
         self.assertIsNone(db.get_project(pid))
+
+    def test_feature_layer_endpoints(self):
+        """F1–F12 关键端点：看板 / 结论库 / 血缘 / 模板 / 对账 / 订阅一致性。"""
+        self._login(self.u1)
+        pid = self.client.post("/api/projects", json={
+            "name": "API功能层", "description": "验证功能层端点"}).get_json()["id"]
+        eid = self.client.post("/api/experiments", json={
+            "title": "功能层实验", "innovation": "足够长的创新点描述用于功能层 API 冒烟",
+            "project_id": pid}).get_json()["id"]
+
+        self.assertEqual(self.client.get(f"/api/projects/{pid}/board").status_code, 200)
+        self.assertEqual(self.client.get(f"/api/projects/{pid}/lineage").status_code, 200)
+        self.assertEqual(self.client.get(f"/api/projects/{pid}/gpu/reconcile").status_code, 200)
+
+        r = self.client.post(f"/api/projects/{pid}/conclusions", json={
+            "title": "测试结论卡", "body": "内容", "conditions": "条件",
+            "evidence": [{"run_id": 1, "metric": "acc", "value": 0.9}],
+            "source_experiment_id": eid})
+        self.assertEqual(r.status_code, 200, r.data[:200])
+        cid = r.get_json()["id"]
+        items = self.client.get(f"/api/projects/{pid}/conclusions?q=结论").get_json()["items"]
+        self.assertEqual(len(items), 1)
+
+        r = self.client.post(f"/api/projects/{pid}/templates", json={
+            "experiment_id": eid, "name": "API 模板"})
+        self.assertEqual(r.status_code, 200, r.data[:200])
+        tid = r.get_json()["id"]
+        names = [t["name"] for t in self.client.get(
+            f"/api/templates?project_id={pid}").get_json() if t.get("custom")]
+        self.assertIn("API 模板", names)
+
+        # F10：GET 必须读回本账号刚保存的订阅（曾因 uid 未解析而永远返回默认值）
+        self.assertEqual(self.client.post("/api/profile/notify", json={
+            "on_finish": False, "on_guard": False, "email": False,
+            "webhook": "https://hook.test/x"}).status_code, 200)
+        sub = self.client.get("/api/profile/notify").get_json()
+        self.assertFalse(sub["on_finish"])
+        self.assertTrue(sub["on_fail"])
+        self.assertEqual(sub["webhook"], "https://hook.test/x")
+        self.assertEqual(self.client.post("/api/profile/notify",
+                                          json={"webhook": "ftp://x"}).status_code, 400)
+
+        self.assertEqual(self.client.delete(f"/api/projects/{pid}/templates/{tid}").status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/projects/{pid}/conclusions/{cid}").status_code, 200)
+        db.ex("DELETE FROM experiments WHERE id=?", (eid,))
+        db.ex("DELETE FROM projects WHERE id=?", (pid,))
 
     def test_mode_and_criteria_lock(self):
         self._login(self.u1)

@@ -1,0 +1,48 @@
+{% extends "layouts/base.html" %}
+{% block title %}知识库 · 科研实验助手{% endblock %}
+{% block body %}
+<div class="page-head">
+  <h1 data-i18n="kn.title">知识库</h1>
+  <p class="tiny faint" data-i18n="kn.sub">跨项目检索结论与失败经验；只显示你有权限的项目。</p>
+</div>
+
+<section class="card kn-card">
+  <div class="kn-card-head">
+    <b data-i18n="kn.conclusions">结论检索</b>
+    <span class="tiny faint" data-i18n="kn.conclusionsHint">全部项目 · 支持标签与指标反查</span>
+  </div>
+  <div class="kn-filters">
+    <input type="search" id="kn-q" placeholder="关键词：数据增强、学习率、OOM…"
+           aria-label="结论关键词" data-i18n-ph="kn.qPh">
+    <input type="text" id="kn-tag" class="kn-mini" placeholder="标签"
+           aria-label="标签过滤" data-i18n-ph="kn.tagPh">
+    <input type="text" id="kn-metric" class="kn-mini" placeholder="指标名"
+           aria-label="指标过滤" data-i18n-ph="kn.metricPh">
+    <button class="btn sm" id="kn-search" data-i18n="kn.search">检索</button>
+  </div>
+  <div id="kn-results" class="kn-results">
+    <div class="tiny faint" data-i18n="kn.emptyHint">输入关键词后回车检索；留空则列出最近的结论。</div>
+  </div>
+</section>
+
+<section class="card kn-card">
+  <div class="kn-card-head">
+    <b data-i18n="kn.failures">失败知识库</b>
+    <span class="tiny faint" data-i18n="kn.failuresHint">按报错类型聚合 · 看「同类失败后来有没有修好」</span>
+  </div>
+  <div class="kn-filters">
+    <select id="kn-project" aria-label="项目范围">
+      <option value="">全部项目</option>
+      {% for p in projects %}
+      <option value="{{ p.id }}">{{ p.name }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div id="kn-fail-list" class="kn-fail-list">
+    <div class="tiny faint">加载中…</div>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script src="{{ asset('js/knowledge.js') }}"></script>
+{% endblock %}

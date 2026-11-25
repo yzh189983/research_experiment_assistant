@@ -8,7 +8,7 @@
 import re
 
 import config
-from core.ai import llm
+from core.ai import llm, presets
 
 # 高危：直接可能毁数据 / 让机器失联
 _HIGH = [
@@ -98,9 +98,11 @@ def cfg():
 
 
 def ready():
-    """卡卡（或主 LLM）配了 key 且未被停用，才算可用。"""
+    """卡卡（或主 LLM）可用：配了 Key，或指向本地 / 内网免鉴权服务。"""
     c = cfg()
-    return bool(c.get("enabled", True) and c.get("api_key"))
+    if not c.get("enabled", True):
+        return False
+    return bool(c.get("api_key") or (c.get("model") and presets.is_local_endpoint(c.get("base_url"))))
 
 
 def ask(question, host=None, context=None):

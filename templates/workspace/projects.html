@@ -19,14 +19,28 @@
   </div>
 </div>
 
+<section class="card people-strip" style="margin-bottom:14px">
+  <div class="sec-head">
+    <div class="sec-title">全组人员</div>
+    <span class="eyebrow"><span id="people-count">—</span> 人</span>
+  </div>
+  <div class="card-pad">
+    <div id="people-list" class="people-list">加载中…</div>
+    <details class="people-matrix" style="margin-top:10px">
+      <summary>用户 × 项目矩阵</summary>
+      <div id="people-matrix" style="margin-top:8px"></div>
+    </details>
+  </div>
+</section>
+
 <section class="card project-create">
   <div class="project-create-icon">＋</div>
   <div class="project-create-main">
     <div class="sec-title">新建项目</div>
     <div class="tiny faint" style="margin-top:4px">把同一课题的实验、成员和分享链接放在一起管理。</div>
     <div class="project-create-fields">
-      <input type="text" id="new-project-name" placeholder="项目名称，例如：医学 VQA 课题组">
-      <input type="text" id="new-project-desc" placeholder="项目说明（可选）">
+      <input type="text" id="new-project-name" aria-label="项目名称" placeholder="项目名称，例如：医学 VQA 课题组">
+      <input type="text" id="new-project-desc" aria-label="项目说明" placeholder="项目说明（可选）">
       <button class="btn primary" id="btn-project-create">创建项目</button>
     </div>
     <div class="tiny faint" id="project-create-hint" style="margin-top:7px">创建后你自动成为 owner</div>
@@ -65,5 +79,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/projects.js"></script>
+<script src="{{ asset('js/projects.js') }}"></script>
 {% endblock %}

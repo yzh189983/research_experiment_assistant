@@ -26,7 +26,8 @@ SECRET_KEY_FILE = os.path.join(DATA_DIR, "secret.key")
 
 DEFAULTS = {
     "llm": {
-        # 任何 OpenAI 兼容接口都能用：智谱 / DeepSeek / Qwen / OpenAI
+        # 任何 OpenAI 兼容接口都能用：智谱 / DeepSeek / Qwen / OpenAI / 本地 Ollama
+        "provider": "",                 # 厂商预设 id（仅用于回显，不改变调用路径）
         "base_url": "https://open.bigmodel.cn/api/paas/v4",
         "api_key": "",
         "model": "glm-4-plus",
@@ -82,10 +83,18 @@ DEFAULTS = {
         "idle_timeout_sec": 900,        # 15 分钟无消息自动断开
         "max_seconds": 14400,           # 4 小时硬上限
         "ping_interval_sec": 15,
+        # T18：以下阈值外提，改配置即可生效（提示文案里的数字也跟着变）
+        "max_file_bytes": 2097152,      # 终端内编辑 / 写入单个文件的上限（2MB）
+        "preview_bytes": 5242880,       # 终端内文件预览上限（5MB）
+        "log_tail_chars": 400000,       # 运行日志回传时保留的尾部字符数
     },
     "codegen": {
         # 生成代码时必须遵守的指标上报协议，监控端靠它解析曲线
         "metric_protocol": "@@METRIC name=<指标名> value=<数值> [step=<步数>]",
+    },
+    "repro": {
+        # F2：复现包上限（超过则提示先清理工作区大文件）
+        "max_bytes": 20971520,          # 20MB
     },
     "auth": {
         "enabled": True,            # 登录鉴权总开关；关掉即回到单用户免登录模式

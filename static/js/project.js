@@ -13,7 +13,23 @@ document.querySelectorAll('[data-detail-tab]').forEach(tab => tab.onclick = () =
   if (t === 'discuss') loadChat();
   if (t === 'datasets') loadDatasets();
   if (t === 'gpu') loadGpu();
+  if (t === 'members') loadInvites();
+  // 支持直接分享某个 tab 的链接
+  try { history.replaceState(null, '', '?tab=' + encodeURIComponent(t)); } catch (e) {}
 });
+
+// 打开 ?tab=conclusions / #conclusions 这类链接时直接切到对应 tab
+(function () {
+  let want = '';
+  try { want = new URLSearchParams(location.search).get('tab') || ''; } catch (e) {}
+  if (!want) want = (location.hash || '').replace(/^#/, '');
+  if (!want) return;
+  const tab = document.querySelector('[data-detail-tab="' + want + '"]');
+  if (tab) {
+    tab.click();
+    tab.scrollIntoView({ block: 'start' });
+  }
+})();
 
 const viewExpBtn = document.getElementById('btn-view-experiments');
 if (viewExpBtn) viewExpBtn.onclick = () => {
@@ -25,10 +41,12 @@ if (viewExpBtn) viewExpBtn.onclick = () => {
 
 const btnSave = document.getElementById('btn-project-save');
 if (btnSave) btnSave.onclick = async () => {
+  const budgetEl = document.getElementById('edit-project-budget');
   const body = {
     name: document.getElementById('edit-project-name').value.trim(),
     description: document.getElementById('edit-project-desc').value.trim()
   };
+  if (budgetEl) body.monthly_budget = Number(budgetEl.value || 0);
   try {
     await api('/api/projects/' + PID, { method: 'PUT', body });
     toast('项目已更新'); reloadPreservingScroll();
@@ -76,16 +94,165 @@ if (btnMember) btnMember.onclick = async () => {
 };
 
 document.querySelectorAll('[data-member-remove]').forEach(btn => btn.onclick = async () => {
+  const uid = btn.dataset.memberRemove;
+  let impacts = null;
+  try {
+    impacts = await api('/api/projects/' + PID + '/members/' + uid + '/impacts');
+  } catch (e) { /* 无权限查看影响时按普通移除处理 */ }
+  const running = (impacts && impacts.runs) || [];
+  const queued = (impacts && impacts.reservations) || [];
+  const checks = (impacts && impacts.checkpoints) || [];
+  const pending = running.length + queued.length + checks.length > 0;
+  const consequences = ['该成员无法再查看本项目实验与群聊'];
+  if (running.length) consequences.push('还有 ' + running.length + ' 个运行中的实验会以该成员身份继续跑');
+  if (queued.length) consequences.push('还有 ' + queued.length + ' 条 GPU 排队日程，强制移除时会自动释放');
+  if (checks.length) consequences.push('还有 ' + checks.length + ' 个实验卡在待确认的检查点');
   if (!await confirmDanger({
-    title: '移除成员', level: 'warn', confirmText: '移除',
-    message: '移除后该成员将失去本项目的访问权限。',
-    consequences: ['该成员无法再查看本项目实验与群聊']
+    title: '移除成员', level: 'warn', confirmText: pending ? '仍然移除' : '移除',
+    message: pending ? '该成员还有未完成的工作，移除后需要你接手处理。' : '移除后该成员将失去本项目的访问权限。',
+    consequences
   })) return;
   try {
-    await api('/api/projects/' + PID + '/members/' + btn.dataset.memberRemove, { method: 'DELETE' });
-    toast('成员已移除'); reloadPreservingScroll();
+    const res = await api('/api/projects/' + PID + '/members/' + uid + (pending ? '?force=1' : ''),
+      { method: 'DELETE' });
+    const freed = (res && res.freed) || {};
+    toast((freed.reservations || freed.runs)
+      ? `成员已移除，释放 ${freed.reservations || 0} 条预约、取消 ${freed.runs || 0} 个排队运行`
+      : '成员已移除');
+    reloadPreservingScroll();
   } catch (e) { toast(e.message, true); }
 });
+
+// ---------------- 62 项目本月用量 ----------------
+async function loadUsage() {
+  const box = document.getElementById('ov-usage');
+  if (!box) return;
+  try {
+    const u = await api('/api/projects/' + PID + '/usage');
+    const cost = Number(u.cost || 0).toFixed(2);
+    const budget = Number(u.budget || 0);
+    const stages = (u.by_stage || []).slice(0, 3)
+      .map(s => `${esc(s.stage)} ${Number(s.cost || 0).toFixed(2)}`).join(' · ');
+    const top = (u.top_experiments || []).slice(0, 3)
+      .map(e => `${esc(e.title || ('#' + e.experiment_id))}（${Number(e.cost || 0).toFixed(2)}）`).join('、');
+    const people = (u.by_user || []).slice(0, 4)
+      .map(p => `${esc(p.username || '成员')} ${Number(p.cost || 0).toFixed(2)}`).join(' · ');
+    const warn = u.over_budget
+      ? `<div class="tiny" style="color:var(--danger);margin-top:6px">本月已超预算 ${Math.round((u.ratio - 1) * 100)}%，仅提示，不阻断运行。</div>`
+      : (budget > 0
+        ? `<div class="tiny faint" style="margin-top:6px">月度阈值 ${budget.toFixed(2)}，已用 ${Math.round(u.ratio * 100)}%。</div>` : '');
+    box.innerHTML = `<div class="plan-label">本月用量（${esc(u.month || '')}）</div>
+      <div class="tiny" style="margin-top:4px">调用 <b>${u.calls || 0}</b> 次 · token <b>${u.total_tokens || 0}</b> · 费用 <b>${cost}</b>${budget > 0 ? ' / ' + budget.toFixed(2) : ''}</div>
+      ${stages ? `<div class="tiny faint" style="margin-top:4px">按阶段：${stages}</div>` : ''}
+      ${top ? `<div class="tiny faint" style="margin-top:2px">最烧实验：${top}</div>` : ''}
+      ${people ? `<div class="tiny faint" style="margin-top:2px">按人：${people}</div>` : ''}
+      ${warn}`;
+  } catch (e) {
+    box.innerHTML = '<div class="tiny faint">本月用量暂时取不到：' + esc(e.message) + '</div>';
+  }
+}
+
+// ---------------- 63 邀请链接与加入申请 ----------------
+async function loadInvites() {
+  const listBox = document.getElementById('invite-list');
+  const reqBox = document.getElementById('join-requests');
+  if (!listBox) return;
+  try {
+    const r = await api('/api/projects/' + PID + '/invites');
+    const items = r.items || [];
+    listBox.innerHTML = items.length
+      ? '<table class="grid-table" style="width:100%"><thead><tr><th>角色</th><th>有效期</th><th>已用</th><th>状态</th><th>链接</th><th></th></tr></thead><tbody>' +
+        items.map(it => `<tr>
+          <td class="tiny mono">${esc(it.role)}</td>
+          <td class="tiny">${it.expires_at ? gpuStamp(it.expires_at) : '不限'}</td>
+          <td class="tiny">${it.used_count || 0}${Number(it.max_uses) ? ' / ' + it.max_uses : ''}</td>
+          <td class="tiny"><span class="badge ${it.alive ? 'ok' : 'idle'}">${it.alive ? '有效' : '已失效'}</span></td>
+          <td class="tiny"><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.url)}</a></td>
+          <td class="tiny">${it.alive ? `<button class="btn ghost sm" data-invite-revoke="${it.id}">撤销</button>` : '—'}</td>
+        </tr>`).join('') + '</tbody></table>'
+      : '<div class="tiny faint">还没有生成过邀请链接。</div>';
+    listBox.querySelectorAll('[data-invite-revoke]').forEach(b => b.onclick = async () => {
+      try {
+        await api('/api/projects/' + PID + '/invites/' + b.dataset.inviteRevoke, { method: 'DELETE' });
+        toast('链接已撤销'); loadInvites();
+      } catch (e) { toast(e.message, true); }
+    });
+
+    const reqs = r.requests || [];
+    reqBox.innerHTML = reqs.length
+      ? '<div class="plan-label">待审批（' + reqs.length + '）</div><table class="grid-table" style="width:100%"><thead><tr><th>用户</th><th>申请角色</th><th>说明</th><th></th></tr></thead><tbody>' +
+        reqs.map(q => `<tr>
+          <td class="tiny">${esc(q.username)}</td>
+          <td class="tiny mono">${esc(q.role)}</td>
+          <td class="tiny faint">${esc(q.message || '—')}</td>
+          <td class="tiny"><button class="btn sm" data-join-ok="${q.id}">通过</button>
+            <button class="btn ghost sm" data-join-no="${q.id}">拒绝</button></td>
+        </tr>`).join('') + '</tbody></table>'
+      : '';
+    reqBox.querySelectorAll('[data-join-ok],[data-join-no]').forEach(b => b.onclick = async () => {
+      const approve = b.hasAttribute('data-join-ok');
+      const rid = b.dataset.joinOk || b.dataset.joinNo;
+      try {
+        await api('/api/projects/' + PID + '/join-requests/' + rid,
+          { method: 'POST', body: { approve } });
+        toast(approve ? '已通过申请' : '已拒绝申请');
+        loadInvites();
+        if (approve) setTimeout(reloadPreservingScroll, 600);
+      } catch (e) { toast(e.message, true); }
+    });
+  } catch (e) {
+    listBox.innerHTML = '<div class="tiny err">' + esc(e.message) + '</div>';
+  }
+}
+
+const btnInvite = document.getElementById('btn-invite-create');
+if (btnInvite) btnInvite.onclick = async () => {
+  const role = document.getElementById('invite-role').value;
+  const hours = Number(document.getElementById('invite-hours').value || 72);
+  const maxUses = Number(document.getElementById('invite-uses').value || 0);
+  btnInvite.disabled = true;
+  try {
+    const r = await api('/api/projects/' + PID + '/invites',
+      { method: 'POST', body: { role, hours, max_uses: maxUses } });
+    const url = location.origin + r.url;
+    try { await navigator.clipboard.writeText(url); toast('邀请链接已复制：' + url); }
+    catch (_) { toast('邀请链接：' + url); }
+    loadInvites();
+  } catch (e) { toast(e.message, true); }
+  finally { btnInvite.disabled = false; }
+};
+
+loadUsage();
+
+// ---------------- F14 GPU 成本 ----------------
+async function loadGpuCost() {
+  const box = document.getElementById('ov-cost');
+  if (!box) return;
+  try {
+    const c = await api('/api/projects/' + PID + '/cost?days=30');
+    const total = Number(c.total || 0).toFixed(2);
+    const budget = Number(c.monthly_budget || 0);
+    const month = Number(c.this_month || 0).toFixed(2);
+    const exps = (c.by_experiment || []).slice(0, 4)
+      .map(x => `${esc(x.title)} ${Number(x.cost || 0).toFixed(2)}`).join('、');
+    const people = (c.by_member || []).slice(0, 4)
+      .map(x => `${esc(x.username)} ${Number(x.cost || 0).toFixed(2)}`).join(' · ');
+    const unbilled = c.unpriced_runs
+      ? `<div class="tiny faint" style="margin-top:4px">${c.unpriced_runs} 次运行的主机还没设单价，金额未计入（去「服务器」页补）。</div>` : '';
+    const ratio = budget > 0 ? Number(c.this_month || 0) / budget : 0;
+    const over = c.over_budget
+      ? `<div class="tiny" style="color:var(--danger);margin-top:6px">本月 GPU 花费已超预算 ${Math.round((ratio - 1) * 100)}%，仅提示，不阻断运行。</div>`
+      : (budget > 0 ? `<div class="tiny faint" style="margin-top:6px">月度预算 ${budget.toFixed(2)}，本月已用 ${Math.round(ratio * 100)}%。</div>` : '');
+    box.innerHTML = `<div class="plan-label">GPU 花费（近 30 天）</div>
+      <div class="tiny" style="margin-top:4px">共 <b>${c.runs || 0}</b> 次运行 · <b>${c.gpu_hours || 0}</b> GPU·小时 · 花费 <b>${total}</b>${budget > 0 ? ` · 本月 ${month} / 预算 ${budget.toFixed(2)}` : ''}</div>
+      ${exps ? `<div class="tiny faint" style="margin-top:4px">按实验：${exps}</div>` : ''}
+      ${people ? `<div class="tiny faint" style="margin-top:2px">按人：${people}</div>` : ''}
+      ${over}${unbilled}`;
+  } catch (e) {
+    box.innerHTML = '<div class="tiny faint">成本统计暂时取不到：' + esc(e.message) + '</div>';
+  }
+}
+loadGpuCost();
 
 document.querySelectorAll('[data-move-exp]').forEach(btn => btn.onclick = async () => {
   const eid = btn.dataset.moveExp;
@@ -306,8 +473,10 @@ async function loadDatasets() {
         <td class="tiny">${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.url_type || 'link')} ↗</a>` : '—'}</td>
         <td class="tiny">${esc(d.license || '未知')}</td>
         <td class="tiny"><span class="badge ${d.status === 'confirmed' ? 'ok' : 'idle'}">${esc(d.status)}</span></td>
-        <td class="tiny">${CAN_WRITE ? `<button class="btn ghost sm" data-ds-confirm="${d.id}">确认</button> <button class="btn ghost sm" data-ds-del="${d.id}">删除</button>` : '—'}</td>
+        <td class="tiny">${CAN_WRITE ? `<button class="btn ghost sm" data-ds-confirm="${d.id}">确认</button> <button class="btn ghost sm" data-ds-stats="${d.id}" title="登记行数/字段缺失率/类别分布，用于版本对比">画像</button> <button class="btn ghost sm" data-ds-del="${d.id}">删除</button>` : '—'}</td>
       </tr>`).join('') + '</tbody></table>';
+    fillDiffSelects(items);
+    box.querySelectorAll('[data-ds-stats]').forEach(b => b.onclick = () => editDatasetStats(b.dataset.dsStats));
     box.querySelectorAll('[data-ds-confirm]').forEach(b => b.onclick = async () => {
       try {
         await api(`/api/projects/${PID}/datasets/${b.dataset.dsConfirm}`, {
@@ -329,11 +498,91 @@ async function loadDatasets() {
   } catch (e) { box.innerHTML = '<div class="tiny err">' + esc(e.message) + '</div>'; }
 }
 
+/* F18：数据版本对比 */
+function fillDiffSelects(items) {
+  const sa = document.getElementById('ds-diff-a');
+  const sb = document.getElementById('ds-diff-b');
+  if (!sa || !sb) return;
+  const opts = items.map(d =>
+    `<option value="${d.id}">${esc(d.name)} · ${esc(d.version || 'v1')}</option>`).join('');
+  sa.innerHTML = '<option value="">版本 A</option>' + opts;
+  sb.innerHTML = '<option value="">版本 B</option>' + opts;
+  if (items.length > 1) { sb.value = items[1].id; sa.value = items[0].id; }
+}
+
+function datasetDiffHtml(d) {
+  const badge = (ok, text) => `<span class="badge ${ok ? 'ok' : 'warn'}">${esc(text)}</span>`;
+  const rows = d.rows || {};
+  const fields = d.fields || {};
+  const classes = d.classes || {};
+  const lines = [];
+  lines.push(`<div class="kn-item-head" style="margin-top:10px">
+    <b>${esc(d.a.name)} · ${esc(d.a.version)}</b> → <b>${esc(d.b.name)} · ${esc(d.b.version)}</b>
+    ${badge(d.comparable, d.comparable ? '分布基本一致' : '条件已变化')}
+    ${d.hash_same ? badge(true, '内容指纹相同') : ''}
+  </div>`);
+  lines.push(`<div class="tiny">行数：${rows.a} → ${rows.b}（${rows.delta >= 0 ? '+' : ''}${rows.delta}${rows.pct ? '，' + (rows.pct * 100).toFixed(1) + '%' : ''}）</div>`);
+  if ((fields.added || []).length) lines.push(`<div class="tiny">新增字段：${fields.added.map(esc).join('、')}</div>`);
+  if ((fields.removed || []).length) lines.push(`<div class="tiny">删除字段：${fields.removed.map(esc).join('、')}</div>`);
+  (fields.missing_changed || []).forEach(f => lines.push(
+    `<div class="tiny">字段 ${esc(f.name)} 缺失率：${(f.a * 100).toFixed(1)}% → ${(f.b * 100).toFixed(1)}%</div>`));
+  if (classes.tvd !== undefined && classes.total_a)
+    lines.push(`<div class="tiny">类别分布差异：${(classes.tvd * 100).toFixed(0)}%（总变差距离）${classes.added.length ? '；新增 ' + classes.added.map(esc).join('、') : ''}${classes.removed.length ? '；删除 ' + classes.removed.map(esc).join('、') : ''}</div>`);
+  const ra = d.runs || {};
+  if (ra.a_count || ra.b_count) {
+    const link = (x) => `<a href="/experiments/${x.experiment_id}" title="${esc(x.exp_title)}">#${x.run_id}</a>`;
+    lines.push(`<div class="tiny faint">用过版本 A 的 run：${ra.a_count} 个 ${(ra.a || []).slice(0, 4).map(link).join(' ')}</div>`);
+    lines.push(`<div class="tiny faint">用过版本 B 的 run：${ra.b_count} 个 ${(ra.b || []).slice(0, 4).map(link).join(' ')}</div>`);
+  }
+  if ((d.warnings || []).length) {
+    lines.push('<div class="tiny" style="margin-top:8px">' +
+      d.warnings.map(w => `<div class="badge warn" style="display:block;margin:3px 0">${esc(w)}</div>`).join('') +
+      '</div>');
+  }
+  if ((d.notes || []).length) {
+    lines.push(`<div class="tiny faint" style="margin-top:6px">${d.notes.map(esc).join(' ')}</div>`);
+  }
+  return lines.join('');
+}
+
+async function loadDatasetDiff() {
+  const out = document.getElementById('ds-diff-out');
+  const a = document.getElementById('ds-diff-a');
+  const b = document.getElementById('ds-diff-b');
+  if (!out || !a || !b) return;
+  if (!a.value || !b.value) { toast('先选两个版本', true); return; }
+  if (a.value === b.value) { toast('请选择两个不同的版本', true); return; }
+  out.innerHTML = '<div class="tiny faint">对比中…</div>';
+  try {
+    const d = await api(`/api/projects/${PID}/datasets/diff?a=${a.value}&b=${b.value}`);
+    out.innerHTML = datasetDiffHtml(d);
+  } catch (e) { out.innerHTML = `<div class="tiny err">${esc(e.message)}</div>`; }
+}
+
+async function editDatasetStats(dsid) {
+  // 单行 JSON 登记画像，避免为一次性输入再造一个表单页
+  const text = await askInput({
+    title: '登记数据画像', label: 'JSON',
+    message: '示例：{"rows":12000,"fields":{"img":0.01,"label":0},"classes":{"cat":120,"dog":80}}',
+    placeholder: '{"rows":12000,"fields":{},"classes":{}}',
+    confirmText: '保存'
+  });
+  if (!text) return;
+  let obj;
+  try { obj = JSON.parse(text); } catch (e) { toast('不是合法 JSON', true); return; }
+  try {
+    await api(`/api/projects/${PID}/datasets/${dsid}/stats`, {
+      method: 'POST', body: {
+        rows: obj.rows || 0, fields: obj.fields || [], classes: obj.classes || {},
+      }
+    });
+    toast('画像已登记');
+    await loadDatasets();
+  } catch (e) { toast(e.message, true); }
+}
+
 function gpuTime(ts) {
-  if (!ts) return '—';
-  const d = new Date(Number(ts) * 1000);
-  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' +
-    String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  return fmt.time(ts);
 }
 function gpuStamp(v) {
   if (!v) return 0;
@@ -465,7 +714,9 @@ if (btnGpuBook) btnGpuBook.onclick = async () => {
     start_at: gpuStamp(document.getElementById('gpu-start').value),
     end_at: gpuStamp(document.getElementById('gpu-end').value),
     experiment_id: Number(document.getElementById('gpu-exp').value || 0),
-    note: document.getElementById('gpu-res-note').value.trim()
+    note: document.getElementById('gpu-res-note').value.trim(),
+    command: (document.getElementById('gpu-res-cmd') || {}).value
+      ? document.getElementById('gpu-res-cmd').value.trim() : ''
   };
   if (!body.resource_id || !body.start_at || !body.end_at) return toast('选择 GPU 并填写起止时间', true);
   try {
@@ -473,6 +724,23 @@ if (btnGpuBook) btnGpuBook.onclick = async () => {
     toast('排队申请已提交'); loadGpu();
   } catch (e) { toast(e.message, true); }
 };
+
+/* F13：项目级「到点自动启动」开关，改了立刻存 */
+const gpuAuto = document.getElementById('gpu-auto-start');
+if (gpuAuto) gpuAuto.onchange = async () => {
+  try {
+    await api(`/api/projects/${PID}/reservation-settings`, {
+      method: 'POST', body: { auto_start: gpuAuto.checked }
+    });
+    toast(gpuAuto.checked ? '已开启：预约到点且填了命令时会自动启动' : '已关闭自动启动，到点只提醒');
+  } catch (e) {
+    gpuAuto.checked = !gpuAuto.checked;
+    toast(e.message, true);
+  }
+};
+
+const btnDiff = document.getElementById('btn-ds-diff');
+if (btnDiff) btnDiff.onclick = loadDatasetDiff;
 
 const btnDS = document.getElementById('btn-ds-collect');
 if (btnDS) btnDS.onclick = async () => {
@@ -530,3 +798,148 @@ if (btnDS) btnDS.onclick = async () => {
   } catch (e) { box.innerHTML = '<div class="tiny err">' + esc(e.message) + '</div>'; }
   finally { btnDS.disabled = false; }
 };
+
+/* ---------------- F7 结论知识库 ---------------- */
+const conclBox = document.getElementById('concl-list');
+const ROLE_WRITE = window.__PAGE__ ? !!window.__PAGE__.canWrite : false;
+
+function conclHtml(c) {
+  return `<div class="concl-card" data-cid="${c.id}">
+    <div class="concl-head"><b>${esc(c.title)}</b>
+      <span class="tiny faint">引用 ${(c.evidence || []).length} 个 run</span>
+      ${ROLE_WRITE ? `<button class="concl-del" data-cid="${c.id}" title="删除">×</button>` : ''}
+    </div>
+    ${c.body ? `<div class="concl-body">${esc(c.body)}</div>` : ''}
+    ${c.conditions ? `<div class="tiny faint">适用：${esc(c.conditions)}</div>` : ''}
+    ${c.counterexamples ? `<div class="tiny faint">反例：${esc(c.counterexamples)}</div>` : ''}
+    ${c.tags ? `<div class="concl-tags">${String(c.tags).split(',').filter(Boolean)
+      .map(t => `<span class="pill sm">${esc(t)}</span>`).join('')}</div>` : ''}
+  </div>`;
+}
+
+function bindConclActions() {
+  if (!conclBox) return;
+  conclBox.querySelectorAll('.concl-del').forEach(btn => btn.onclick = async () => {
+    if (!confirm('删除这条结论卡？')) return;
+    try {
+      await api(`/api/projects/${PID}/conclusions/${btn.dataset.cid}`, { method: 'DELETE' });
+      btn.closest('.concl-card').remove();
+      toast('已删除');
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+async function loadConclusions(q = '') {
+  if (!conclBox) return;
+  try {
+    const r = await api(`/api/projects/${PID}/conclusions?q=${encodeURIComponent(q)}`);
+    conclBox.innerHTML = (r.items || []).map(conclHtml).join('') ||
+      '<div class="side-empty">没有匹配的结论</div>';
+    bindConclActions();
+  } catch (e) { toast(e.message, true); }
+}
+
+const btnConclSearch = document.getElementById('btn-concl-search');
+if (btnConclSearch) btnConclSearch.onclick = () => {
+  loadConclusions((document.getElementById('concl-q') || {}).value || '');
+};
+const conclQ = document.getElementById('concl-q');
+if (conclQ) conclQ.onkeydown = ev => { if (ev.key === 'Enter') btnConclSearch.click(); };
+bindConclActions();
+
+const btnConclNew = document.getElementById('btn-concl-new');
+if (btnConclNew) btnConclNew.onclick = () => {
+  if (document.getElementById('concl-form')) return;
+  const form = document.createElement('div');
+  form.id = 'concl-form';
+  form.className = 'concl-form';
+  form.innerHTML = `
+    <input type="text" id="cf-title" placeholder="结论标题（一句话，如「学习率 0.1 收敛更稳」）">
+    <textarea id="cf-body" rows="2" placeholder="结论正文：在什么数据/设置下得到了什么结果"></textarea>
+    <input type="text" id="cf-cond" placeholder="适用条件（可选）">
+    <input type="text" id="cf-counter" placeholder="反例 / 失效场景（可选）">
+    <input type="text" id="cf-tags" placeholder="标签，逗号分隔（可选）">
+    <div style="margin-top:6px">
+      <button class="btn sm" id="cf-save">保存</button>
+      <button class="btn ghost sm" id="cf-cancel">取消</button>
+    </div>`;
+  conclBox.parentNode.insertBefore(form, conclBox);
+  document.getElementById('cf-cancel').onclick = () => form.remove();
+  document.getElementById('cf-save').onclick = async () => {
+    const title = document.getElementById('cf-title').value.trim();
+    if (title.length < 4) return toast('标题至少 4 个字', true);
+    try {
+      await api(`/api/projects/${PID}/conclusions`, {
+        method: 'POST',
+        body: {
+          title,
+          body: document.getElementById('cf-body').value.trim(),
+          conditions: document.getElementById('cf-cond').value.trim(),
+          counterexamples: document.getElementById('cf-counter').value.trim(),
+          tags: document.getElementById('cf-tags').value.trim(),
+        },
+      });
+      form.remove();
+      toast('结论卡已保存');
+      loadConclusions();
+    } catch (e) { toast(e.message, true); }
+  };
+};
+
+/* ---------------- F11 团队模板 ---------------- */
+const btnTplSave = document.getElementById('btn-tpl-save');
+if (btnTplSave) btnTplSave.onclick = async () => {
+  const eid = (document.getElementById('tpl-exp') || {}).value || '';
+  const name = (document.getElementById('tpl-name') || {}).value.trim();
+  if (!eid) return toast('先选择要另存的实验', true);
+  if (!name) return toast('填写模板名', true);
+  btnTplSave.disabled = true;
+  try {
+    await api(`/api/projects/${PID}/templates`, {
+      method: 'POST', body: { experiment_id: Number(eid), name },
+    });
+    toast('模板已保存，新建实验时可选用');
+    location.reload();
+  } catch (e) { toast(e.message, true); }
+  finally { btnTplSave.disabled = false; }
+};
+
+const tplList = document.getElementById('tpl-list');
+if (tplList) tplList.querySelectorAll('.concl-del').forEach(btn => btn.onclick = async () => {
+  if (!confirm('删除这个模板？')) return;
+  try {
+    await api(`/api/projects/${PID}/templates/${btn.dataset.tid}`, { method: 'DELETE' });
+    btn.closest('.tpl-card').remove();
+    toast('已删除');
+  } catch (e) { toast(e.message, true); }
+});
+
+/* ---------------- F12 预约对账 ---------------- */
+const btnReconcile = document.getElementById('btn-gpu-reconcile');
+if (btnReconcile) btnReconcile.onclick = async () => {
+  btnReconcile.disabled = true;
+  try {
+    const r = await api(`/api/projects/${PID}/gpu/reconcile?days=14`);
+    const sum = document.getElementById('gpu-reconcile-summary');
+    if (sum) sum.textContent = `平均使用率 ${(r.avg_utilization * 100).toFixed(1)}%，爽约 ${(r.noshow || []).length} 次`;
+    const box = document.getElementById('gpu-reconcile');
+    const rows = r.windows || [];
+    box.innerHTML = rows.length ? `<table class="grid-table">
+      <thead><tr><th>成员</th><th>卡</th><th>窗口</th><th>使用率</th><th>状态</th></tr></thead><tbody>` +
+      rows.map(w => `<tr>
+        <td>${esc(w.username || ('用户 ' + w.user_id))}</td>
+        <td>${esc(w.resource_name || '—')}${w.gpu_index != null ? ' #' + w.gpu_index : ''}</td>
+        <td class="tiny">${fmtTs(w.start_at)} → ${fmtTs(w.end_at)}</td>
+        <td>${(w.utilization * 100).toFixed(1)}%</td>
+        <td>${w.noshow ? '<span class="pill sm bad">爽约</span>' : ''}
+            ${w.overrun ? '<span class="pill sm warn">超时占用</span>' : ''}
+            ${!w.noshow && !w.overrun ? '<span class="pill sm ok">正常</span>' : ''}</td>
+      </tr>`).join('') + '</tbody></table>'
+      : '<div class="side-empty">近 14 天没有预约记录</div>';
+  } catch (e) { toast(e.message, true); }
+  finally { btnReconcile.disabled = false; }
+};
+
+function fmtTs(ts) {
+  return fmt.date(ts);
+}

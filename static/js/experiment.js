@@ -7,12 +7,27 @@ const PERM = window.__PERM__ || {
   can_write: true, can_run: true, can_delete: true, can_share: true, can_manage: true
 };
 
+/* F14：实验累计 GPU 花费（主机单价 × 时长 × 卡数），没设单价就明确说没计 */
+(async function loadExpCost() {
+  const el = document.getElementById('meta-cost');
+  if (!el) return;
+  try {
+    const c = await api(`/api/experiments/${EXP_ID}/cost`);
+    if (!c.runs || !c.runs.length) return;
+    const total = Number(c.total || 0);
+    el.innerHTML = total > 0
+      ? `<span class="tiny">成本 ≈ ${total.toFixed(2)} 元 · ${c.gpu_hours} GPU·时</span>`
+      : `<span class="tiny faint">成本未计（主机未设单价）</span>`;
+    el.title = `共 ${c.runs.length} 次运行；${c.unpriced_runs} 次因主机未设单价未计费`;
+  } catch (e) { /* 成本只是附加信息，取不到就不打扰用户 */ }
+})();
+
 function applyPerms() {
   const hide = ids => ids.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = 'none'; });
   if (!PERM.can_write) hide([
     'btn-mode', 'btn-tags', 'btn-archive', 'btn-replan', 'btn-recode',
     'btn-plan', 'btn-code', 'btn-save-code', 'btn-swap-innov',
-    'btn-edit-criteria', 'btn-summarize', 'btn-review'
+    'btn-edit-criteria', 'btn-summarize', 'btn-review', 'btn-save-conclusion'
   ]);
   if (!PERM.can_run) hide(['btn-run', 'btn-stop']);
   if (!PERM.can_delete) hide(['btn-delete-exp']);
@@ -37,6 +52,7 @@ const S = {
   logLimit: 400,       // 可视窗口渲染，避免长日志撑爆 DOM
   reconnectFailures: 0,
   seenEventIds: new Set(),
+  lastEventId: '',      // T33：自管重连时用它续传，避免断线期间的事件丢失
 };
 
 const $ = id => document.getElementById(id);
@@ -332,7 +348,7 @@ function renderPlan() {
     <div class="plan-block">
       <div class="plan-label">不满意？直接说</div>
       <div style="display:flex;gap:8px">
-        <input type="text" id="plan-feedback" placeholder="例：数据集体量再小一点 / 加一个随机初始化的消融 / 指标换成 AUROC">
+        <input type="text" id="plan-feedback" aria-label="对方案的意见" placeholder="例：数据集体量再小一点 / 加一个随机初始化的消融 / 指标换成 AUROC">
         <button class="btn sm" id="btn-replan-2" style="flex-shrink:0">按意见重做</button>
       </div>
     </div>`;
@@ -370,13 +386,13 @@ function renderCode() {
 
   box.innerHTML = `
     <div class="code-tabs">${tabs}</div>
-    <textarea class="code-area" id="code-editor" spellcheck="false"></textarea>
+    <textarea class="code-area" id="code-editor" aria-label="生成的实验代码" spellcheck="false"></textarea>
     <div style="padding:10px 18px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:12px">
       <span class="tiny faint" id="code-note">${esc((EXP.code.notes || '').slice(0, 160))}</span>
       <span class="tiny faint mono" id="code-size" style="flex-shrink:0"></span>
     </div>
     <div style="padding:11px 18px;border-top:1px solid var(--border);display:flex;gap:8px;align-items:center;background:var(--surface-2)">
-      <input type="text" id="code-feedback" placeholder="让代码改点什么？例：别用 torch，太慢 / 加一个日志打印 / 换成真实数据集"
+      <input type="text" id="code-feedback" aria-label="对代码的修改意见" placeholder="让代码改点什么？例：别用 torch，太慢 / 加一个日志打印 / 换成真实数据集"
              style="flex:1;background:var(--surface)">
       <button class="btn sm" id="btn-recode-2" style="flex-shrink:0">按意见重写</button>
     </div>`;
@@ -452,10 +468,12 @@ function renderSummary() {
     $('num-sum').className = 'sec-num';
     $('btn-summarize').style.display = 'none';
     $('btn-export').style.display = 'none';
+    $('btn-save-conclusion').style.display = 'none';
     return;
   }
   if (s.error) {
     box.innerHTML = `<div class="empty" style="color:var(--err)">总结失败：${esc(s.error)}</div>`;
+    $('btn-save-conclusion').style.display = 'none';
     return;
   }
   $('num-sum').className = 'sec-num done';
@@ -465,6 +483,7 @@ function renderSummary() {
     $('btn-review').style.display = '';
   }
   $('btn-export').style.display = '';
+  $('btn-save-conclusion').style.display = (PERM.can_write && EXP.project && EXP.project.id) ? '' : 'none';
   renderReview();
   $('btn-export-docx').style.display = '';
   $('btn-export-pdf').style.display = '';
@@ -476,7 +495,10 @@ function renderSummary() {
   else if (/^不支持/.test(v)) { cls = 'bad'; icon = '✕'; }
   else if (/证据不足/.test(v)) { cls = 'part'; icon = '?'; }
 
-  const hr = (s.hypothesis_results || []).map(h => {
+  // 结论 JSON 可能来自 AI 生成，字段未必是数组，统一兜底避免整页渲染中断
+  const asArr = v => Array.isArray(v) ? v : (v == null || v === '' ? [] : [v]);
+
+  const hr = asArr(s.hypothesis_results).map(h => {
     const tag = h.verdict === 'supported' ? '<span class="badge ok">支持</span>'
       : h.verdict === 'refuted' ? '<span class="badge err">不支持</span>'
         : '<span class="badge idle">不确定</span>';
@@ -488,7 +510,7 @@ function renderSummary() {
     </div>`;
   }).join('');
 
-  const stats = s.metrics_stats || [];
+  const stats = asArr(s.metrics_stats);
   const rows = stats.map(m => {
     const dir = (m.change_pct ?? 0) > 0;
     const cls2 = (dir === !!m.higher_better) ? 'up' : 'down';
@@ -504,8 +526,12 @@ function renderSummary() {
     </tr>`;
   }).join('');
 
-  const list = (arr) => (arr && arr.length)
-    ? `<ul class="tight">${arr.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '<span class="faint tiny">无</span>';
+  const list = (arr) => {
+    const items = asArr(arr);
+    return items.length
+      ? `<ul class="tight">${items.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`
+      : '<span class="faint tiny">无</span>';
+  };
 
   box.innerHTML = `
     <div class="verdict ${cls}">
@@ -832,7 +858,7 @@ function renderUsage() {
     </div>
     <div style="display:flex;gap:8px;align-items:center;margin-top:10px" class="tiny faint">
       <span>预算（token）</span>
-      <input type="number" id="budget-input" min="0" step="1000" value="${budget || ''}" placeholder="不限"
+      <input type="number" id="budget-input" aria-label="实验 token 预算" min="0" step="1000" value="${budget || ''}" placeholder="不限"
              style="width:110px">
       <button class="btn ghost sm" id="budget-save">保存</button>
       ${budget > 0 ? `<span class="${over ? 'badge err' : 'badge ok'}">${pct.toFixed(0)}%</span>` : ''}
@@ -859,6 +885,401 @@ function renderUsage() {
     renderUsage();
     toast(v > 0 ? '预算已保存' : '已取消预算');
   };
+}
+
+/* ---------------- F1：数据版本绑定 ---------------- */
+function renderDatasetBind() {
+  const box = $('dataset-bind');
+  if (!box) return;
+  const list = EXP.datasets || [];
+  const bound = EXP.run_datasets || [];
+  const boundMap = {};
+  bound.forEach(d => { boundMap[String(d.id)] = d; });
+  if (!list.length) {
+    box.innerHTML = `<div class="plan-block">
+      <div class="plan-label">数据版本</div>
+      <div class="tiny faint">本项目还没有登记数据集。到项目页「数据集」登记后，运行时会自动锁定版本与内容指纹。</div>
+    </div>`;
+    return;
+  }
+  const rows = list.map(d => {
+    const b = boundMap[String(d.id)];
+    const curHash = String(d.content_hash || '');
+    const changed = b && b.hash && curHash && b.hash !== curHash;
+    const versionChanged = b && (b.version || 'v1') !== (d.version || 'v1');
+    const flag = (changed || versionChanged)
+      ? `<span class="badge warn" title="运行锁定 ${esc((b.version || 'v1') + ' / ' + String(b.hash || '').slice(0, 10))}，当前为 ${esc((d.version || 'v1') + ' / ' + curHash.slice(0, 10))}">数据已更新</span>`
+      : b ? '<span class="badge ok">已绑定</span>' : '';
+    return `<label class="ds-row">
+      <input type="checkbox" value="${d.id}" ${b ? 'checked' : ''}>
+      <span class="ds-name">${esc(d.name)}</span>
+      <span class="tiny mono">${esc(d.version || 'v1')}</span>
+      <span class="tiny faint mono" title="内容指纹">${esc(curHash.slice(0, 10) || '无指纹')}</span>
+      ${flag}
+    </label>`;
+  }).join('');
+  box.innerHTML = `<div class="plan-block">
+    <div class="plan-label">数据版本 <span class="tiny faint">勾选后在运行时锁定，写进报告；与上次不同会提示</span></div>
+    <div class="ds-list">${rows}</div>
+    <div class="tiny faint" style="margin-top:8px">未勾选则不绑定数据版本（结果只与代码快照关联）。</div>
+  </div>`;
+  const md = $('meta-ds');
+  if (md) {
+    const n = bound.length;
+    md.innerHTML = n ? `数据版本 ${n} 个 · <a href="#dataset-bind" id="meta-ds-go" style="color:var(--accent)">查看</a>` : '';
+    const go = $('meta-ds-go');
+    // 锚点只会滚动不会展开；点「查看」直接展开 02 实验方案卡片并定位到数据版本
+    if (go) go.onclick = (e) => {
+      e.preventDefault();
+      setWorkOpen('plan', true);
+      const box = $('dataset-bind');
+      if (box) box.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    };
+  }
+}
+
+function selectedDatasetIds() {
+  return Array.from(document.querySelectorAll('#dataset-bind input[type=checkbox]:checked'))
+    .map(el => Number(el.value)).filter(Boolean);
+}
+
+/* ---------------- F2：复现包 ---------------- */
+function renderRepro() {
+  const box = $('repro-box');
+  if (!box) return;
+  const run = EXP.latest_run;
+  if (!run) { box.innerHTML = ''; return; }
+  const ds = EXP.run_datasets || [];
+  box.innerHTML = `<div class="plan-block">
+    <div class="plan-label">复现包 <span class="tiny faint">代码快照 + 环境 + 依赖 + 数据版本 + 启动命令</span></div>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <a class="btn sm btn-primary-action" href="/api/runs/${run.id}/repro">下载复现包（zip）</a>
+      <label class="btn sm" for="repro-file">校验复现包</label>
+      <input type="file" id="repro-file" accept=".zip,application/zip" hidden>
+      <span class="tiny faint">run #${run.id} · ${run.git_sha ? 'sha=' + esc(String(run.git_sha).slice(0, 8)) : '无代码快照'}</span>
+    </div>
+    ${ds.length ? `<div class="tiny muted" style="margin-top:8px">绑定数据版本：${ds.map(d => `${esc(d.name)} ${esc(d.version || 'v1')}（${esc(String(d.hash || '').slice(0, 8) || '无指纹')}）`).join(' · ')}</div>` : ''}
+    <div id="repro-report"></div>
+    <div id="concl-ref" class="tiny faint" style="margin-top:6px"></div>
+  </div>`;
+  bindReproInspect();
+  loadRunConclusions(run.id);
+}
+
+/* ---------------- F15：复现包反向导入校验 ---------------- */
+const REPRO_LEVEL = { green: '可复现', yellow: '有条件复现', red: '不宜直接比较' };
+
+function bindReproInspect() {
+  const input = $('repro-file');
+  if (!input) return;
+  input.onchange = async () => {
+    const f = input.files && input.files[0];
+    if (!f) return;
+    const box = $('repro-report');
+    box.innerHTML = '<div class="tiny faint" style="margin-top:8px">解析中…</div>';
+    const fd = new FormData();
+    fd.append('file', f);
+    if (EXP.project_id) fd.append('project_id', String(EXP.project_id));
+    try {
+      const r = await api('/api/repro/inspect', { method: 'POST', body: fd });
+      box.innerHTML = reproReportHtml(r);
+      const btn = $('repro-setup');
+      if (btn) btn.onclick = () => {
+        const blob = new Blob([r.setup_sh || ''], { type: 'text/x-shellscript' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'setup.sh';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      };
+    } catch (e) {
+      box.innerHTML = `<div class="repro-report red"><b>校验失败</b><div class="tiny">${esc(e.message)}</div></div>`;
+    } finally {
+      input.value = '';
+    }
+  };
+}
+
+function reproReportHtml(r) {
+  const lv = REPRO_LEVEL[r.level] ? r.level : 'yellow';
+  const s = r.summary || {};
+  const rows = (r.checks || []).map(c => `<li class="rr-${esc(c.level)}">
+      <b>${esc(c.title)}</b><span>${esc(c.detail)}</span></li>`).join('');
+  const ds = (s.datasets || []).map(d =>
+    `<span class="kn-tag">${esc(d.name)} ${esc(d.version || '')}</span>`).join(' ');
+  return `<div class="repro-report ${lv}">
+    <div class="rr-head"><span class="rr-badge">${REPRO_LEVEL[lv]}</span>
+      <span>${esc(r.judge || '')}</span></div>
+    <ul class="rr-checks">${rows}</ul>
+    ${ds ? `<div class="tiny muted" style="margin-top:6px">包内数据版本：${ds}</div>` : ''}
+    <div class="rr-foot">
+      <button type="button" class="btn sm" id="repro-setup">下载 setup.sh</button>
+      <span class="tiny faint">${s.run_id ? 'run #' + esc(String(s.run_id)) + ' · ' : ''}${esc(s.command || '')}</span>
+    </div>
+  </div>`;
+}
+
+async function loadRunConclusions(rid) {
+  const box = $('concl-ref');
+  if (!box) return;
+  try {
+    const r = await api(`/api/runs/${rid}/conclusions`);
+    box.textContent = r.count ? `该运行已被 ${r.count} 张结论卡引用` : '暂无结论卡引用该运行';
+  } catch { box.textContent = ''; }
+}
+
+/* ---------------- F4：指标护栏 ---------------- */
+function guardRuleText(r) {
+  if (r.type === 'no_improve') {
+    return `连续 ${r.steps || 10} 步${r.direction === 'min' ? '最小' : '最大'}化无提升（容差 ${r.tol || 0}）`;
+  }
+  if (r.type === 'threshold') return `值 ${r.cmp || '>='} ${r.value}`;
+  return `连续 ${r.steps || 5} 步出现 NaN/Inf`;
+}
+
+function renderGuard() {
+  const box = $('guard-box');
+  if (!box) return;
+  const g = EXP.guard || { rules: [], auto_heal: false };
+  EXP.guard = EXP.guard || { rules: [], auto_heal: false };
+  const rules = EXP.guard.rules || [];
+  const editable = !!PERM.can_write;
+  box.innerHTML = `<div class="plan-block">
+    <div class="plan-label">指标护栏 <span class="tiny faint">运行中定期检查；触发即停止并可自动处置（10 分钟冷却）</span></div>
+    <div class="guard-list">${rules.length ? rules.map((r, i) => `<div class="guard-row">
+        <b>${esc(r.metric)}</b>
+        <span class="tiny muted">${esc(guardRuleText(r))}</span>
+        ${editable ? `<button class="btn ghost sm" data-guard-del="${i}">删除</button>` : ''}
+      </div>`).join('') : '<div class="tiny faint">还没有护栏规则。</div>'}</div>
+    ${editable ? `<div class="guard-form">
+      <select id="guard-type" aria-label="护栏类型">
+        <option value="no_improve">长时间无提升</option>
+        <option value="threshold">指标阈值</option>
+        <option value="nan">NaN / Inf</option>
+      </select>
+      <input id="guard-metric" placeholder="指标名" aria-label="指标名">
+      <input id="guard-value" type="number" step="any" placeholder="阈值" aria-label="阈值">
+      <select id="guard-cmp" aria-label="比较符">&gt;=</select>
+      <select id="guard-dir" aria-label="优化方向">
+        <option value="max">越大越好</option>
+        <option value="min">越小越好</option>
+      </select>
+      <input id="guard-steps" type="number" min="1" max="200" value="10" style="width:70px" title="连续步数" aria-label="连续步数">
+      <button class="btn sm" id="guard-add">添加规则</button>
+      <button class="btn sm btn-primary-action" id="guard-save">保存护栏</button>
+    </div>
+    <label class="tiny" style="display:flex;gap:6px;align-items:center;margin-top:8px">
+      <input type="checkbox" id="guard-auto" ${g.auto_heal ? 'checked' : ''}> 触发后自动处置（换更大显存卡 / 原地重试）
+    </label>` : `<div class="tiny faint" style="margin-top:6px">自动处置：${g.auto_heal ? '已开启' : '关闭'}</div>`}
+  </div>`;
+  if (!editable) return;
+  const cmpSel = $('guard-cmp');
+  cmpSel.innerHTML = ['>=', '<=', '>', '<', '==', '!='].map(x => `<option>${x}</option>`).join('');
+  box.querySelectorAll('[data-guard-del]').forEach(btn => {
+    btn.onclick = () => {
+      (EXP.guard.rules || []).splice(Number(btn.dataset.guardDel), 1);
+      renderGuard();
+    };
+  });
+  $('guard-add').onclick = () => {
+    const type = $('guard-type').value;
+    const metric = $('guard-metric').value.trim();
+    if (!metric) return toast('请填写指标名', true);
+    const rule = { type, metric };
+    if (type === 'threshold') {
+      const val = Number($('guard-value').value);
+      if (!Number.isFinite(val)) return toast('请填写阈值', true);
+      rule.value = val; rule.cmp = cmpSel.value; rule.steps = 1;
+    } else {
+      rule.steps = Math.max(2, Math.min(200, Number($('guard-steps').value) || 10));
+      if (type === 'no_improve') {
+        rule.direction = $('guard-dir').value;
+        rule.tol = Math.abs(Number($('guard-value').value) || 0);
+      }
+    }
+    EXP.guard.rules = (EXP.guard.rules || []).concat([rule]).slice(0, 10);
+    renderGuard();
+    toast('已加入规则，记得点保存');
+  };
+  $('guard-save').onclick = async () => {
+    try {
+      const r = await api(`/api/experiments/${EXP_ID}/guard`, {
+        method: 'POST',
+        body: { rules: EXP.guard.rules || [], auto_heal: !!$('guard-auto').checked }
+      });
+      EXP.guard = r.guard;
+      renderGuard();
+      toast('护栏已保存');
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+/* ---------------- F5：组间统计对比 ---------------- */
+function metricNames() {
+  const set = new Set(Object.keys((EXP.stats || {}).metrics || {}));
+  (EXP.runs || []).forEach(r => {
+    try {
+      (JSON.parse(r.metrics_json || '[]') || []).forEach(m => m && m.name && set.add(m.name));
+    } catch { }
+  });
+  return Array.from(set);
+}
+
+function renderStatsResult(res) {
+  const box = $('sc-result');
+  if (!box) return;
+  if (!res || !Array.isArray(res.comparisons)) { box.innerHTML = ''; loadPower(); return; }
+  const rows = res.comparisons.map(c => {
+    if (!c.ok) {
+      return `<tr><td>${esc(c.group || '')}</td><td colspan="7" class="tiny faint">${esc(c.reason || '数据不足')}（n=${c.n_a || 0}/${c.n_b || 0}）</td></tr>`;
+    }
+    const adj = c.p_adjusted != null ? c.p_adjusted : c.p_u;
+    const sig = c.significant_adjusted != null ? c.significant_adjusted : c.significant;
+    return `<tr>
+      <td>${esc(c.group || '')}</td>
+      <td class="mono">${c.n_a}/${c.n_b}</td>
+      <td class="mono">${c.mean_a} ± ${c.std_a}</td>
+      <td class="mono">${c.mean_b} ± ${c.std_b}</td>
+      <td class="mono">${c.p_u != null ? Number(c.p_u).toFixed(4) : '—'}</td>
+      <td class="mono">${adj != null ? Number(adj).toFixed(4) : '—'}</td>
+      <td class="mono">${c.cohen_d != null ? Number(c.cohen_d).toFixed(2) : '—'}</td>
+      <td>${sig ? '<span class="badge ok">显著</span>' : '<span class="badge idle">不显著</span>'}</td>
+    </tr>`;
+  }).join('');
+  const dv = res.data_versions || {};
+  const dvWarn = (dv.conflicts || []).length
+    ? `<div class="dv-warn" role="status">
+         <b>⚠ 数据版本不一致，指标不能直接比</b>
+         ${dv.conflicts.map(c => `<div class="tiny">${esc(c.name)}：${Object.entries(c.groups).map(([g, v]) => `${esc(g)}=${esc(v.join(', '))}`).join(' vs ')}</div>`).join('')}
+         <div class="tiny faint">换数据导致的差异不是方法带来的提升。建议固定同一版本重跑，或用「知识库 → 数据集版本对比」确认改动范围。</div>
+       </div>`
+    : '';
+  box.innerHTML = `<div class="sc-result">
+    ${dvWarn}
+    <div class="tiny faint" style="margin-bottom:6px">基线「${esc(res.base || 'A')}」 · 指标 ${esc(res.metric || '')} · 校正 ${esc(res.method || 'none')}（${res.n_comparisons || 0} 次比较）</div>
+    <table class="mt"><thead><tr><th>对比组</th><th>n(A/B)</th><th>基线均值</th><th>对比均值</th><th>p(U)</th><th>p(校正)</th><th>d</th><th>结论</th></tr></thead>
+    <tbody>${rows}</tbody></table>
+    <div class="tiny faint" style="margin-top:6px">p 值为近似计算，小样本请谨慎解读；结果已写入最新运行报告。</div>
+  </div>`;
+  loadPower();
+}
+
+/* F17：功效提示——当前 run 数能检出多大差异、想检出某差异还要几个 run */
+async function loadPower() {
+  const box = $('sc-power');
+  if (!box) return;
+  const metricEl = $('sc-metric');
+  const metric = metricEl && metricEl.value ? metricEl.value : '';
+  try {
+    const d = await api(`/api/experiments/${EXP_ID}/power?metric=${encodeURIComponent(metric)}`);
+    if (d.hint || d.min_detectable == null) {
+      box.innerHTML = `<div class="sc-power tiny faint">${esc(d.hint || 'run 数还不够，暂不能估功效')}</div>`;
+      return;
+    }
+    const md = Number(d.min_detectable).toFixed(3);
+    const tail = d.min_runs
+      ? `；若想稳定检出 <b class="mono">${Number(d.effect).toFixed(3)}</b> 的差异，每组约需 <b>${d.min_runs}</b> 个 run（A/B 合计 ${d.total_runs} 个）`
+      : '';
+    box.innerHTML = `<div class="sc-power">
+      <div class="tiny faint" style="margin-bottom:4px">统计功效 · α=${d.alpha} · 目标功效 ${d.target_power}</div>
+      <div class="tiny">当前每组 <b>${d.n}</b> 个 run，80% 功效能检出的最小均值差约 <b class="mono">${md}</b>${tail}。</div>
+      <div class="tiny faint" style="margin-top:4px">样本量不够时别急着下结论：先把 run 数补到建议值，再看 p 值。</div>
+    </div>`;
+  } catch (e) {
+    box.innerHTML = '';
+  }
+}
+
+function renderStatsCompare() {
+  const box = $('stats-compare');
+  if (!box) return;
+  const runs = (EXP.runs || []).filter(r => r.status === 'finished');
+  const names = metricNames();
+  if (runs.length < 4 || !names.length) {
+    box.innerHTML = `<div class="plan-block">
+      <div class="plan-label">组间统计对比</div>
+      <div class="tiny faint">至少需要 4 条已完成运行（每组 ≥2 次）且有指标数据，才能做组间比较。</div>
+    </div>`;
+    return;
+  }
+  const opts = runs.map(r => `<option value="${r.id}">#${r.id} · ${esc(fmtTime(r.started_at))}</option>`).join('');
+  box.innerHTML = `<div class="plan-block">
+    <div class="plan-label">组间统计对比 <span class="tiny faint">第一组为基线，其余与之比较，多重校正后写入报告</span></div>
+    <div class="sc-form">
+      <label class="tiny">指标 <select id="sc-metric">${names.map(n => `<option>${esc(n)}</option>`).join('')}</select></label>
+      <label class="tiny">校正 <select id="sc-method">
+        <option value="holm">Holm</option><option value="bonferroni">Bonferroni</option><option value="none">不校正</option>
+      </select></label>
+      <button class="btn ghost sm" id="sc-split">按新旧对半分</button>
+      <button class="btn sm btn-primary-action" id="sc-run">计算并写入报告</button>
+    </div>
+    <div class="sc-groups">
+      <label class="tiny">基线组 A<select multiple id="sc-a" size="6">${opts}</select></label>
+      <label class="tiny">对比组 B<select multiple id="sc-b" size="6">${opts}</select></label>
+    </div>
+    <div id="sc-result"></div>
+    <div id="sc-power"></div>
+  </div>`;
+  const parse = v => { try { return JSON.parse(v || 'null'); } catch { return null; } };
+  renderStatsResult(parse((EXP.latest_run || {}).stats_json));
+  $('sc-split').onclick = () => {
+    const sorted = runs.slice().sort((a, b) => (a.started_at || 0) - (b.started_at || 0));
+    const half = Math.floor(sorted.length / 2);
+    const mark = (sel, arr) => {
+      const ids = new Set(arr.map(r => String(r.id)));
+      Array.from(sel.options).forEach(o => { o.selected = ids.has(o.value); });
+    };
+    mark($('sc-a'), sorted.slice(0, half));
+    mark($('sc-b'), sorted.slice(half));
+  };
+  $('sc-run').onclick = async () => {
+    const idsOf = sel => Array.from(sel.selectedOptions).map(o => Number(o.value));
+    const a = idsOf($('sc-a')), b = idsOf($('sc-b'));
+    if (a.length < 2 || b.length < 2) return toast('每组至少选 2 条已完成运行', true);
+    const overlap = a.filter(x => b.includes(x));
+    if (overlap.length) return toast('同一条运行不能同时分到两组', true);
+    try {
+      const res = await api(`/api/experiments/${EXP_ID}/stats`, {
+        method: 'POST',
+        body: { metric: $('sc-metric').value, groups: { A: a, B: b }, method: $('sc-method').value }
+      });
+      if (EXP.latest_run) EXP.latest_run.stats_json = JSON.stringify(res);
+      renderStatsResult(res);
+      toast('统计对比已写入报告');
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+/* ---------------- F7：结论卡 ---------------- */
+async function saveSummaryAsConclusion() {
+  const pid = EXP.project && EXP.project.id;
+  if (!pid) return toast('该实验还未归属项目，先加入项目再沉淀结论', true);
+  const s = EXP.summary || {};
+  const title = await askInput({
+    title: '存为结论卡', label: '结论标题',
+    value: cleanText(s.one_liner || s.verdict || EXP.title, 60), confirmText: '保存'
+  });
+  if (!title) return;
+  const run = EXP.latest_run || {};
+  const evidence = (EXP.runs || []).filter(r => r.status === 'finished').slice(0, 5)
+    .map(r => ({ run_id: r.id, git_sha: r.git_sha || '' }));
+  try {
+    await api(`/api/projects/${pid}/conclusions`, {
+      method: 'POST',
+      body: {
+        title,
+        body: s.one_liner || s.verdict || '',
+        conditions: (s.limitations || []).join('；'),
+        counterexamples: (s.anomalies || []).join('；'),
+        tags: EXP.tags || '',
+        evidence,
+        source_experiment_id: EXP_ID,
+        source_run_id: run.id || 0
+      }
+    });
+    toast('已存入项目结论知识库');
+    renderRepro();
+  } catch (e) { toast(e.message, true); }
 }
 
 /* ---------------- 监控面板 ---------------- */
@@ -1211,12 +1632,7 @@ function drawCharts() {
 }
 
 function fmtNum(v) {
-  if (v === null || v === undefined) return '—';
-  const a = Math.abs(v);
-  if (a >= 1000) return v.toFixed(0);
-  if (a >= 1) return v.toFixed(3);
-  if (a >= 0.001) return v.toFixed(4);
-  return v.toExponential(2);
+  return fmt.num(v);
 }
 
 function renderGpu(gpus) {
@@ -1240,12 +1656,25 @@ async function reload() {
   S.files = d.files || [];
   S.status = d.status;
   if (d.latest_run) S.run = d.latest_run;
-  renderPlan(); renderCode(); renderSummary();
-  renderRun(S.run); renderLineage();
-  renderMode(); renderCriteria(); renderAudits(); renderUsage();
-  renderAITrust(); renderKaka();
-  setStatus(d.status);
-  updatePreviews();
+  try { EXP.run_datasets = JSON.parse((d.latest_run || {}).dataset_json || '[]'); }
+  catch { EXP.run_datasets = []; }
+  safeRender(renderPlan);
+  safeRender(renderCode);
+  safeRender(renderSummary);
+  safeRender(() => renderRun(S.run));
+  safeRender(renderLineage);
+  safeRender(renderMode);
+  safeRender(renderCriteria);
+  safeRender(renderAudits);
+  safeRender(renderUsage);
+  safeRender(renderDatasetBind);
+  safeRender(renderRepro);
+  safeRender(renderGuard);
+  safeRender(renderStatsCompare);
+  safeRender(renderAITrust);
+  safeRender(renderKaka);
+  safeRender(() => setStatus(d.status));
+  safeRender(updatePreviews);
   $('btn-replan').disabled = false;
   $('btn-recode').disabled = false;
   $('btn-plan').disabled = false;
@@ -1254,14 +1683,24 @@ async function reload() {
 }
 
 async function loadMetrics() {
-  const r = await api(`/api/experiments/${EXP_ID}/metrics`);
+  // fresh：始终取最新数据，但并发的多次调用仍会被 api() 合并成 1 个请求（T36）
+  const r = await api(`/api/experiments/${EXP_ID}/metrics`, { fresh: true });
   S.series = {};
   for (const [k, v] of Object.entries(r.series || {})) S.series[k] = v;
   scheduleDraw();
 }
 
-/* ---------------- SSE：连接状态可见 + 手动重连 ---------------- */
-let sseTimer = null;
+/* ---------------- SSE：退避重连 + 后台暂停 + 手动重连（T33） ---------------- */
+let sseTimer = null;          // 1s 计时器：只负责刷新「已断开 N 秒」提示
+let sseRetryTimer = null;     // 退避重连的 setTimeout
+let sseBackoff = 1000;        // 当前退避间隔：1s → 2s → 4s → 8s → 30s 封顶
+let ssePausedHidden = false;  // 是否因标签页隐藏而主动断开
+const SSE_BACKOFF_MAX = 30000;
+
+function stopSSETimers() {
+  if (sseTimer) { clearInterval(sseTimer); sseTimer = null; }
+  if (sseRetryTimer) { clearTimeout(sseRetryTimer); sseRetryTimer = null; }
+}
 function terminalStatus() {
   return ['done', 'finished', 'failed', 'stopped', 'lost'].includes(EXP && EXP.status);
 }
@@ -1282,19 +1721,22 @@ function setSSEState(state, text) {
   if (hardReload) hardReload.style.display = state === 'err' ? '' : 'none';
 }
 function connectSSE() {
-  if (S.es) { try { S.es.close(); } catch (e) { /* noop */ } }
-  const es = new EventSource(`/api/experiments/${EXP_ID}/stream`);
+  stopSSETimers();
+  if (S.es) { try { S.es.close(); } catch (e) { /* noop */ } S.es = null; }
+  // 断线重连时带上游标，服务端从事件日志补发断线期间的内容
+  const qs = S.lastEventId ? `?last_id=${encodeURIComponent(S.lastEventId)}` : '';
+  const es = new EventSource(`/api/experiments/${EXP_ID}/stream${qs}`);
   S.es = es;
-  let downAt = 0;
   es.onopen = () => {
-    downAt = 0;
+    sseBackoff = 1000;
     S.reconnectFailures = 0;
-    if (sseTimer) { clearInterval(sseTimer); sseTimer = null; }
+    stopSSETimers();
     setSSEState(terminalStatus() ? 'idle' : 'ok');
-    loadMetrics().catch(() => {});
+    loadMetrics().catch(e => console.warn('[metrics] 加载失败', e && e.message));
   };
   es.onmessage = ev => {
     if (ev.lastEventId) {
+      S.lastEventId = ev.lastEventId;
       if (S.seenEventIds.has(ev.lastEventId)) return;
       S.seenEventIds.add(ev.lastEventId);
       if (S.seenEventIds.size > 5000) S.seenEventIds.delete(S.seenEventIds.values().next().value);
@@ -1304,29 +1746,57 @@ function connectSSE() {
     handle(d);
   };
   es.onerror = () => {
+    // 先关掉这条连接：EventSource 自带的固定间隔重连不受控，改由下面自己排期
+    try { es.close(); } catch (e) { /* noop */ }
+    if (S.es === es) S.es = null;
     if (terminalStatus()) { setSSEState('idle'); return; }
+    if (document.hidden) {
+      ssePausedHidden = true;
+      setSSEState('off', '标签页在后台，已暂停实时连接');
+      return;
+    }
     S.reconnectFailures++;
-    if (S.reconnectFailures >= 5) {
-      if (sseTimer) { clearInterval(sseTimer); sseTimer = null; }
+    if (S.reconnectFailures > 20) {
+      stopSSETimers();
       setSSEState('err', `实时连接失败（已重试 ${S.reconnectFailures} 次），请检查服务或刷新页面`);
       return;
     }
-    if (downAt) return;
-    downAt = Date.now();
-    setSSEState('off', '实时连接已断开，正在重连…');
+    const wait = sseBackoff;
+    sseBackoff = Math.min(sseBackoff * 2, SSE_BACKOFF_MAX);
+    const downAt = Date.now();
+    if (sseTimer) clearInterval(sseTimer);
+    setSSEState('off', `实时连接已断开，${Math.round(wait / 1000)} 秒后重试（第 ${S.reconnectFailures} 次）`);
     sseTimer = setInterval(() => {
-      if (S.reconnectFailures >= 5) { clearInterval(sseTimer); sseTimer = null; return; }
       const sec = Math.floor((Date.now() - downAt) / 1000);
       setSSEState('off', `实时连接已断开 ${sec} 秒，正在重连…（第 ${S.reconnectFailures} 次）`);
     }, 1000);
+    sseRetryTimer = setTimeout(connectSSE, wait);
   };
   S.reconnect = () => {
-    if (sseTimer) { clearInterval(sseTimer); sseTimer = null; }
+    stopSSETimers();
+    sseBackoff = 1000;
     S.reconnectFailures = 0;
     connectSSE();
     toast('正在重新连接…');
   };
 }
+
+/* 标签页隐藏时主动断开（服务端 sse_subscribers 随之回落），可见后按游标续传 */
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (!S.es) return;
+    try { S.es.close(); } catch (e) { /* noop */ }
+    S.es = null;
+    stopSSETimers();
+    ssePausedHidden = true;
+    if (!terminalStatus()) setSSEState('off', '标签页在后台，已暂停实时连接');
+  } else if (ssePausedHidden) {
+    ssePausedHidden = false;
+    sseBackoff = 1000;
+    S.reconnectFailures = 0;
+    connectSSE();
+  }
+});
 
 function handle(d) {
   switch (d.type) {
@@ -1344,7 +1814,7 @@ function handle(d) {
       renderGpu(d.gpus);
       break;
     case 'status':
-      if (d.run_id) loadRunInfo(d.run_id);
+      applyRunStatus(d);
       setStatus(d.status);
       renderKaka();
       document.dispatchEvent(new CustomEvent('kaka:alert'));
@@ -1360,6 +1830,20 @@ function handle(d) {
       onJob(d);
       break;
   }
+}
+
+/* T10：status 事件优先就地更新，只有「首次见到该 run」或「失败/失联需诊断」才回源拉取 */
+function applyRunStatus(d) {
+  const rid = d.run_id;
+  const st = d.run_status || d.status;
+  const terminalBad = st === 'failed' || st === 'lost';
+  if (rid && S.run && S.run.id === rid) {
+    S.run.status = st;
+    if (d.finished_at) S.run.finished_at = d.finished_at;
+    if (d.exit_code != null) S.run.exit_code = d.exit_code;
+    renderRun(S.run);
+  }
+  if (rid && (!S.run || S.run.id !== rid || terminalBad)) loadRunInfo(rid);
 }
 
 async function loadRunInfo(runId) {
@@ -1482,6 +1966,39 @@ function pickHost() {
   });
 }
 
+/* F22：运行队列 —— 本项目正在跑 + 排队中的任务 */
+async function loadRunQueue() {
+  const box = $('run-queue');
+  if (!box) return;
+  const pid = Number(EXP.project_id || 0);
+  try {
+    const d = await api('/api/run-queue' + (pid ? `?project_id=${pid}` : ''));
+    const items = d.items || [];
+    if (!items.length) { box.style.display = 'none'; return; }
+    const rows = items.map((it) => {
+      const state = it.state === 'running'
+        ? `运行中 · run #${it.run_id}` : `排队第 ${it.position} 位`;
+      const cancel = it.state === 'queued'
+        ? `<button class="btn sm quiet" onclick="cancelQueuedRun(${it.id})">取消</button>` : '';
+      return `<div class="run-queue-item">
+        <span class="mono tiny">#${it.experiment_id}</span> ${esc(it.exp_title || '')}
+        <span class="tiny faint">${esc(state)} · ${esc(it.username || '')}${it.host_name ? ' · ' + esc(it.host_name) : ''}</span>
+        ${cancel}</div>`;
+    }).join('');
+    box.style.display = '';
+    box.innerHTML = `<div class="tiny faint" style="margin-bottom:4px">
+      并发上限 ${d.max_active} · 当前运行 ${d.active}</div>${rows}`;
+  } catch (e) { box.style.display = 'none'; }
+}
+
+async function cancelQueuedRun(qid) {
+  try {
+    await api(`/api/run-queue/${qid}/cancel`, { method: 'POST' });
+    toast('已从队列移除');
+    loadRunQueue();
+  } catch (e) { toast(e.message, true); }
+}
+
 async function doRun() {
   if (S.dirty) await saveCode(true);
   const hid = await pickHost();
@@ -1489,16 +2006,36 @@ async function doRun() {
   const btn = $('btn-run');
   btn.disabled = true; btn.textContent = '部署中…';
   startJob('run');
+  const wantQueue = !!($('run-queue-toggle') && $('run-queue-toggle').checked);
   try {
-    const r = await api(`/api/experiments/${EXP_ID}/run`, { method: 'POST', body: { host_id: hid } });
+    const r = await api(`/api/experiments/${EXP_ID}/run`, {
+      method: 'POST',
+      body: { host_id: hid, dataset_ids: selectedDatasetIds(), queue: wantQueue }
+    });
+    if (r.queued) {
+      // F22：并发满了，已进队列 —— 恢复按钮，等后台有空位自动起跑
+      finishJob();
+      btn.disabled = false; btn.textContent = '运行实验';
+      toast(`并发已满（上限 ${r.max_active}），已排队：第 ${r.position} 位`);
+      loadRunQueue();
+      return;
+    }
     S.series = {};
     $('logbox').innerHTML = '';
     S.logLines = [];
     S.logCount = 0;
+    EXP.run_datasets = r.datasets || [];
     toast('已开始部署，日志会实时出现在右侧');
+    if (r.dataset_changed) {
+      setTimeout(() => toast({
+        message: '本次绑定的数据版本与上次不同，跨运行对比时请注意口径', type: 'warn'
+      }), 600);
+    }
     S.run = { id: r.run_id, started_at: Date.now() / 1000, status: 'uploading' };
     setStatus('uploading');
     $('charts').innerHTML = '';
+    renderDatasetBind();
+    renderRepro();
   } catch (e) {
     finishJob();
     toast(e.message, true);
@@ -1558,21 +2095,46 @@ async function swapInnovation() {
 }
 
 /* ---------------- 初始化 ---------------- */
+// 单个渲染模块出错不应中断整页初始化（否则按钮绑定失效、页面停在静态占位）
+function safeRender(fn, label) {
+  try { fn(); }
+  catch (e) { console.error('[render:' + (label || fn.name || '?') + ']', e); }
+}
+
 function init() {
   applyPerms();
-  renderPlan(); renderCode(); renderSummary();
-  renderRun(S.run); renderLineage();
-  renderMode(); renderCriteria(); renderAudits(); renderUsage();
-  renderAITrust();
-  setStatus(EXP.status);
-  setupWorkCards(); setupKakaActions(); renderKaka();
-  updatePreviews();
+  // 交互先绑定：任何模块渲染失败都不影响「查看 →」「收起 ↑」等折叠按钮
+  setupWorkCards();
+  safeRender(renderPlan);
+  safeRender(renderCode);
+  safeRender(renderSummary);
+  safeRender(() => renderRun(S.run));
+  safeRender(renderLineage);
+  safeRender(renderMode);
+  safeRender(renderCriteria);
+  safeRender(renderAudits);
+  safeRender(renderUsage);
+  safeRender(renderDatasetBind);
+  safeRender(renderRepro);
+  safeRender(renderGuard);
+  safeRender(renderStatsCompare);
+  safeRender(renderAITrust);
+  safeRender(() => setStatus(EXP.status));
+  safeRender(setupKakaActions);
+  safeRender(renderKaka);
+  safeRender(updatePreviews);
 
   if (S.run && S.run.log_tail) {
     S.run.log_tail.split('\n').filter(Boolean).forEach(l => pushLog(l));
   }
-  loadMetrics().catch(() => { });
-  connectSSE();
+  loadMetrics().catch(e => console.warn('[metrics] 加载失败', e && e.message));
+  // T33：后台标签页不占服务端流，回到前台再连
+  if (document.hidden) {
+    ssePausedHidden = true;
+    setSSEState('off', '标签页在后台，已暂停实时连接');
+  } else {
+    connectSSE();
+  }
   const sseReconnect = document.getElementById('sse-reconnect');
   if (sseReconnect) sseReconnect.onclick = () => { if (S.reconnect) S.reconnect(); };
   const sseViewLog = document.getElementById('sse-view-log');
@@ -1617,8 +2179,12 @@ function init() {
     doCode();
   };
   $('btn-run').onclick = doRun;
+  // F22：排队面板进页面就刷一次，之后 30 秒一轮（队列变化不会推送）
+  loadRunQueue();
+  setInterval(loadRunQueue, 30000);
   $('btn-save-code').onclick = () => saveCode();
   $('btn-summarize').onclick = doSummarize;
+  $('btn-save-conclusion').onclick = saveSummaryAsConclusion;
   const btnReview = $('btn-review');
   if (btnReview) btnReview.onclick = async () => {
     btnReview.disabled = true; btnReview.textContent = '审稿中…';

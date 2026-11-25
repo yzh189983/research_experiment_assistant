@@ -1,11 +1,20 @@
 (function () {
   const modal = document.getElementById('share-modal');
   const eid = window.__EXP__ && window.__EXP__.id;
-  function close() { modal.style.display = 'none'; }
-  document.getElementById('btn-share-settings').onclick = () => { modal.style.display = 'flex'; loadShares(); };
+  function close() { modal.style.display = 'none'; document.getElementById('btn-share-settings').focus(); }
+  document.getElementById('btn-share-settings').onclick = () => {
+    modal.style.display = 'flex';
+    const first = modal.querySelector('button:not([disabled]), input:not([disabled]), select:not([disabled])');
+    if (first) first.focus();
+    loadShares();
+  };
   document.getElementById('share-close').onclick = close;
   modal.onclick = e => { if (e.target === modal) close(); };
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && modal.style.display !== 'none') close(); });
+  document.addEventListener('keydown', e => {
+    if (modal.style.display === 'none') return;
+    if (e.key === 'Escape') { close(); return; }
+    trapDrawerFocus(modal, e);   // T35：焦点不跑到背后的页面上
+  });
 
   async function loadShares() {
     const box = document.getElementById('share-list');
@@ -103,7 +112,8 @@
               const rr = await api('/api/experiments/' + eid + '/archive', { method: 'POST', body: { archived: backTo } });
               window.__EXP__.archived = rr.archived ? 1 : 0;
               btnArch.textContent = rr.archived ? '取消归档' : '归档';
-              api('/api/audit', { method: 'POST', body: { action: 'ui_undo', detail: { target: 'archive', experiment_id: eid } } }).catch(() => {});
+              api('/api/audit', { method: 'POST', body: { action: 'ui_undo', detail: { target: 'archive', experiment_id: eid } } })
+                .catch(e => console.debug('[audit] 上报失败', e && e.message));
               toast({ message: '已撤销归档操作', type: 'success' });
             } catch (e) { toast(e.message, true); }
           }

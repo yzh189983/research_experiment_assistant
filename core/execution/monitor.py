@@ -1,11 +1,15 @@
 """实验监控循环：盯进程、盯日志、盯 GPU，结束就自动总结。
 
-线程模型：每个 run 一个 daemon 线程，由 deploy_and_launch 在部署成功后拉起。
+线程模型（T29）：按**主机**分片。同一台主机上的所有 run 由同一个 worker 线程
+轮流巡检，线程数 = 活跃主机数，不随 run 数线性增长。
+（原来是每个 run 一条线程：50 组批量实验 = 50 条线程 + 50 条 SSH 会话。）
 """
 import collections
+import json
 import posixpath
 import threading
 import time
+import traceback
 
 import config
 from core import bus, db, ssh_runner
@@ -13,14 +17,23 @@ from core import bus, db, ssh_runner
 MAX_RUNTIME_SEC = 24 * 3600        # 最长盯 24 小时
 DEAD_CONFIRM_TICKS = 3             # 连续 3 次确认进程死了才算失败
 CONN_FAIL_TICKS = 5                # 连续 5 次连不上判定失联
+CFG_TTL_SEC = 300                  # monitor 配置缓存时长（load_config 每次都读盘）
 
-_running = {}          # run_id -> thread
+_runs = {}             # run_id -> 巡检参数（在盯就意味着"活着"）
+_states = {}           # run_id -> 每 run 的循环状态（offset / dead_ticks / ...）
+_host_workers = {}     # host_id -> worker 线程
 _lock = threading.Lock()
 
 
 def is_watching(run_id):
-    t = _running.get(run_id)
-    return bool(t and t.is_alive())
+    with _lock:
+        return run_id in _runs
+
+
+def watching_count():
+    """当前在盯的 run 数（/healthz 与测试用）。"""
+    with _lock:
+        return len(_runs)
 
 
 def watch(run_id, exp_id, host_id, remote_dir, interval=None, uid=None):
@@ -29,113 +42,175 @@ def watch(run_id, exp_id, host_id, remote_dir, interval=None, uid=None):
     # 监控在独立线程里跑，ContextVar 不会跨线程继承，显式带上 uid
     if uid is None:
         uid = config.current_uid()
+    host_id = int(host_id or 0)
     with _lock:
-        if run_id in _running and _running[run_id].is_alive():
-            return _running[run_id]
-        th = threading.Thread(
-            target=_loop, args=(run_id, exp_id, host_id, remote_dir, interval, uid),
-            daemon=True, name=f"monitor-{run_id}")
-        _running[run_id] = th
-        th.start()
-        return th
+        if run_id in _runs:                 # 已在盯，幂等返回
+            return _host_workers.get(host_id)
+        _runs[run_id] = {
+            "run_id": run_id, "exp_id": exp_id, "host_id": host_id,
+            "remote_dir": remote_dir,
+            "interval": max(1, int(interval or 10)),
+            "uid": uid,
+        }
+        _states[run_id] = {
+            "t0": time.time(), "offset": 0, "dead_ticks": 0, "fail_ticks": 0,
+            "recent": collections.deque(maxlen=300), "tick": 0,
+            "cfg": None, "cfg_at": 0.0, "host": None,
+        }
+    return _spawn_host_worker(host_id)
 
 
-def _loop(run_id, exp_id, host_id, remote_dir, interval, uid=None):
-    with config.as_user(uid):
-        _loop_inner(run_id, exp_id, host_id, remote_dir, interval)
+def _spawn_host_worker(host_id):
+    """确保该主机有一个 worker 在跑；已有活线程则复用。"""
+    with _lock:
+        cur = _host_workers.get(host_id)
+        if cur is not None and cur.is_alive():
+            return cur
+        th = threading.Thread(target=_host_loop, args=(host_id,),
+                              daemon=True, name="monitor-host-%s" % host_id)
+        _host_workers[host_id] = th
+    th.start()
+    return th
 
 
-def _loop_inner(run_id, exp_id, host_id, remote_dir, interval):
-    host = db.get_host(host_id, include_secrets=True)
-    cfg = config.load_config()["monitor"]
-    t0 = time.time()
-    offset = 0
-    dead_ticks = 0
-    fail_ticks = 0
-    recent = collections.deque(maxlen=300)
-    gpu_every = max(1, int(10 / max(interval, 1)))   # 约每 10 秒采一次 GPU
-    tick = 0
+def _host_loop(host_id):
+    """一台主机一个 worker：把该主机上的 run 轮流各巡检一次，跑完一轮睡 interval。"""
+    try:
+        while True:
+            with _lock:
+                batch = [(dict(_runs[rid]), _states[rid]) for rid in list(_runs)
+                         if _runs[rid]["host_id"] == host_id]
+            if not batch:
+                return
+            for spec, st in batch:
+                try:
+                    with config.as_user(spec["uid"]):
+                        alive = _tick(spec, st)
+                except Exception:
+                    # 单个 run 的意外异常不能拖垮同一主机上其他 run 的巡检
+                    traceback.print_exc()
+                    alive = True
+                if not alive:
+                    _forget(spec["run_id"])
+            time.sleep(min(s["interval"] for s, _ in batch))
+    finally:
+        respawn = False
+        with _lock:
+            if _host_workers.get(host_id) is threading.current_thread():
+                _host_workers.pop(host_id, None)
+                respawn = any(s["host_id"] == host_id for s in _runs.values())
+        if respawn:
+            # watch() 恰好卡在线程退出的瞬间登记了新 run：补一个 worker，避免漏盯
+            _spawn_host_worker(host_id)
 
-    def sink(line):
-        recent.append(line)
 
-    while True:
-        time.sleep(interval)
-        tick += 1
-        # 心跳：让重启后的 bootstrap 能区分"真在跑"和"线程已死但状态还是 running"
-        try:
-            db.touch_run(run_id)
-        except Exception:
-            pass
-        if time.time() - t0 > MAX_RUNTIME_SEC:
-            _finish(run_id, exp_id, "failed", "超过最长监控时长，已停止监控（远程进程可能仍在跑）")
-            return
+def _forget(run_id):
+    with _lock:
+        _runs.pop(run_id, None)
+        _states.pop(run_id, None)
 
+
+def _monitor_cfg(st):
+    """monitor 配置带 TTL 缓存：原实现每 run 取一次，现在每 tick 会取，必须缓存。"""
+    now = time.time()
+    if st["cfg"] is None or now - st["cfg_at"] > CFG_TTL_SEC:
+        st["cfg"] = config.load_config()["monitor"]
+        st["cfg_at"] = now
+    return st["cfg"]
+
+
+def _tick(spec, st):
+    """巡检一个 run 一次。返回 False 表示该 run 已结束，不必再盯。"""
+    run_id, exp_id = spec["run_id"], spec["exp_id"]
+    host_id, remote_dir, interval = spec["host_id"], spec["remote_dir"], spec["interval"]
+    st["tick"] += 1
+    tick = st["tick"]
+
+    # 心跳：让重启后的 bootstrap 能区分"真在跑"和"监控已死但状态还是 running"
+    try:
+        db.touch_run(run_id)
+    except Exception:
+        pass
+    if time.time() - st["t0"] > MAX_RUNTIME_SEC:
+        _finish(run_id, exp_id, "failed", "超过最长监控时长，已停止监控（远程进程可能仍在跑）")
+        return False
+
+    host = st["host"]
+    if host is None:                      # 主机信息只取一次（与原实现一致）
+        host = db.get_host(host_id, include_secrets=True) or {}
+        st["host"] = host
+
+    client = None
+    try:
+        client = ssh_runner.get_cached_client(host, timeout=15)
+        st["fail_ticks"] = 0
+        sftp = client.open_sftp()
+
+        # 1) 增量日志
+        st["offset"] = ssh_runner._stream_log(
+            sftp, remote_dir, "run.log", st["offset"], exp_id, run_id, st["recent"].append)
+        if st["recent"]:
+            ssh_runner.flush_tail(run_id, list(st["recent"]))
+
+        # 2) 退出码 / 进程存活
+        exited, code = _read_exit(sftp, remote_dir)
+        alive = _is_alive(sftp, remote_dir)
+
+        # 3) GPU 快照（约每 10 秒一次）
+        if host.get("gpu") and tick % max(1, int(10 / max(interval, 1))) == 0:
+            try:
+                _, out, _ = ssh_runner.run(
+                    client, "nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total "
+                            "--format=csv,noheader,nounits 2>/dev/null || true", timeout=15)
+                gpus = ssh_runner.parse_gpu(out)
+                if gpus:
+                    bus.gpu(exp_id, gpus, run_id)
+            except Exception:
+                pass
+
+        sftp.close()
+        # client 由缓存池管理，不在这里关闭；异常分支才 drop
         client = None
-        try:
-            client = ssh_runner.get_cached_client(host, timeout=15)
-            fail_ticks = 0
-            sftp = client.open_sftp()
 
-            # 1) 增量日志
-            offset = ssh_runner._stream_log(sftp, remote_dir, "run.log", offset, exp_id, run_id, sink)
-            if recent:
-                ssh_runner.flush_tail(run_id, list(recent))
+        if exited:
+            # 把最后一点日志读完
+            _drain(host, remote_dir, st["offset"], exp_id, run_id, st["recent"].append, st["recent"])
+            status = "finished" if code == "0" else "failed"
+            _finish(run_id, exp_id, status, f"进程退出，exit_code={code}", exit_code=code)
+            return False
 
-            # 2) 退出码 / 进程存活
-            exited, code = _read_exit(sftp, remote_dir)
-            alive = _is_alive(sftp, remote_dir)
+        if not alive:
+            st["dead_ticks"] += 1
+            if st["dead_ticks"] >= DEAD_CONFIRM_TICKS:
+                _drain(host, remote_dir, st["offset"], exp_id, run_id, st["recent"].append, st["recent"])
+                _finish(run_id, exp_id, "failed", "进程已消失且没有写入退出码（可能被 OOM 杀掉或异常中断）")
+                return False
+        else:
+            st["dead_ticks"] = 0
 
-            # 3) GPU 快照
-            if host.get("gpu") and tick % gpu_every == 0:
-                try:
-                    _, out, _ = ssh_runner.run(
-                        client, "nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total "
-                                "--format=csv,noheader,nounits 2>/dev/null || true", timeout=15)
-                    gpus = ssh_runner.parse_gpu(out)
-                    if gpus:
-                        bus.gpu(exp_id, gpus, run_id)
-                except Exception:
-                    pass
+        # 卡住提醒（日志长时间不增长）
+        if tick % 40 == 0:
+            _check_stall(run_id, exp_id, st["offset"], _monitor_cfg(st))
 
-            sftp.close()
-            # client 由缓存池管理，不在这里关闭；异常分支才 drop
-            client = None
+        # F4：指标护栏（每 5 个 tick 检查一次，触发则停 run 并收尾）
+        if tick % 5 == 0 and _check_guards(run_id, exp_id, host, remote_dir):
+            _finish(run_id, exp_id, "stopped", "指标护栏触发，已自动停止")
+            return False
 
-            if exited:
-                # 把最后一点日志读完
-                _drain(host, remote_dir, offset, exp_id, run_id, sink, recent)
-                status = "finished" if code == "0" else "failed"
-                _finish(run_id, exp_id, status, f"进程退出，exit_code={code}", exit_code=code)
-                return
-
-            if not alive:
-                dead_ticks += 1
-                if dead_ticks >= DEAD_CONFIRM_TICKS:
-                    _drain(host, remote_dir, offset, exp_id, run_id, sink, recent)
-                    _finish(run_id, exp_id, "failed", "进程已消失且没有写入退出码（可能被 OOM 杀掉或异常中断）")
-                    return
-            else:
-                dead_ticks = 0
-
-            # 卡住提醒（日志长时间不增长）
-            if tick % 40 == 0:
-                _check_stall(run_id, exp_id, offset, cfg)
-
-        except Exception as e:
-            import traceback
-            traceback.print_exc()
-            fail_ticks += 1
-            if client:
-                try:
-                    ssh_runner.drop_cached_client(host)
-                except Exception:
-                    pass
-            if fail_ticks == 3:
-                bus.note(exp_id, f"监控连接异常：{e}，正在重试…", "warn", run_id)
-            if fail_ticks >= CONN_FAIL_TICKS:
-                _finish(run_id, exp_id, "lost", f"连续 {fail_ticks} 次无法连接服务器，监控中止：{e}")
-                return
+    except Exception as e:
+        traceback.print_exc()
+        st["fail_ticks"] += 1
+        if client:
+            try:
+                ssh_runner.drop_cached_client(host)
+            except Exception:
+                pass
+        if st["fail_ticks"] == 3:
+            bus.note(exp_id, f"监控连接异常：{e}，正在重试…", "warn", run_id)
+        if st["fail_ticks"] >= CONN_FAIL_TICKS:
+            _finish(run_id, exp_id, "lost", f"连续 {st['fail_ticks']} 次无法连接服务器，监控中止：{e}")
+            return False
+    return True
 
 
 def _read_exit(sftp, remote_dir):
@@ -157,16 +232,183 @@ def _is_alive(sftp, remote_dir):
 
 
 _offset_cache = {}
+_warn_cache = {}
+
+
+def _stall_seconds(cfg):
+    """卡住提醒的等待秒数：基准值按技能参数 metric_watch.patience 等比缩放。
+
+    RSI 自进化批准「减少过早告警」后，技能配置里的 patience 变化会立刻作用到这里。
+    """
+    base = float(cfg.get("stall_warn_sec") or 120)
+    try:
+        from core import kaka_advanced as ka
+        for s in ka.installed_skills(uid=None):
+            if s.get("key") == "metric_watch":
+                p = float((s.get("config") or {}).get("patience") or 6)
+                return base * max(1.0, min(60.0, p)) / 6.0
+    except Exception:
+        pass
+    return base
 
 
 def _check_stall(run_id, exp_id, offset, cfg):
     key = run_id
     prev = _offset_cache.get(key)
-    if prev is not None and offset <= prev[0] and time.time() - prev[1] > cfg["stall_warn_sec"]:
-        bus.note(exp_id, f"日志已 {int(time.time()-prev[1])} 秒没有增长，实验可能卡住了", "warn", run_id)
+    limit = _stall_seconds(cfg)
+    if prev is not None and offset <= prev[0] and time.time() - prev[1] > limit:
+        idle = int(time.time() - prev[1])
+        bus.note(exp_id, f"日志已 {idle} 秒没有增长，实验可能卡住了", "warn", run_id)
+        # 56 RSI：把真实告警记成 warning 行为，供「减少过早告警」提案统计
+        if time.time() - (_warn_cache.get(key) or 0) > 60:
+            _warn_cache[key] = time.time()
+            try:
+                from core import kaka_advanced as ka
+                ka.record_experience("warning", context=f"run #{run_id} 日志 {idle} 秒无增长",
+                                     outcome=f"exp={exp_id}", uid=None)
+            except Exception:
+                pass
         _offset_cache[key] = (offset, time.time())
     elif prev is None or offset > prev[0]:
         _offset_cache[key] = (offset, time.time())
+
+
+def _check_guards(run_id, exp_id, host, remote_dir):
+    """F4：检查指标护栏，触发则杀进程 + 记事件 + 推订阅。返回是否已触发。"""
+    try:
+        cfg = db.list_guard_config(exp_id)
+        rules = cfg.get("rules") or []
+        if not rules:
+            return False
+        from core.analysis import guard as guard_mod
+        names = sorted({r.get("metric") for r in rules
+                        if isinstance(r, dict) and r.get("metric")})
+        for name in names:
+            rows = db.q("SELECT step, value FROM metrics WHERE run_id=? AND name=? ORDER BY id",
+                        (int(run_id), name))
+            if not rows:
+                continue
+            subset = [r for r in rules if isinstance(r, dict) and r.get("metric") == name]
+            res = guard_mod.check_rules(subset, [(r["step"], r["value"]) for r in rows])
+            if not res.get("triggered"):
+                continue
+            reason = res.get("reason") or "指标触发护栏"
+            try:
+                client = ssh_runner.connect(host)
+                ssh_runner.run(client, f"cd {remote_dir} && [ -f .run.pid ] && "
+                                       f"kill $(cat .run.pid) || true")
+                client.close()
+            except Exception:
+                pass
+            db.add_event(exp_id, run_id, f"护栏触发：{reason}，已自动停止",
+                         kind="stage", level="warn")
+            bus.note(exp_id, f"护栏触发，已停止运行：{reason}", "warn", run_id)
+            exp = db.get_experiment(exp_id) or {}
+            try:
+                from core.integration import subscriptions
+                subscriptions.push_run_event(
+                    exp.get("user_id"), "guard", exp_id, run_id,
+                    f"护栏触发：{exp.get('title') or ('实验 %s' % exp_id)}",
+                    reason, url_path=f"/exp/{exp_id}")
+            except Exception:
+                pass
+            return True
+    except Exception:
+        import traceback
+        traceback.print_exc()
+    return False
+
+
+def _maybe_auto_heal(run_id, exp_id):
+    """F9：失败后按诊断自动处置（reallocate 换更大显存的卡 / retry 原地重试）。
+
+    同一实验 10 分钟内只自动处置一次，避免失败循环；无法处置时只记建议。
+    """
+    exp = db.get_experiment(exp_id)
+    run = db.q1("SELECT * FROM runs WHERE id=?", (int(run_id),))
+    if not exp or not run:
+        return None
+    if not db.list_guard_config(exp_id).get("auto_heal"):
+        return None
+    if db.q1("SELECT id FROM events WHERE experiment_id=? AND kind='heal' AND ts>? "
+             "ORDER BY id DESC LIMIT 1", (int(exp_id), time.time() - 600)):
+        return None
+    try:
+        diagnosis = json.loads(run["diagnosis_json"] or "{}")
+    except Exception:
+        diagnosis = {}
+    if not diagnosis:
+        return None
+
+    from core.analysis import guard as guard_mod
+    plan = guard_mod.plan_heal(diagnosis)
+    if plan["action"] == "notify":
+        db.add_event(exp_id, run_id, f"自动处置建议：{plan['note']}",
+                     kind="stage", level="warn")
+        return None
+
+    try:
+        code = json.loads(exp.get("code_json") or "{}")
+    except Exception:
+        code = {}
+    if not code.get("files"):
+        db.add_event(exp_id, run_id,
+                     f"自动处置建议：{plan['note']}（缺少代码快照，未自动重跑）",
+                     kind="stage", level="warn")
+        return None
+
+    host_id = int(run["host_id"] or 0)
+    note = plan["note"]
+    if plan["action"] == "reallocate":
+        pid = int(exp.get("project_id") or 0)
+        resources = db.list_project_gpu_resources(pid) if pid else []
+        cur_mem = max([int(r.get("memory_mb") or 0) for r in resources
+                       if int(r.get("host_id") or 0) == host_id] or [0])
+        cands = [r for r in resources
+                 if int(r.get("host_id") or 0) != host_id
+                 and int(r.get("memory_mb") or 0) > cur_mem]
+        if cands:
+            pick = max(cands, key=lambda r: int(r.get("memory_mb") or 0))
+            host_id = int(pick["host_id"])
+            note = "%s（换到 %s，显存 %s MB）" % (
+                plan["note"], pick.get("host_name") or ("主机 %s" % host_id),
+                pick.get("memory_mb") or "?")
+        else:
+            note = "%s；项目里没有更大显存的卡，改为原地重试" % plan["note"]
+
+    try:
+        seed = int(json.loads(run["env_json"] or "{}").get("seed") or 42)
+    except Exception:
+        seed = 42
+    nrid = db.create_run(exp_id, host_id, run["remote_dir"] or "",
+                         run["local_dir"] or "", uid=exp.get("user_id"))
+    db.update_run(nrid, uid=exp.get("user_id"),
+                  git_sha=run["git_sha"] or "",
+                  dataset_json=run["dataset_json"] or "",
+                  env_json=run["env_json"] or "")
+    db.add_event(exp_id, run_id, f"自动处置：{note} → 已排新 run #{nrid}",
+                 kind="heal", level="warn")
+    bus.note(exp_id, f"自动处置：{note}，新 run #{nrid} 正在启动", "warn", run_id)
+    try:
+        from core import kaka
+        kaka._broadcast_for_exp(exp_id, "run_healed",
+                                f"{note}，已排 run #{nrid}", uid=exp.get("user_id"))
+    except Exception:
+        pass
+
+    def _launch():
+        try:
+            with config.as_user(exp.get("user_id")):
+                ssh_runner.deploy_and_launch(nrid, host_id, exp_id, code, seed=seed)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            db.update_run(nrid, uid=exp.get("user_id"), status="failed")
+            db.add_event(exp_id, nrid, "自动重排失败，请手动重试",
+                         kind="stage", level="error")
+
+    threading.Thread(target=_launch, daemon=True, name="heal-%s" % nrid).start()
+    return nrid
 
 
 def _drain(host, remote_dir, offset, exp_id, run_id, sink, recent):
@@ -193,7 +435,12 @@ def _finish(run_id, exp_id, status, message, exit_code=None):
 
     exp_status = "done" if status == "finished" else "failed"
     db.update_experiment(exp_id, status=exp_status)
-    bus.status(exp_id, exp_status, run_id, {"run_status": status})
+    # T10：把 run 的终态字段一起推给前端，页面可直接就地更新，不必再拉一次全量 run 列表
+    bus.status(exp_id, exp_status, run_id, {
+        "run_status": status,
+        "finished_at": fields["finished_at"],
+        "exit_code": fields.get("exit_code"),
+    })
 
     # 卡卡播报：运行完成 / 失败（项目群聊，继承项目角色）
     try:
@@ -227,12 +474,32 @@ def _finish(run_id, exp_id, status, message, exit_code=None):
         except Exception:
             pass
 
+    # F9：按诊断自动处置（只有 failed 且实验开了自动开关才动手）
+    if status == "failed":
+        try:
+            _maybe_auto_heal(run_id, exp_id)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+
     # Webhook 通知（完成 / 失败）
     try:
         from core import notify
         notify_event = "finished" if status == "finished" else "failed"
         notify.send(notify_event, exp_id, message=message,
                     url_path=f"/exp/{exp_id}")
+    except Exception:
+        pass
+
+    # F10：用户订阅（邮件 + 个人 Webhook，同一 run 只推一次）
+    try:
+        from core.integration import subscriptions
+        exp_row = db.get_experiment(exp_id) or {}
+        ev = "finished" if status == "finished" else "failed"
+        title = (exp_row.get("title") or ("实验 %s" % exp_id)) + \
+                ("完成" if ev == "finished" else "失败")
+        subscriptions.push_run_event(exp_row.get("user_id"), ev, exp_id, run_id,
+                                     title, message, url_path="/exp/%s" % exp_id)
     except Exception:
         pass
 

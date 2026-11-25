@@ -28,15 +28,74 @@ def token_path():
 
 
 # ---------------- 密码 ----------------
+# T28：首选 argon2id（argon2-cffi，内存硬、抗 GPU 爆破，参数取 OWASP 推荐
+# m=19MiB, t=2, p=1）；没装依赖时退回 werkzeug 的 scrypt，功能不受影响。
+# 老哈希（pbkdf2 / scrypt / 旧参数 argon2）在下次登录成功时就地重写，用户无感。
+try:
+    from argon2 import PasswordHasher
+    from argon2.exceptions import InvalidHash, VerificationError, VerifyMismatchError
+
+    _ARGON2 = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1)
+    PASSWORD_METHOD = "argon2id"
+except Exception:                       # pragma: no cover - 缺依赖时的回退路径
+    _ARGON2 = None
+    PASSWORD_METHOD = "scrypt"
+
+
 def hash_password(pw):
-    return generate_password_hash(pw, method="pbkdf2:sha256:260000")
+    if _ARGON2 is not None:
+        return _ARGON2.hash(str(pw))
+    return generate_password_hash(pw, method=PASSWORD_METHOD)
+
+
+def _argon2_ok(stored, pw):
+    if _ARGON2 is None:
+        return False
+    try:
+        _ARGON2.verify(stored, str(pw))
+        return True
+    except (VerifyMismatchError, VerificationError, InvalidHash):
+        return False
+    except Exception:
+        return False
+
+
+def need_rehash(stored):
+    """当前哈希是否落后于首选算法/参数（用于登录后透明升级）。"""
+    stored = str(stored or "")
+    if not stored:
+        return False
+    if _ARGON2 is not None:
+        if not stored.startswith("$argon2"):
+            return True
+        try:
+            return _ARGON2.check_needs_rehash(stored)
+        except Exception:
+            return True
+    return not stored.startswith(PASSWORD_METHOD + ":")
 
 
 def verify_password(user, pw):
     try:
-        return check_password_hash(user["password_hash"], pw)
+        stored = user["password_hash"] or ""
     except Exception:
         return False
+    if not stored:
+        return False
+    if stored.startswith("$argon2"):
+        ok = _argon2_ok(stored, pw)
+    else:
+        try:
+            ok = check_password_hash(stored, pw)
+        except Exception:
+            return False
+    if ok and need_rehash(stored):
+        # 透明升级：老 pbkdf2/scrypt 哈希在本次登录后换成 argon2id
+        try:
+            db.update_user(user["id"], password_hash=hash_password(pw))
+        except Exception:
+            pass
+    return ok
 
 
 # ---------------- API token ----------------
@@ -44,11 +103,17 @@ def _token_digest(token, salt):
     return hashlib.sha256(f"{salt}:{token}".encode()).hexdigest()
 
 
+def _token_lookup(token):
+    """T6：不可逆的定位哈希，配合 users.token_lookup 唯一索引，避免逐个用户比较。"""
+    return hashlib.sha256(f"lookup:{token}".encode()).hexdigest()
+
+
 def issue_token(uid, save_local=False):
     """生成新 token，只把摘要存库，明文返回给调用方。"""
     token = secrets.token_urlsafe(32)
     salt = secrets.token_hex(16)
-    db.update_user(uid, api_token_hash=_token_digest(token, salt), token_salt=salt)
+    db.update_user(uid, api_token_hash=_token_digest(token, salt), token_salt=salt,
+                   token_lookup=_token_lookup(token))
     if save_local:
         import os
         config.ensure_dirs()
@@ -63,7 +128,7 @@ def issue_token(uid, save_local=False):
 
 
 def revoke_token(uid):
-    db.update_user(uid, api_token_hash="", token_salt="")
+    db.update_user(uid, api_token_hash="", token_salt="", token_lookup="")
     try:
         import os
         os.remove(token_path())
@@ -100,11 +165,24 @@ def migrate_local_token():
 def user_by_token(token):
     if not token:
         return None
+    # T6：先按不可逆定位哈希走唯一索引；老库没有该值时退化为一次全表扫描并回填。
+    hit = db.q1("SELECT id FROM users WHERE token_lookup=? AND api_token_hash!=''",
+                (_token_lookup(token),))
+    if hit:
+        u = db.get_user(hit["id"])
+        if u and hmac.compare_digest(_token_digest(token, u.get("token_salt") or ""),
+                                     u.get("api_token_hash") or ""):
+            return u
+        return None
     rows = db.q("SELECT * FROM users WHERE api_token_hash!=''")
     for r in rows:
         u = dict(r)
         if hmac.compare_digest(_token_digest(token, u.get("token_salt") or ""),
                                u["api_token_hash"]):
+            try:
+                db.update_user(u["id"], token_lookup=_token_lookup(token))
+            except Exception:
+                pass
             return u
     return None
 
@@ -262,11 +340,50 @@ def make_share_token():
     return "s_" + secrets.token_urlsafe(18)
 
 
+SHARE_KDF_ROUNDS = 120_000          # 无 argon2 依赖时 PBKDF2-HMAC-SHA256 轮数
+
+
 def hash_share_password(password, salt):
-    return hashlib.sha256((salt + str(password)).encode("utf-8")).hexdigest()
+    """分享链接密码：argon2id 优先（盐由 PH 随机生成，salt 混入待哈希串），
+    无依赖时退回 PBKDF2-HMAC-SHA256，格式 pbkdf2:<轮数>:<hex>。"""
+    secret = "%s:%s" % (salt, password)
+    if _ARGON2 is not None:
+        return _ARGON2.hash(secret)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", str(password).encode("utf-8"), str(salt).encode("utf-8"), SHARE_KDF_ROUNDS)
+    return "pbkdf2:%d:%s" % (SHARE_KDF_ROUNDS, digest.hex())
+
+
+def share_hash_needs_rehash(password_hash):
+    """分享密码哈希是否需要升级（老裸 sha256 / pbkdf2 / 旧 argon2 参数）。"""
+    stored = str(password_hash or "")
+    if not stored:
+        return False
+    if _ARGON2 is None:
+        return not stored.startswith("pbkdf2:")
+    if not stored.startswith("$argon2"):
+        return True
+    try:
+        return _ARGON2.check_needs_rehash(stored)
+    except Exception:
+        return True
 
 
 def verify_share_password(password, salt, password_hash):
+    """兼容三种格式：argon2id、pbkdf2:<rounds>:<hex>、老 salt+sha256 的裸 hex。"""
     if not password_hash:
         return True
-    return hmac.compare_digest(hash_share_password(password or "", salt), password_hash)
+    pw = str(password or "")
+    stored = str(password_hash)
+    if stored.startswith("$argon2"):
+        return _argon2_ok(stored, "%s:%s" % (salt, pw))
+    if stored.startswith("pbkdf2:"):
+        try:
+            _, rounds_s, hexd = stored.split(":", 2)
+            expect = hashlib.pbkdf2_hmac(
+                "sha256", pw.encode("utf-8"), str(salt).encode("utf-8"), int(rounds_s)).hex()
+        except Exception:
+            return False
+        return hmac.compare_digest(expect, hexd)
+    legacy = hashlib.sha256((str(salt) + pw).encode("utf-8")).hexdigest()
+    return hmac.compare_digest(legacy, stored)

@@ -1,0 +1,52 @@
+"""Schema 版本化迁移入口（T17）。
+
+约定
+----
+1. `CURRENT_VERSION` 是代码期望的库结构版本；
+2. 每次结构变更：`CURRENT_VERSION += 1`，并在 `db._MIGRATIONS` 里追加
+   `{新版本号: 迁移函数}`（函数签名 `fn(conn)`，可用 `conn.execute` 做 ALTER）；
+3. `db.init_db()` 只执行「当前版本 +1 → CURRENT_VERSION」之间的迁移，
+   执行完写入 `schema_meta.version`；
+4. 已经是最新版本时，**跳过所有 PRAGMA 探测 / ALTER / 合并逻辑**，
+   启动只保留幂等的 `CREATE TABLE/INDEX IF NOT EXISTS`（代价接近 0）。
+
+版本历史
+--------
+- v1：初始结构，由 `db.SCHEMA` 建表（无独立迁移函数）。
+- v2：GPU 登记提升到「主机 + 物理卡」并合并重复登记；各表补齐 user_id、
+      profile/email/token_lookup、fork/checkpoint/criteria、runs 复现字段、
+      kaka 会话与 RSI 字段、projects.monthly_budget。
+- v3：F1/F4/F9/F10 —— runs.dataset_json / notified_at、experiments.guard_json /
+      auto_heal、project_datasets.content_hash 与结论/模板索引。
+- v4：F14 成本核算 —— hosts.gpu_price_per_hour（单卡单价，0 表示不计费）。
+- v5：F13 预约到点闭环 —— projects.reservation_auto_start、
+      project_gpu_reservations.command / remind_at。
+- v6：F22 运行队列 —— run_queue 表（并发超限时排队，空闲后由守护线程放行）。
+- v7：F18 数据版本 diff —— dataset_stats 表（每个版本的行数/缺失率/类别分布快照）。
+"""
+
+CURRENT_VERSION = 7
+
+
+def version_of(conn):
+    """读取 schema_meta.version；老库或新库都返回 0。"""
+    try:
+        row = conn.execute("SELECT value FROM schema_meta WHERE key='version'").fetchone()
+    except Exception:
+        return 0
+    if not row:
+        return 0
+    try:
+        value = row["value"] if hasattr(row, "keys") else row[0]
+        return int(value)
+    except Exception:
+        return 0
+
+
+def set_version(conn, version):
+    conn.execute("CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT)")
+    conn.execute(
+        "INSERT INTO schema_meta(key, value) VALUES('version', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (str(int(version)),))
+    conn.commit()

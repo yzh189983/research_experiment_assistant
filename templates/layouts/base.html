@@ -3,10 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{ csrf_token }}">
 <title>{% block title %}科研实验助手{% endblock %}</title>
-<link rel="stylesheet" href="/static/css/app.css">
-<link rel="stylesheet" href="/static/css/pages.css">
+<link rel="stylesheet" href="{{ asset('css/app.css') }}">
+<link rel="stylesheet" href="{{ asset('css/pages.css') }}">
 {% block head %}{% endblock %}
+<meta name="i18n-map" content="{{ asset('js/i18n.map.js') }}">
 </head>
 <body class="{% block body_class %}{% endblock %}">
 <a class="skip-link" href="#main-content" data-i18n="a11y.skip">跳到主要内容</a>
@@ -19,7 +21,9 @@
   <nav class="nav-links" aria-label="Primary">
     <a href="/home" class="{{ 'on' if active=='home' }}" data-i18n="nav.home" {% if active=='home' %}aria-current="page"{% endif %}>工作台</a>
     <a href="/" class="{{ 'on' if active=='exp' }}" data-i18n="nav.experiments" {% if active=='exp' %}aria-current="page"{% endif %}>实验</a>
+    <a href="/calendar" class="{{ 'on' if active=='calendar' }}" data-i18n="nav.calendar" {% if active=='calendar' %}aria-current="page"{% endif %}>日历</a>
     <a href="/projects" class="{{ 'on' if active=='projects' }}" data-i18n="nav.projects" {% if active=='projects' %}aria-current="page"{% endif %}>项目</a>
+    <a href="/knowledge" class="{{ 'on' if active=='knowledge' }}" data-i18n="nav.knowledge" {% if active=='knowledge' %}aria-current="page"{% endif %}>知识库</a>
     <a href="/hosts" class="{{ 'on' if active=='hosts' }}" data-i18n="nav.hosts" {% if active=='hosts' %}aria-current="page"{% endif %}>服务器</a>
     <a href="/terminal" class="{{ 'on' if active=='terminal' }}" data-i18n="nav.terminal" {% if active=='terminal' %}aria-current="page"{% endif %}>终端</a>
     <a href="/profile" class="{{ 'on' if active=='profile' }}" data-i18n="nav.profile" {% if active=='profile' %}aria-current="page"{% endif %}>个人主页</a>
@@ -76,7 +80,12 @@
       <div class="sa-section-title" id="sa-section-title">最近一周会话</div>
       <button type="button" id="sa-box-back" class="sa-mini" style="display:none">返回会话</button>
     </div>
-    <div class="sa-list" id="sa-list"><div class="tiny faint">加载中…</div></div>
+    <div class="sa-list" id="sa-list">
+      <div class="sa-skel" aria-hidden="true">
+        <div class="sa-skel-line"></div><div class="sa-skel-line"></div><div class="sa-skel-line"></div>
+      </div>
+      <span class="sr-only" role="status" data-i18n="common.loading">加载中…</span>
+    </div>
     <div class="sa-topic" id="sa-topic" style="display:none"></div>
   </div>
 </aside>
@@ -122,9 +131,8 @@
   <div class="kaka-ctx-panel" id="kaka-ctx-panel" style="display:none"></div>
 </aside>
 
-<script src="/static/js/i18n.map.js"></script>
-<script src="/static/js/i18n.js"></script>
-<script src="/static/js/app.js"></script>
+<script src="{{ asset('js/i18n.js') }}"></script>
+<script src="{{ asset('js/app.js') }}"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

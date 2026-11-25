@@ -209,5 +209,5 @@ window.__PAGE__ = {
   navInitial: {{ (current_user.username)[0] | tojson }}
 };
 </script>
-<script src="/static/js/profile.js"></script>
+<script src="{{ asset('js/profile.js') }}"></script>
 {% endblock %}
