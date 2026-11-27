@@ -1,0 +1,115 @@
+{% extends "layouts/base.html" %}
+{% block title %}好友 · 科研实验助手{% endblock %}
+{% block body_class %}page-friends{% if embed %} embed{% endif %}{% endblock %}
+{% block body %}
+<div class="fz" id="fz">
+
+  <aside class="fz-side" id="fz-side" aria-label="会话与好友">
+    <div class="fz-me">
+      <span class="fz-avatar me" data-avatar-slot="me">{{ boot.me.username[:1]|upper }}</span>
+      <div class="fz-me-meta">
+        <b>{{ boot.me.username }}</b>
+        <span class="tiny faint" id="fz-me-friends">好友 {{ boot.friends|length }} 人</span>
+      </div>
+      <button type="button" class="fz-icon" id="fz-settings" title="好友设置" aria-label="好友设置">⚙</button>
+    </div>
+
+    <div class="fz-find-wrap">
+      <input id="fz-find" type="search" placeholder="找人 / 搜好友" aria-label="搜索用户">
+      <div class="fz-find-result" id="fz-find-result" hidden></div>
+    </div>
+
+    <div class="fz-tabs" role="tablist">
+      <button type="button" role="tab" class="on" data-tab="chat">消息</button>
+      <button type="button" role="tab" data-tab="friends">好友</button>
+      <button type="button" role="tab" data-tab="new">新朋友<span class="fz-dot" id="fz-dot" hidden></span></button>
+    </div>
+
+    <div class="fz-list" id="fz-list" role="tabpanel"></div>
+
+    <div class="fz-side-foot">
+      <label class="fz-switch" title="导航栏不再显示「好友」，从 /friends 也能进来">
+        <input type="checkbox" id="fz-hide-nav"> <span>隐藏导航入口</span>
+      </label>
+    </div>
+  </aside>
+
+  <main class="fz-main" id="fz-main">
+    <div class="fz-empty" id="fz-empty">
+      <span class="fz-empty-glyph">✉</span>
+      <b>选一个人开始聊</b>
+      <span class="tiny faint">可以发文字、发实验情况、发你的日历，也可以把朋友拉进项目</span>
+    </div>
+
+    <section class="fz-chat" id="fz-chat" hidden>
+      <header class="fz-chat-head">
+        <span class="fz-avatar" id="fz-peer-avatar"></span>
+        <div class="fz-chat-title">
+          <b id="fz-peer-name"></b>
+          <span class="tiny faint" id="fz-peer-sub"></span>
+        </div>
+        <div class="fz-chat-ops">
+          <button type="button" class="fz-icon" id="fz-fold" title="只留聊天区" aria-label="只留聊天区">▤</button>
+          <button type="button" class="fz-icon" id="fz-min" title="最小化到右下角" aria-label="最小化">—</button>
+          <button type="button" class="fz-icon" id="fz-more" title="更多" aria-label="更多">⋯</button>
+        </div>
+        <div class="fz-menu" id="fz-menu" hidden>
+          <button type="button" data-act="alias">设置备注名</button>
+          <button type="button" data-act="resources">看 TA 的算力空档</button>
+          <button type="button" data-act="invite">拉 TA 进项目</button>
+          <button type="button" data-act="block" class="danger">拉黑</button>
+          <button type="button" data-act="remove" class="danger">删除好友</button>
+        </div>
+      </header>
+
+      <div class="fz-stream" id="fz-stream" aria-live="polite"></div>
+
+      <div class="fz-composer">
+        <div class="fz-tools">
+          <button type="button" class="fz-tool" id="fz-tool-img" title="发送图片（也可直接粘贴或拖入）">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.6"/><circle cx="8.6" cy="9.6" r="1.5"/><path d="M21 16.2l-4.8-4.8-3.9 3.9-2.9-2.9L3 18.8"/></svg>图片</button>
+          <button type="button" class="fz-tool" id="fz-tool-file" title="发送文件（最大 10 MB）">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 11.6l-7.9 7.9a4.8 4.8 0 01-6.8-6.8l8.4-8.4a3.2 3.2 0 014.5 4.5l-8.4 8.4a1.6 1.6 0 01-2.3-2.3l7.6-7.6"/></svg>文件</button>
+          <button type="button" class="fz-tool" id="fz-tool-exp" title="分享实验情况">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 4.5v15h15"/><path d="M7.5 15.5l4-5 3 2.8 4.5-6.3"/></svg>实验</button>
+          <button type="button" class="fz-tool" id="fz-tool-cal" title="分享最近的日历">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5.2" width="17" height="15" rx="2.6"/><path d="M3.5 10h17M8.2 3.2v4M15.8 3.2v4"/></svg>日历</button>
+          <button type="button" class="fz-tool" id="fz-tool-digest" title="把本周进展摘要发给好友">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.2" y="3.8" width="15.6" height="16.4" rx="2.6"/><path d="M8.2 9h7.6M8.2 12.8h7.6M8.2 16.6h4.6"/></svg>摘要</button>
+          <button type="button" class="fz-tool" id="fz-tool-multi" title="把这条消息同时发给几位好友">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9.2" cy="8.6" r="3.1"/><path d="M3.6 19.6c0-3.1 2.5-5.2 5.6-5.2s5.6 2.1 5.6 5.2"/><path d="M16.4 6.2a3 3 0 010 5.8"/><path d="M17.2 14.6c2.1.4 3.6 2.2 3.6 5"/></svg>多选</button>
+          <span class="fz-tip tiny faint">Enter 发送 · Shift+Enter 换行</span>
+        </div>
+        <input type="file" id="fz-file-input" hidden>
+        <textarea id="fz-input" rows="2" maxlength="2000" placeholder="说点什么…"
+                  aria-label="消息输入"></textarea>
+        <div class="fz-send-row">
+          <button type="button" class="btn primary" id="fz-send">发送</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- 最小化后的悬浮条：像 QQ 最小化到任务栏，点一下就回来 -->
+<button type="button" class="fz-mini" id="fz-mini" hidden>
+  <span class="fz-avatar sm" id="fz-mini-avatar"></span>
+  <span class="fz-mini-name" id="fz-mini-name"></span>
+  <span class="fz-mini-badge" id="fz-mini-badge" hidden>0</span>
+</button>
+
+<!-- 分享实验弹窗 -->
+<div class="fz-modal" id="fz-modal" hidden>
+  <div class="fz-modal-box" role="dialog" aria-modal="true" aria-labelledby="fz-modal-title">
+    <header class="fz-modal-head">
+      <b id="fz-modal-title">分享实验</b>
+      <button type="button" class="fz-icon" id="fz-modal-close" aria-label="关闭">×</button>
+    </header>
+    <div class="fz-modal-body" id="fz-modal-body"></div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script id="fz-boot" type="application/json">{{ boot|tojson }}</script>
+<script src="{{ asset('js/friends.js') }}"></script>
+{% endblock %}

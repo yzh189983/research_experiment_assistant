@@ -103,15 +103,15 @@ DEFAULTS = {
         "password_reset_ttl_sec": 1800,  # 密码重置链接有效期（默认 30 分钟）
     },
     "mail": {
-        # SMTP 邮件：用于「忘记密码」发送重置链接。默认开启，使用系统邮箱发信。
-        # 密码不写在此处（源码会进版本库），由 data/config.json 加密保存。
+        # SMTP 邮件：用于「忘记密码」发送重置链接。默认关闭，开启后由用户在设置页填写。
+        # 账号密码一律不写进源码（源码会进版本库），由 data/config.json 加密保存。
         # 163 邮箱需在网页端开启 SMTP 并使用「授权码」登录（非网页登录密码）。
-        "enabled": True,
-        "host": "smtp.163.com",
+        "enabled": False,
+        "host": "",
         "port": 465,                # 163 推荐 465 + SSL/TLS
-        "username": "yzh189983@163.com",
+        "username": "",
         "password": "",             # 由 data/config.json 提供（加密落盘）
-        "from_addr": "yzh189983@163.com",
+        "from_addr": "",
         "use_ssl": True,            # True=SSL/TLS(465)，False=STARTTLS
         "timeout": 10,
     },

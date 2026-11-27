@@ -6,25 +6,62 @@
 <title>登录 · 科研实验助手</title>
 <link rel="stylesheet" href="{{ asset('css/app.css') }}">
 <style>
-.auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:40px 20px;background:var(--bg)}
-.auth-card{width:100%;max-width:380px;background:var(--paper);border:1px solid var(--border)}
+.auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:40px 20px;background:var(--bg);position:relative;overflow:hidden}
+/* 会议背景：斜向铺开的会议卡片（缩写 / 年份城市 / 会期），像贴满会议海报的墙 */
+.auth-bg{position:absolute;inset:0;pointer-events:none;z-index:0;user-select:none;overflow:hidden}
+/* 整墙沿斜向缓慢往复漂移，配合卡片自身的浮游，形成“悬着的会议牌”感 */
+.auth-bg-wall{position:absolute;inset:-8% -12%;display:grid;grid-template-columns:repeat(auto-fill,190px);grid-auto-rows:1fr;gap:20px 22px;align-content:stretch;justify-content:center;transform:rotate(-5deg);animation:conf-drift 80s ease-in-out infinite alternate}
+@keyframes conf-drift{from{transform:rotate(-5deg) translate3d(-30px,-20px,0)}to{transform:rotate(-5deg) translate3d(30px,20px,0)}}
+.conf-card{--dy:0px; --rot:0deg; --amp:6px; position:relative;display:flex;flex-direction:column;justify-content:center;gap:3px;padding:12px 13px;border:1px solid rgba(21,128,61,.19);border-radius:3px;background:rgba(255,255,255,.68);overflow:hidden;animation:conf-float var(--dur,11s) ease-in-out var(--delay,0s) infinite alternate}
+@keyframes conf-float{
+  from{transform:translate3d(0,calc(var(--dy) - var(--amp)),0) rotate(var(--rot))}
+  to{transform:translate3d(0,calc(var(--dy) + var(--amp)),0) rotate(var(--rot))}
+}
+.conf-card::before{content:"";position:absolute;left:0;top:0;width:100%;height:2px;background:rgba(21,128,61,.26)}
+.conf-card b{font-family:var(--serif);font-size:14.5px;font-weight:600;letter-spacing:.02em;line-height:1.2;color:rgba(21,128,61,.72)}
+.conf-card span{font-size:10.5px;color:rgba(17,17,17,.46);letter-spacing:.01em}
+.conf-card em{font-style:normal;font-family:var(--mono);font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:rgba(17,17,17,.30)}
+/* 少量卡片填淡绿，避免整墙白卡的单调 */
+.conf-card.tint{background:rgba(34,197,94,.11);border-color:rgba(21,128,61,.26)}
+.conf-card.tint::before{background:rgba(34,197,94,.60)}
+.conf-card.tint b{color:rgba(21,128,61,.90)}
+/* 错落排布 + 各自的浮游周期：位移、角度、幅度、相位都不同，避免同步摆动 */
+.conf-card:nth-child(4n+2){--dy:18px;  --amp:7px; --dur:11s;   --delay:-2s}
+.conf-card:nth-child(7n+5){--dy:-15px; --rot:-.8deg; --amp:6px; --dur:13s;   --delay:-6s}
+.conf-card:nth-child(9n+4){--dy:9px;   --rot:.7deg;  --amp:8px; --dur:9.5s;  --delay:-9s}
+.conf-card:nth-child(11n+8){--dy:-6px; --amp:5px; --dur:14.5s; --delay:-4s}
+/* 中心留白：越靠近登录卡片越淡，四周保留卡片墙的纹理 */
+.auth-bg-veil{position:absolute;inset:0;background:radial-gradient(52% 46% at 50% 50%,#F7F7F7 0%,rgba(247,247,247,.99) 34%,rgba(247,247,247,.74) 62%,rgba(247,247,247,0) 100%)}
+/* 系统开启“减少动态效果”时静止，但保留错落角度 */
+@media (prefers-reduced-motion:reduce){
+  .auth-bg-wall{animation:none; transform:rotate(-5deg)}
+  .conf-card{animation:none; transform:translateY(var(--dy)) rotate(var(--rot))}
+}
+@media (max-width:640px){
+  .auth-bg-wall{grid-template-columns:repeat(auto-fill,142px);grid-auto-rows:64px;gap:14px;inset:-18% -34%}
+  .conf-card{--amp:3px; padding:9px 10px}
+  .conf-card b{font-size:12px}
+  .conf-card span{font-size:9.5px}
+  .conf-card em{font-size:8.5px}
+}
+.auth-card{width:100%;max-width:380px;background:var(--paper);border:1px solid var(--border);position:relative;z-index:1}
 .auth-top{padding:30px 32px 22px;border-bottom:1px solid var(--rule)}
 .auth-mark{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--ink)}
-.auth-mark .brand-mark{width:12px;height:12px;background:var(--accent);display:inline-block}
+.auth-mark .brand-mark{width:12px;height:12px;background:var(--accent-bright);display:inline-block}
 .auth-top h1{font-family:var(--serif);font-size:28px;font-weight:500;margin:20px 0 6px;letter-spacing:-.01em}
 .auth-top p{font-size:12.5px;color:var(--muted);line-height:1.6}
 .auth-tabs{display:flex;gap:0;border-bottom:1px solid var(--rule);padding:0 32px}
 .auth-tab{flex:1;text-align:center;padding:13px 0 11px;font-size:13px;color:var(--muted);background:none;border:none;border-bottom:2px solid transparent;cursor:pointer;font-family:inherit}
-.auth-tab.on{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
+.auth-tab.on{color:var(--accent);border-bottom-color:var(--accent-bright);font-weight:600}
 .auth-body{padding:26px 32px 30px}
 .auth-label{display:block;font-size:11px;letter-spacing:var(--tracking);text-transform:uppercase;color:var(--muted);margin:0 0 7px}
 .auth-input{width:100%;height:38px;padding:0 11px;border:1px solid var(--border);border-radius:var(--radius);background:var(--paper);outline:none}
-.auth-input:focus{border-color:var(--accent)}
+.auth-input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(34,197,94,.16)}
 .auth-field{margin-bottom:16px}
 .auth-row{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--muted);margin:2px 0 20px}
 .auth-row a{color:var(--accent);text-decoration:none}
 .auth-row label{display:flex;align-items:center;gap:6px;cursor:pointer}
-.auth-error{background:var(--err-soft);border:1px solid #E2C9C4;color:var(--err);font-size:12.5px;padding:9px 11px;border-radius:var(--radius);margin-bottom:16px}
+.auth-error{background:var(--err-soft);border:1px solid #E8C9C9;color:var(--err);font-size:12.5px;padding:9px 11px;border-radius:var(--radius);margin-bottom:16px}
 .auth-submit{width:100%;height:40px}
 .auth-foot{padding:16px 32px;border-top:1px solid var(--rule);font-size:12px;color:var(--muted);text-align:center;line-height:1.8}
 .auth-foot a{color:var(--accent);text-decoration:none;cursor:pointer}
@@ -37,6 +74,44 @@
 <a class="skip-link" href="#login-main" data-i18n="a11y.skip">跳到主要内容</a>
 <button type="button" class="lang-toggle auth-lang" data-i18n-toggle aria-label="切换语言 / Switch language">文/A</button>
 <main class="auth-wrap" id="login-main" tabindex="-1">
+  {# 会议背景：24 个跨学科会议做成卡片墙，纯装饰，屏幕阅读器跳过 #}
+  {% set confs = [
+    ('NeurIPS', '2026 · Vancouver', 'Dec 6–12'),
+    ('ICML', '2026 · Vienna', 'Jul 21–26'),
+    ('ICLR', '2026 · Singapore', 'Apr 24–28'),
+    ('CVPR', '2026 · Denver', 'Jun 3–7'),
+    ('ECCV', '2026 · Malmö', 'Sep 8–12'),
+    ('AAAI', '2026 · Philadelphia', 'Feb 20–27'),
+    ('IJCAI', '2026 · Bremen', 'Aug 8–14'),
+    ('KDD', '2026 · Jeju', 'Aug 2–6'),
+    ('WWW', '2026 · Dublin', 'Apr 13–17'),
+    ('SIGGRAPH', '2026 · Los Angeles', 'Aug 9–13'),
+    ('ICRA', '2026 · Vienna', 'Jun 1–5'),
+    ('ACL', '2026 · Vienna', 'Jul 27–31'),
+    ('EMNLP', '2026 · Miami', 'Nov 7–11'),
+    ('NAACL', '2026 · Albuquerque', 'Apr 30–May 5'),
+    ('ICASSP', '2026 · Barcelona', 'Apr 19–24'),
+    ('Interspeech', '2026 · Sydney', 'Sep 14–18'),
+    ('ACM MM', '2026 · Rio de Janeiro', 'Oct 26–30'),
+    ('CHI', '2026 · Yokohama', 'Apr 25–30'),
+    ('CoRL', '2026 · Atlanta', 'Nov 9–13'),
+    ('MICCAI', '2026 · Strasbourg', 'Oct 5–9'),
+    ('ISMB', '2026 · Liverpool', 'Jul 12–16'),
+    ('CNS', '2026 · Boston', 'Jul 18–22'),
+    ('SfN', '2026 · Chicago', 'Nov 14–18'),
+    ('ISMRM', '2026 · Cape Town', 'May 9–14')
+  ] %}
+  <div class="auth-bg" aria-hidden="true">
+    <div class="auth-bg-wall">
+      {# 三轮顺序错开，避免同一会议在屏幕上排成直线 #}
+      {% for rep in range(3) %}{% set shift = (rep * 7) % 24 %}{% for name, place, dates in confs[shift:] + confs[:shift] %}
+      <div class="conf-card{% if loop.index0 % 8 == 3 %} tint{% endif %}">
+        <b>{{ name }}</b><span>{{ place }}</span><em>{{ dates }}</em>
+      </div>
+      {% endfor %}{% endfor %}
+    </div>
+    <i class="auth-bg-veil"></i>
+  </div>
   <div class="auth-card">
     <div class="auth-top">
       <div class="auth-mark"><span class="brand-mark" aria-hidden="true"></span><span data-i18n="brand.name">科研实验助手</span> <small style="color:var(--faint)">rekit</small></div>

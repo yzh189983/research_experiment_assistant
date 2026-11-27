@@ -92,8 +92,10 @@
             <div class="profile-value">{{ profile.bio or '还没有写个人简介。' }}</div>
           </div>
           <div class="profile-section">
-            <div class="profile-label">方法与技能</div>
-            <div class="profile-value">{{ profile.skills or '未填写' }}</div>
+            <div class="profile-label">技能标签</div>
+            {% if profile.skills %}
+            <div class="tag-row">{% for s in profile.skills %}<span class="tag">{{ s }}</span>{% endfor %}</div>
+            {% else %}<div class="profile-value muted">未填写</div>{% endif %}
           </div>
           <div class="profile-section">
             <div class="profile-label">教育 / 工作经历</div>
@@ -145,8 +147,9 @@
           </div>
           <label class="field"><span>个人简介</span>
             <textarea id="pf-bio" rows="4" placeholder="用几句话介绍你的研究兴趣与工作…">{{ profile.bio or '' }}</textarea></label>
-          <label class="field"><span>方法与技能</span>
-            <textarea id="pf-skills" rows="3" placeholder="例如：PyTorch、统计建模、SSH 集群、实验设计…">{{ profile.skills or '' }}</textarea></label>
+          <label class="field"><span>技能标签 <em>逗号分隔，最多 8 个，每个不超过 16 字</em></span>
+            <input type="text" id="pf-skills" value="{{ profile.skills|join('，') }}"
+                   placeholder="例如：PyTorch，统计建模，SSH 集群，实验设计"></label>
           <div class="grid2">
             <label class="field"><span>教育经历</span>
               <textarea id="pf-education" rows="3" placeholder="学校 / 专业 / 学位 / 时间">{{ profile.education or '' }}</textarea></label>
@@ -167,6 +170,14 @@
           </div>
           <label class="field"><span>个人 / 实验室主页</span>
             <input type="text" id="pf-website" value="{{ profile.website or '' }}" placeholder="https://..."></label>
+
+          <div class="field">
+            <span>资源空档共享</span>
+            <label class="fz-switch" style="display:flex;gap:8px;align-items:flex-start">
+              <input type="checkbox" id="pf-resource-share" {% if resource_scope == 'friends' %}checked{% endif %}>
+              <span class="tiny faint">向好友显示「卡型号 + 显存 + 未来 48 小时空闲时段」。不会显示主机、IP、路径、占用人或实验名。</span>
+            </label>
+          </div>
           <div class="hint">所有字段均可留空。链接只接受 http:// 或 https:// 开头的地址。</div>
         </div>
       </div>

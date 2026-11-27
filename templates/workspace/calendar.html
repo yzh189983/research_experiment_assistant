@@ -15,8 +15,14 @@
     </div>
   </div>
   <div class="exp-actions">
+    <label class="cal-with-pick" title="把好友的日历叠加进本月视图">
+      <span class="tiny faint">叠加好友</span>
+      <select id="cal-with" aria-label="叠加查看好友的日历">
+        <option value="0">不叠加</option>
+      </select>
+    </label>
     <button class="btn sm" id="cal-today-top" type="button" data-i18n="calendar.today">回到今天</button>
-    <button class="btn primary sm" id="cal-new" type="button" data-i18n="calendar.new">＋ 新建计划</button>
+    <button class="btn bright sm" id="cal-new" type="button" data-i18n="calendar.new">＋ 新建计划</button>
   </div>
 </div>
 
@@ -28,6 +34,7 @@
       <button class="btn sm cal-nav" id="cal-next" type="button" aria-label="下一月" title="下一月">›</button>
       <span class="cal-hint tiny faint" data-i18n="calendar.hint">点空白处新建，点条目编辑；改日期即可顺延。</span>
     </div>
+    <div id="cal-with-note" class="cal-with-note" hidden></div>
     <div class="cal-week" aria-hidden="true">
       <span data-i18n="calendar.w1">一</span><span data-i18n="calendar.w2">二</span>
       <span data-i18n="calendar.w3">三</span><span data-i18n="calendar.w4">四</span>
@@ -87,8 +94,12 @@
           <span id="cal-note-label" data-i18n="calendar.f.note">备注（完成结果 / 没做的原因）</span>
           <textarea id="cal-f-note" rows="3" maxlength="1000" placeholder="完成后记一句实际结果，方便月末回看"></textarea>
         </label>
+        <label class="cal-share-row tiny">
+          <span>这条可以共享给好友看</span>
+          <input type="checkbox" id="cal-f-shared" checked>
+        </label>
         <div class="cal-form-actions">
-          <button class="btn primary" id="cal-save" type="button" data-i18n="calendar.save">保存</button>
+          <button class="btn bright" id="cal-save" type="button" data-i18n="calendar.save">保存</button>
           <button class="btn danger" id="cal-delete" type="button" style="display:none" data-i18n="calendar.delete">删除</button>
           <span class="tiny faint" id="cal-form-hint"></span>
         </div>
@@ -107,6 +118,30 @@
         </div>
       </div>
     </section>
+
+    <section class="card cal-panel" id="cal-share-panel">
+      <div class="sec-head">
+        <div class="sec-title">共享给好友</div>
+      </div>
+      <div class="card-pad cal-share">
+        <label class="cal-share-row">
+          <span>好友可见我的日历</span>
+          <input type="checkbox" id="cal-share-scope">
+        </label>
+        <p class="tiny faint">
+          只共享日期 / 标题 / 状态，不含完成结果、项目与实验。每条计划可单独关闭共享。
+        </p>
+        <div class="cal-share-row">
+          <select id="cal-share-days" aria-label="链接有效天数">
+            <option value="7">未来 7 天</option>
+            <option value="14" selected>未来 14 天</option>
+            <option value="30">未来 30 天</option>
+          </select>
+          <button class="btn sm" id="cal-share-link" type="button">生成只读链接</button>
+        </div>
+        <div id="cal-share-links" class="cal-share-links"></div>
+      </div>
+    </section>
   </aside>
 </div>
 {% endblock %}
@@ -114,4 +149,5 @@
 {% block scripts %}
 <script id="cal-boot" type="application/json">{{ {"month": month, "start": start, "end": end, "today": today, "items": plans, "stats": stats, "experiments": experiments, "statuses": plan_statuses}|tojson }}</script>
 <script src="{{ asset('js/calendar.js') }}"></script>
+<script src="{{ asset('js/calendar-share.js') }}"></script>
 {% endblock %}

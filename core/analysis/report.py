@@ -32,7 +32,9 @@ def _commit_label(run, markdown=False):
 
 def build(eid, limit_audits=200):
     """构建完整报告数据字典（调用方已校验归属）。"""
-    exp = db.get_experiment(eid)
+    # 归属校验由调用方负责（见 docstring），这里直接取，
+    # 免得在后台导出 / 无登录上下文的定时任务里拿不到实验。
+    exp = dict(db.q1("SELECT * FROM experiments WHERE id=?", (int(eid),)) or {})
     if not exp:
         return None
     runs = db.list_runs(eid)
@@ -75,7 +77,23 @@ def build(eid, limit_audits=200):
         "code_sha": (latest or {}).get("git_sha") or "",
         # F5：用户点「统计对比」后写进 stats_json 的组间比较（含多重校正）
         "group_stats": _load((latest or {}).get("stats_json"), {}),
+        # R1：好友签署过的同行复核（只取 done，撤销/过期的都不进报告）
+        "peer_reviews": _peer_reviews(eid),
     }
+
+
+def _peer_reviews(eid):
+    """报告里的「复核签署」段：谁、看什么、结论、时间、签名前缀。"""
+    rows = db.q(
+        """SELECT r.id, r.scope, r.verdict, r.note, r.signature, r.done_at,
+                  u.username AS reviewer_name
+           FROM review_requests r JOIN users u ON u.id = r.reviewer_id
+           WHERE r.experiment_id=? AND r.status='done'
+           ORDER BY r.done_at, r.id""", (int(eid),))
+    return [{"id": int(r["id"]), "scope": r["scope"], "verdict": r["verdict"],
+             "note": r["note"] or "", "signature": r["signature"] or "",
+             "done_at": r["done_at"] or 0,
+             "reviewer": r["reviewer_name"] or ""} for r in rows]
 
 
 def _experiment_stats(eid):
@@ -316,7 +334,20 @@ def markdown(r):
         if c.get("unpriced_runs"):
             out += [f"- 其中 {c['unpriced_runs']} 次运行的主机未设单价，未计入金额。", ""]
 
-    out += ["## 九、实验过程摘要（审计轨迹）", "", process_summary(r.get("audits")), ""]
+    peers = r.get("peer_reviews") or []
+    if peers:
+        scope_name = {"criteria": "判据", "stats": "统计", "repro": "复现"}
+        verdict_name = {"pass": "通过", "minor": "有保留", "major": "不通过"}
+        out += ["## 九、同行复核签署", ""]
+        for p in peers:
+            out += [f"- **{p['reviewer']}** 复核了{scope_name.get(p['scope'], p['scope'])}，"
+                    f"结论：**{verdict_name.get(p['verdict'], p['verdict'])}**"
+                    f"（{db_time(p['done_at'])}）",
+                    f"  - 意见：{p['note']}",
+                    f"  - 签名：{p['signature'][:16]}…（站内防篡改指纹，非第三方公证）", ""]
+        out += ["复核意见在原记录签署后不可修改；如需新意见，应再发起一轮复核。", ""]
+
+    out += ["## 十、实验过程摘要（审计轨迹）", "", process_summary(r.get("audits")), ""]
     return "\n".join(out)
 
 
@@ -487,7 +518,20 @@ def docx_bytes(r):
         if c.get("unpriced_runs"):
             doc.add_paragraph(f"其中 {c['unpriced_runs']} 次运行的主机未设单价，未计入金额。")
 
-    doc.add_heading("九、实验过程摘要（审计轨迹）", level=1)
+    peers = r.get("peer_reviews") or []
+    if peers:
+        scope_name = {"criteria": "判据", "stats": "统计", "repro": "复现"}
+        verdict_name = {"pass": "通过", "minor": "有保留", "major": "不通过"}
+        doc.add_heading("九、同行复核签署", level=1)
+        for p in peers:
+            doc.add_paragraph(
+                f"{p['reviewer']} 复核了{scope_name.get(p['scope'], p['scope'])}，"
+                f"结论：{verdict_name.get(p['verdict'], p['verdict'])}"
+                f"（{db_time(p['done_at'])}）", style="List Bullet")
+            doc.add_paragraph(f"意见：{p['note']}")
+            doc.add_paragraph(f"签名：{p['signature'][:16]}…（站内防篡改指纹，非第三方公证）")
+
+    doc.add_heading("十、实验过程摘要（审计轨迹）", level=1)
     for line in process_summary(r.get("audits")).splitlines():
         doc.add_paragraph(line.lstrip("- "))
 

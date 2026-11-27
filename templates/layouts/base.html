@@ -10,7 +10,7 @@
 {% block head %}{% endblock %}
 <meta name="i18n-map" content="{{ asset('js/i18n.map.js') }}">
 </head>
-<body class="{% block body_class %}{% endblock %}">
+<body class="{% block body_class %}{% endblock %}" data-page="{{ active }}">
 <a class="skip-link" href="#main-content" data-i18n="a11y.skip">跳到主要内容</a>
 <header class="nav">
   <a class="brand" href="/" aria-label="rekit home">
@@ -26,7 +26,9 @@
     <a href="/knowledge" class="{{ 'on' if active=='knowledge' }}" data-i18n="nav.knowledge" {% if active=='knowledge' %}aria-current="page"{% endif %}>知识库</a>
     <a href="/hosts" class="{{ 'on' if active=='hosts' }}" data-i18n="nav.hosts" {% if active=='hosts' %}aria-current="page"{% endif %}>服务器</a>
     <a href="/terminal" class="{{ 'on' if active=='terminal' }}" data-i18n="nav.terminal" {% if active=='terminal' %}aria-current="page"{% endif %}>终端</a>
+    {% if not hide_friends %}<a href="/friends" class="nav-friends {{ 'on' if active=='friends' }}" data-i18n="nav.friends" {% if active=='friends' %}aria-current="page"{% endif %}>好友<span id="nav-dm-badge" class="nav-dm-badge" hidden>0</span></a>{% endif %}
     <a href="/profile" class="{{ 'on' if active=='profile' }}" data-i18n="nav.profile" {% if active=='profile' %}aria-current="page"{% endif %}>个人主页</a>
+    {% if current_user and current_user.role == 'admin' %}<a href="/admin" class="nav-admin {{ 'on' if active=='admin' }}" title="运营看板（仅管理员）" {% if active=='admin' %}aria-current="page"{% endif %}>运营</a>{% endif %}
     <a href="/settings" class="{{ 'on' if active=='settings' }}" data-i18n="nav.settings" {% if active=='settings' %}aria-current="page"{% endif %}>设置</a>
   </nav>
   <div class="nav-user">
@@ -53,14 +55,25 @@
 {% endif %}
 <div id="toast" class="toast-stack" role="status" aria-live="polite" aria-atomic="false"></div>
 
-<!-- 助手 dock：卡卡 / SuperAgent 共用右下角入口，避免遮挡正文 -->
-<div id="assist-dock" class="assist-dock">
-<div class="assist-dock-menu" id="assist-menu">
-<!-- SuperAgent：左侧独立入口与侧边栏 -->
+<!-- 助手入口的交互载体：视觉入口已并入底部伸缩卡片 #pod，这里保留原按钮与面板以复用既有逻辑 -->
+<div id="assist-dock" class="assist-dock assist-dock-legacy">
 <button id="sa-buddy" class="sa-buddy" type="button" aria-label="打开 SuperAgent" aria-expanded="false" title="SuperAgent · 会话管理">
   <span class="sa-buddy-glyph" aria-hidden="true">⬡</span>
   <span class="sa-buddy-label">SuperAgent</span>
 </button>
+<button id="kaka-buddy" class="kaka-buddy" type="button" aria-label="打开卡卡助手" aria-expanded="false" title="卡卡 · 科研副驾">
+  <span class="kaka-antenna kaka-antenna-l" aria-hidden="true"></span>
+  <span class="kaka-antenna kaka-antenna-r" aria-hidden="true"></span>
+  <span class="kaka-face" aria-hidden="true">
+    <span class="kaka-eye kaka-eye-l"></span>
+    <span class="kaka-eye kaka-eye-r"></span>
+    <span class="kaka-blush kaka-blush-l"></span>
+    <span class="kaka-blush kaka-blush-r"></span>
+    <span class="kaka-mouth"></span>
+  </span>
+  <span class="kaka-bubble" id="kaka-bubble" aria-hidden="true">嗨，我是卡卡</span>
+</button>
+</div>
 <div id="sa-overlay" class="sa-overlay" aria-hidden="true"></div>
 <aside id="sa-panel" class="sa-panel" aria-label="SuperAgent 会话管理" aria-hidden="true">
   <div class="sa-head">
@@ -90,20 +103,91 @@
   </div>
 </aside>
 
-<button id="kaka-buddy" class="kaka-buddy" type="button" aria-label="打开卡卡助手" aria-expanded="false" title="卡卡 · 科研副驾">
-  <span class="kaka-antenna kaka-antenna-l" aria-hidden="true"></span>
-  <span class="kaka-antenna kaka-antenna-r" aria-hidden="true"></span>
-  <span class="kaka-face" aria-hidden="true">
-    <span class="kaka-eye kaka-eye-l"></span>
-    <span class="kaka-eye kaka-eye-r"></span>
-    <span class="kaka-blush kaka-blush-l"></span>
-    <span class="kaka-blush kaka-blush-r"></span>
-    <span class="kaka-mouth"></span>
-  </span>
-  <span class="kaka-bubble" id="kaka-bubble" aria-hidden="true">嗨，我是卡卡</span>
-</button>
+<!-- 底部可伸缩卡片：好友 / SuperAgent / 卡卡 三合一，收起时只留一条把手 -->
+<div id="pod" class="pod" data-open="0">
+  <button type="button" id="pod-handle" class="pod-handle" aria-expanded="false" aria-controls="pod-body" title="展开好友与助手">
+    <span class="pod-grip" aria-hidden="true"></span>
+    <span class="pod-handle-text" data-i18n="pod.title">好友 · 助手</span>
+    <b class="pod-badge" id="pod-handle-badge" hidden>0</b>
+  </button>
+  <div class="pod-body" id="pod-body">
+    <div class="pod-head">
+      <b data-i18n="pod.titleFull">好友 · SuperAgent · 卡卡</b>
+      <button type="button" id="pod-collapse" class="pod-collapse" aria-label="收起" data-i18n="pod.collapse">收起</button>
+    </div>
+    <div class="pod-grid">
+      <button type="button" id="pod-friends" class="pod-btn" title="好友" data-i18n-title="nav.friends">
+        <span class="pod-ico" aria-hidden="true">
+          <span class="pod-char pcf">
+            <span class="pcf-ear pcf-ear-l"></span>
+            <span class="pcf-ear pcf-ear-r"></span>
+            <span class="pcf-face">
+              <span class="pcf-eye pcf-eye-l"></span>
+              <span class="pcf-eye pcf-eye-r"></span>
+              <span class="pcf-cheek pcf-cheek-l"></span>
+              <span class="pcf-cheek pcf-cheek-r"></span>
+              <span class="pcf-mouth"></span>
+            </span>
+            <span class="pcf-hand pcf-hand-l"></span>
+            <span class="pcf-hand pcf-hand-r"></span>
+            <span class="pcf-pop">!</span>
+          </span>
+        </span>
+        <span class="pod-lab" data-i18n="nav.friends">好友</span>
+        <span class="pod-badge pod-badge-dot" id="pod-friend-badge" hidden>0</span>
+        <span class="pod-badge pod-badge-req" id="pod-req-badge" hidden>0</span>
+      </button>
+      <button type="button" id="pod-sa" class="pod-btn" title="SuperAgent 会话管理">
+        <span class="pod-ico" aria-hidden="true">
+          <span class="pod-char pca">
+            <span class="pca-antenna"></span>
+            <span class="pca-ear pca-ear-l"></span>
+            <span class="pca-ear pca-ear-r"></span>
+            <span class="pca-head">
+              <span class="pca-eye pca-eye-l"></span>
+              <span class="pca-eye pca-eye-r"></span>
+              <span class="pca-scan"></span>
+            </span>
+          </span>
+        </span>
+        <span class="pod-lab">SuperAgent</span>
+      </button>
+      <button type="button" id="pod-kaka" class="pod-btn" title="卡卡 · 科研副驾">
+        <span class="pod-ico" aria-hidden="true">
+          <span class="pod-char pck">
+            <span class="pck-antenna pck-antenna-l"></span>
+            <span class="pck-antenna pck-antenna-r"></span>
+            <span class="pck-face">
+              <span class="pck-eye pck-eye-l"></span>
+              <span class="pck-eye pck-eye-r"></span>
+              <span class="pck-blush pck-blush-l"></span>
+              <span class="pck-blush pck-blush-r"></span>
+              <span class="pck-beak"></span>
+            </span>
+          </span>
+        </span>
+        <span class="pod-lab">卡卡</span>
+      </button>
+    </div>
+    <span class="sr-only" id="pod-live" role="status" aria-live="polite"></span>
+  </div>
 </div>
-<button type="button" id="assist-toggle" class="assist-dock-toggle" aria-expanded="false" aria-label="打开助手菜单" title="助手">⋯</button>
+
+<!-- 微信式好友弹窗：内嵌 /friends?embed=1，可关闭 -->
+<div id="wx" class="wx" aria-hidden="true">
+  <div class="wx-mask" id="wx-mask"></div>
+  <section class="wx-card" role="dialog" aria-modal="true" aria-label="好友">
+    <header class="wx-head">
+      <span class="wx-dot" aria-hidden="true"></span>
+      <b data-i18n="wx.title">好友</b>
+      <span class="wx-sub" data-i18n="wx.sub">聊天 · 分享</span>
+      <a class="wx-ext" id="wx-ext" href="/friends" target="_blank" rel="noopener" data-i18n="wx.ext">新窗口</a>
+      <button type="button" id="wx-close" class="wx-close" aria-label="关闭">×</button>
+    </header>
+    <div class="wx-body">
+      <iframe id="wx-frame" class="wx-frame" title="好友聊天" loading="lazy"></iframe>
+    </div>
+  </section>
 </div>
 <div id="kaka-overlay" class="kaka-overlay" aria-hidden="true"></div>
 <aside id="kaka-pop" class="kaka-pop" aria-label="卡卡对话" aria-hidden="true">
@@ -133,6 +217,7 @@
 
 <script src="{{ asset('js/i18n.js') }}"></script>
 <script src="{{ asset('js/app.js') }}"></script>
+<script src="{{ asset('js/pod.js') }}"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

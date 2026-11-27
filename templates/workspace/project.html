@@ -141,6 +141,23 @@
       <button class="btn sm" id="btn-member-add">添加 / 更新成员</button>
     </div>
 
+    <div class="plan-label" style="margin-top:18px">从好友里拉人</div>
+    <div class="project-create-fields">
+      <select class="log-tool" id="friend-pick" aria-label="选择好友" style="min-width:180px">
+        <option value="">加载好友中…</option>
+      </select>
+      <select class="log-tool" id="friend-role" aria-label="好友加入后的角色">
+        <option value="viewer">viewer · 只读</option>
+        <option value="editor">editor · 可改可跑</option>
+      </select>
+      <button class="btn sm" id="btn-friend-invite">发邀请</button>
+      <button class="btn ghost sm" id="btn-friend-refresh">刷新好友</button>
+    </div>
+    <div class="tiny faint" style="margin-top:6px">
+      会给对方发一条私信卡片，72 小时内有效且只能本人接受；对方在聊天里点一下即可申请加入。
+    </div>
+    <div id="friend-invite-result" class="tiny faint" style="margin-top:6px"></div>
+
     <div class="plan-label" style="margin-top:18px">邀请链接</div>
     <div class="project-create-fields">
       <select class="log-tool" id="invite-role" aria-label="邀请链接的角色">
@@ -339,6 +356,8 @@
       <div class="concl-card" data-cid="{{ c.id }}">
         <div class="concl-head"><b>{{ c.title }}</b>
           <span class="tiny faint">引用 {{ c.evidence|length }} 个 run</span>
+          <button class="btn ghost sm concl-send" data-cid="{{ c.id }}"
+                  title="发给好友，请他们附议或提异议">发给好友</button>
           {% if role in ['owner', 'editor'] %}
           <button class="concl-del" data-cid="{{ c.id }}" title="删除">×</button>
           {% endif %}

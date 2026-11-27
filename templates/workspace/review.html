@@ -1,0 +1,379 @@
+{% extends "layouts/base.html" %}
+{% block title %}{{ (boot.exp_title if boot else '复核') }} · 同行复核{% endblock %}
+{% block body_class %}page-review{% endblock %}
+{% block head %}
+<style>
+  .rv { max-width: 920px; margin: 28px auto 80px; padding: 0 20px; }
+  .rv-top { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:18px; }
+  .rv-top a.back { font-size:13px; color:var(--muted); text-decoration:none; }
+  .rv-top a.back:hover { color:var(--accent); }
+  .rv h1 { font-size:22px; margin:0; line-height:1.35; }
+  .rv-tag { font-size:11px; padding:2px 8px; border-radius:99px; border:1px solid var(--border); color:var(--muted); }
+  .rv-tag.hot { border-color:var(--accent); color:var(--accent); }
+  .rv-card { border:1px solid var(--border); border-radius:12px; padding:16px 18px; margin-bottom:14px; background:var(--surface); }
+  .rv-card h2 { font-size:14px; margin:0 0 10px; color:var(--muted); font-weight:600; }
+  .rv-card p { margin:0 0 8px; line-height:1.7; }
+  .rv-ask { border-left:3px solid var(--accent); padding-left:12px; color:var(--text); }
+  .rv-kv { display:grid; grid-template-columns:110px 1fr; gap:6px 12px; font-size:13px; }
+  .rv-kv b { color:var(--muted); font-weight:500; }
+  .rv-list { margin:0; padding-left:18px; font-size:13px; line-height:1.8; }
+  .rv-note { font-size:12px; color:var(--muted); margin-top:8px; }
+  .rv-q { border-top:1px dashed var(--border); padding:12px 0 4px; }
+  .rv-q:first-of-type { border-top:0; }
+  .rv-q b { display:block; font-size:13px; margin-bottom:8px; }
+  .rv-opts { display:flex; gap:8px; flex-wrap:wrap; }
+  .rv-opt { font-size:12px; padding:5px 12px; border-radius:99px; border:1px solid var(--border);
+            background:transparent; color:var(--muted); cursor:pointer; }
+  .rv-opt.on { border-color:var(--accent); color:var(--accent); background:rgba(212,160,23,.08); }
+  .rv-opts.wide .rv-opt.on { font-weight:600; }
+  .rv textarea { width:100%; min-height:96px; padding:10px 12px; border-radius:10px; border:1px solid var(--border);
+                 background:var(--bg); color:var(--text); font:inherit; font-size:13px; resize:vertical; }
+  .rv input[type=text], .rv select { width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--border);
+                 background:var(--bg); color:var(--text); font:inherit; font-size:13px; }
+  .rv-row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:12px; }
+  .rv-btn { font-size:13px; padding:8px 16px; border-radius:9px; border:1px solid var(--border);
+            background:transparent; color:var(--text); cursor:pointer; }
+  .rv-btn.primary { background:var(--accent); border-color:var(--accent); color:#1a1608; font-weight:600; }
+  .rv-btn.ghost { color:var(--muted); }
+  .rv-btn:disabled { opacity:.45; cursor:not-allowed; }
+  .rv-done { border:1px solid rgba(212,160,23,.5); background:rgba(212,160,23,.06); }
+  .rv-sign { font-family:ui-monospace,Menlo,monospace; font-size:11px; color:var(--muted); word-break:break-all; }
+  .rv-err { color:#e05a5a; font-size:12px; min-height:16px; }
+  .rv-table { width:100%; border-collapse:collapse; font-size:12px; }
+  .rv-table th, .rv-table td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--border); }
+  .rv-table th { color:var(--muted); font-weight:500; }
+  .rv-empty { text-align:center; padding:60px 20px; color:var(--muted); }
+</style>
+{% endblock %}
+{% block body %}
+<div class="rv" id="rv">
+{% if error %}
+  <div class="rv-empty">
+    <b>打不开这条复核</b>
+    <p class="rv-note">{{ error }}</p>
+    <a class="rv-btn" href="/friends">回到好友页</a>
+  </div>
+{% else %}
+  <div class="rv-top">
+    <a class="back" href="/friends">← 好友</a>
+    <h1>{{ boot.exp_title }}</h1>
+    <span class="rv-tag hot" id="rv-scope"></span>
+    <span class="rv-tag" id="rv-status"></span>
+  </div>
+
+  {% if boot.ask %}
+  <div class="rv-card"><h2>发起人想请你看</h2><p class="rv-ask">{{ boot.ask }}</p></div>
+  {% endif %}
+
+  <div class="rv-card">
+    <h2>实验概况</h2>
+    <div class="rv-kv">
+      <b>创新点</b><span>{{ boot.innovation or '—' }}</span>
+      <b>核心命题</b><span>{{ boot.plan.core_claim or '—' }}</span>
+      <b>实验状态</b><span>{{ boot.exp_status or '—' }}</span>
+      <b>判据</b><span>
+        {% if boot.criteria_locked %}已锁定（跑之前定好）{% else %}未锁定{% endif %}
+      </span>
+    </div>
+  </div>
+
+  {% if boot.plan.hypothesis %}
+  <div class="rv-card"><h2>可检验假设</h2>
+    <ul class="rv-list">{% for h in boot.plan.hypothesis %}<li>{{ h }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+
+  <div class="rv-card">
+    <h2>预注册判据</h2>
+    {% if boot.criteria.success or boot.criteria.failure %}
+      {% if boot.criteria.success %}
+      <p><b style="font-size:12px;color:var(--muted)">成功</b></p>
+      <ul class="rv-list">{% for c in boot.criteria.success %}<li>{{ c }}</li>{% endfor %}</ul>
+      {% endif %}
+      {% if boot.criteria.failure %}
+      <p><b style="font-size:12px;color:var(--muted)">失败</b></p>
+      <ul class="rv-list">{% for c in boot.criteria.failure %}<li>{{ c }}</li>{% endfor %}</ul>
+      {% endif %}
+    {% else %}
+      <p class="rv-note">这个实验没有写预注册判据。</p>
+    {% endif %}
+  </div>
+
+  {% if boot.metrics %}
+  <div class="rv-card"><h2>指标（最近采样）</h2>
+    <table class="rv-table">
+      <thead><tr><th>指标</th><th>末值</th><th>最优点</th><th>样本数</th></tr></thead>
+      <tbody>
+      {% for m in boot.metrics %}
+        <tr>
+          <td>{{ m.k }}</td>
+          <td>{% if m.points %}{{ m.points[-1].v }}{% else %}—{% endif %}</td>
+          <td>{% if m.points %}{{ m.points | map(attribute='v') | list | max }}{% else %}—{% endif %}</td>
+          <td>{{ m.points | length }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <p class="rv-note">这是只读快照，不含服务器地址与日志原文。</p>
+  </div>
+  {% endif %}
+
+  {% if boot.summary and (boot.summary.verdict or boot.summary.one_liner) %}
+  <div class="rv-card"><h2>实验结论</h2>
+    <p><b>{{ boot.summary.verdict or '—' }}</b> — {{ boot.summary.one_liner or '' }}</p>
+    {% if boot.summary.key_findings %}
+    <ul class="rv-list">{% for x in boot.summary.key_findings %}<li>{{ x }}</li>{% endfor %}</ul>
+    {% endif %}
+    {% if boot.summary.limitations %}
+    <p class="rv-note">已知局限：{{ boot.summary.limitations | join('；') }}</p>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if boot.scope == 'repro' %}
+  <div class="rv-card">
+    <h2>复现</h2>
+    <p class="rv-note">这一档允许你拿到代码快照、环境与数据版本，跑一遍再判断。</p>
+    {% if boot.code_files %}
+      <p class="rv-note">包内代码：{{ boot.code_files | join('、') }}</p>
+    {% endif %}
+    <div class="rv-row">
+      <button type="button" class="rv-btn" id="rv-bundle"
+              {% if not boot.repro_ready %}disabled{% endif %}>下载复现包（zip）</button>
+      <span class="rv-note" id="rv-bundle-hint">
+        {% if not boot.repro_ready %}还没有可复现的运行记录{% endif %}
+      </span>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if boot.status == 'done' %}
+  <div class="rv-card rv-done">
+    <h2>已完成复核</h2>
+    <p><b id="rv-verdict-text"></b></p>
+    <p>{{ boot.note }}</p>
+    {% if boot.answers %}
+    <ul class="rv-list">
+      {% for a in boot.answers %}<li>{{ a.q }} → {{ a.verdict }}</li>{% endfor %}
+    </ul>
+    {% endif %}
+    <p class="rv-sign">签名 {{ boot.signature }}</p>
+    <p class="rv-note">签署后内容不可修改；如有新意见，需要再发起一轮复核。</p>
+  </div>
+  {% elif boot.role == 'reviewer' and boot.status == 'pending' %}
+  <div class="rv-card">
+    <h2>这是一条复核请求</h2>
+    <p class="rv-note">接受后你可以在 7 天内查看上述只读内容，过期自动失效。</p>
+    <div class="rv-row">
+      <button type="button" class="rv-btn primary" data-answer="accept">接受复核</button>
+      <button type="button" class="rv-btn ghost" data-answer="decline">拒绝</button>
+    </div>
+  </div>
+  {% elif boot.role == 'reviewer' and boot.status == 'accepted' %}
+  <div class="rv-card">
+    <h2>给出你的判断</h2>
+    <div id="rv-questions"></div>
+    <div style="margin-top:14px">
+      <b style="display:block;font-size:13px;margin-bottom:8px">总结论</b>
+      <div class="rv-opts wide" id="rv-verdict">
+        <button type="button" class="rv-opt" data-v="pass">通过</button>
+        <button type="button" class="rv-opt" data-v="minor">有保留</button>
+        <button type="button" class="rv-opt" data-v="major">不通过</button>
+      </div>
+    </div>
+    <p class="rv-note" style="margin-top:14px">复核意见（至少 5 个字，会写进报告）</p>
+    <textarea id="rv-note" maxlength="2000" placeholder="比如：判据在跑之前就锁定了，没问题；但 acc 提升只有 0.3 个点，建议补一次不同种子的重复。"></textarea>
+    <div class="rv-row">
+      <button type="button" class="rv-btn primary" id="rv-submit" disabled>签署并提交</button>
+      <span class="rv-err" id="rv-err"></span>
+    </div>
+  </div>
+
+  <div class="rv-card" id="rv-repro-card" {% if boot.scope != 'repro' %}hidden{% endif %}>
+    <h2>复现结果回填</h2>
+    <p class="rv-note">跑完复现包后填这里，结果会汇总到实验页（3 人复现 · 2 成功）。</p>
+    <div class="rv-row">
+      <select id="rv-repro-status" style="max-width:200px">
+        <option value="">选一个结果</option>
+        <option value="ok">成功复现</option>
+        <option value="diff">跑通但指标有差异</option>
+        <option value="fail">没能跑通</option>
+      </select>
+      <input type="text" id="rv-repro-env" placeholder="环境差异（CUDA / 卡型），可空" style="max-width:320px">
+    </div>
+    <div class="rv-row">
+      <input type="text" id="rv-repro-metric" placeholder="指标对比：acc 0.712 vs 0.708" style="max-width:420px">
+    </div>
+    <p class="rv-note">日志片段可选（≤4KB）。含本机路径或内网地址会被拒绝，不会静默保存。</p>
+    <textarea id="rv-repro-log" style="min-height:70px"></textarea>
+    <div class="rv-row">
+      <button type="button" class="rv-btn" id="rv-repro-submit">回填复现结果</button>
+      <span class="rv-err" id="rv-repro-err"></span>
+    </div>
+  </div>
+  {% elif boot.role == 'requester' and boot.status in ('pending', 'accepted') %}
+  <div class="rv-card">
+    <h2>等待对方</h2>
+    <p class="rv-note">当前状态：{{ boot.status == 'accepted' and '对方已接受，正在复核' or '已发出，等待对方接受' }}。
+      复核授权会在 7 天后自动失效。</p>
+    <div class="rv-row"><button type="button" class="rv-btn ghost" data-answer="cancel">撤销这条复核</button></div>
+  </div>
+  {% elif boot.status == 'cancelled' %}
+  <div class="rv-card"><h2>已撤销</h2><p class="rv-note">这条复核已被发起人撤销，授权立即失效。</p></div>
+  {% elif boot.status == 'expired' %}
+  <div class="rv-card"><h2>已过期</h2><p class="rv-note">超过 7 天未处理，复核授权已自动失效。</p></div>
+  {% elif boot.status == 'declined' %}
+  <div class="rv-card"><h2>已拒绝</h2><p class="rv-note">对方拒绝了这条复核请求。</p></div>
+  {% endif %}
+
+  <p class="rv-note" style="margin-top:18px">
+    签名是本站内的防篡改指纹（改一个字就对不上），不是第三方公证。
+    复核意见只对发起人可见，不会进入匿名分享链接。
+  </p>
+{% endif %}
+</div>
+
+<script id="rv-boot" type="application/json">{{ (boot or {})|tojson }}</script>
+<script>
+(function () {
+  'use strict';
+  var boot = JSON.parse(document.getElementById('rv-boot').textContent || '{}');
+  if (!boot.id) return;
+  var $ = function (id) { return document.getElementById(id); };
+  var rid = boot.id;
+
+  var SCOPE = { criteria: '判据复核', stats: '统计复核', repro: '复现复核' };
+  var VERDICT = { pass: '通过', minor: '有保留', major: '不通过' };
+  if ($('rv-scope')) $('rv-scope').textContent = SCOPE[boot.scope] || boot.scope;
+  if ($('rv-status')) {
+    var st = { pending: '待接受', accepted: '复核中', done: '已签署',
+               declined: '已拒绝', cancelled: '已撤销', expired: '已过期' };
+    $('rv-status').textContent = st[boot.status] || boot.status;
+  }
+  if ($('rv-verdict-text')) $('rv-verdict-text').textContent = VERDICT[boot.verdict] || boot.verdict;
+
+  // 走全局 api()：它会自动带上 CSRF token，裸 fetch 会被 Origin/CSRF 守卫拦下
+  function post(url, body) {
+    return api(url, { method: 'POST', body: body || {} });
+  }
+
+  // 三问：按 scope 换措辞
+  var QS = {
+    criteria: [
+      '判据是在跑之前就定好的吗？有没有事后调整？',
+      '结论是否真的被指标和核验支撑，而不是事后解释？',
+      '有没有明显的混淆因素或数据泄漏没被排除？'
+    ],
+    stats: [
+      '样本量和重复次数够支撑这个结论吗？',
+      '多重比较、置信区间这些处理是否恰当？',
+      '效应量有没有被夸大，或者只在个别种子下成立？'
+    ],
+    repro: [
+      '代码快照、环境与数据版本是否齐全到能独立复跑？',
+      '你按复现包跑出来的结果和报告一致吗？',
+      '如果不一致，差异是否被解释清楚？'
+    ]
+  };
+  var answers = {};
+  var qBox = $('rv-questions');
+  if (qBox) {
+    (QS[boot.scope] || QS.criteria).forEach(function (q, i) {
+      var wrap = document.createElement('div');
+      wrap.className = 'rv-q';
+      wrap.innerHTML = '<b>' + (i + 1) + '. ' + q + '</b>' +
+        '<div class="rv-opts">' +
+        '<button type="button" class="rv-opt" data-q="' + i + '" data-v="pass">没问题</button>' +
+        '<button type="button" class="rv-opt" data-q="' + i + '" data-v="minor">有保留</button>' +
+        '<button type="button" class="rv-opt" data-q="' + i + '" data-v="major">有问题</button>' +
+        '</div>';
+      qBox.appendChild(wrap);
+    });
+    qBox.addEventListener('click', function (e) {
+      var b = e.target.closest('.rv-opt');
+      if (!b) return;
+      var q = b.getAttribute('data-q');
+      b.parentNode.querySelectorAll('.rv-opt').forEach(function (x) { x.classList.remove('on'); });
+      b.classList.add('on');
+      answers[q] = b.getAttribute('data-v');
+      sync();
+    });
+  }
+
+  var verdict = '';
+  var vBox = $('rv-verdict');
+  if (vBox) {
+    vBox.addEventListener('click', function (e) {
+      var b = e.target.closest('.rv-opt');
+      if (!b) return;
+      vBox.querySelectorAll('.rv-opt').forEach(function (x) { x.classList.remove('on'); });
+      b.classList.add('on');
+      verdict = b.getAttribute('data-v');
+      sync();
+    });
+  }
+
+  function sync() {
+    var btn = $('rv-submit');
+    if (!btn) return;
+    var note = ($('rv-note').value || '').trim();
+    btn.disabled = !(verdict && note.length >= 5);
+  }
+  if ($('rv-note')) $('rv-note').addEventListener('input', sync);
+
+  if ($('rv-submit')) {
+    $('rv-submit').addEventListener('click', function () {
+      var btn = $('rv-submit');
+      btn.disabled = true;
+      $('rv-err').textContent = '';
+      var payload = [];
+      Object.keys(answers).forEach(function (k) {
+        payload.push({ q: (QS[boot.scope] || QS.criteria)[+k], verdict: answers[k] });
+      });
+      post('/api/review/requests/' + rid + '/submit', {
+        verdict: verdict, note: $('rv-note').value, answers: payload
+      }).then(function () { location.reload(); })
+        .catch(function (e) { $('rv-err').textContent = e.message; btn.disabled = false; });
+    });
+  }
+
+  document.querySelectorAll('[data-answer]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var act = b.getAttribute('data-answer');
+      if (act === 'decline' && !confirm('确定拒绝这条复核请求？')) return;
+      if (act === 'cancel' && !confirm('撤销后对方立即失去查看权限，确定？')) return;
+      b.disabled = true;
+      post('/api/review/requests/' + rid + '/' + act, {})
+        .then(function () { location.reload(); })
+        .catch(function (e) { alert(e.message); b.disabled = false; });
+    });
+  });
+
+  var bundle = $('rv-bundle');
+  if (bundle) {
+    bundle.addEventListener('click', function () { location.href = '/api/review/requests/' + rid + '/bundle'; });
+  }
+
+  var rs = $('rv-repro-submit');
+  if (rs) {
+    rs.addEventListener('click', function () {
+      var status = $('rv-repro-status').value;
+      var err = $('rv-repro-err');
+      err.textContent = '';
+      if (!status) { err.textContent = '先选复现结果'; return; }
+      var delta = [];
+      var raw = ($('rv-repro-metric').value || '').trim();
+      if (raw) delta.push({ k: raw.split(/\s+/)[0] || 'metric', mine: raw, theirs: '' });
+      rs.disabled = true;
+      post('/api/review/requests/' + rid + '/repro', {
+        status: status,
+        metric_delta: delta,
+        env_note: $('rv-repro-env').value,
+        log_tail: $('rv-repro-log').value
+      }).then(function () { location.reload(); })
+        .catch(function (e) { err.textContent = e.message; rs.disabled = false; });
+    });
+  }
+})();
+</script>
+{% endblock %}

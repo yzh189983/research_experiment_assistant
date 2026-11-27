@@ -17,6 +17,9 @@
     <p class="section-intro">你被邀请加入 <b>{{ project.name }}</b>{% if project.description %}：{{ project.description }}{% endif %}</p>
     <p class="tiny faint">邀请角色：<span class="mono">{{ invite.role }}</span>
       {% if invite.max_uses %} · 最多 {{ invite.max_uses }} 次{% endif %}</p>
+    {% if wrong_user %}
+    <div class="hint warn">这份邀请是发给 <b>{{ wrong_user }}</b> 的，请让 TA 用自己的账号打开。</div>
+    {% endif %}
     {% if already %}
     <div class="hint">你已经是这个项目的 {{ current }}，可以直接进入。</div>
     <a class="btn sm" href="/project/{{ project.id }}">进入项目</a>

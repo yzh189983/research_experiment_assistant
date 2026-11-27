@@ -605,6 +605,7 @@ CREATE TABLE IF NOT EXISTS exp_plans (
     est_hours REAL DEFAULT 0,
     status TEXT DEFAULT 'planned',       -- planned | doing | done | skipped
     note TEXT DEFAULT '',                -- 完成结果 / 没做的原因
+    shared INTEGER DEFAULT 1,            -- H5：是否参与日历共享（0 = 私事，不露给好友）
     created_at REAL,
     updated_at REAL
 );
@@ -623,6 +624,105 @@ CREATE TABLE IF NOT EXISTS run_queue (
     finished_at REAL
 );
 CREATE INDEX IF NOT EXISTS idx_run_queue_state ON run_queue(state, id);
+
+-- O8 每日快照：累计量按天存档，供看板 KPI 卡算「较昨日」。一天一行，重复写入覆盖。
+-- 只存累计量（账号 / 项目 / 实验 / 总 run / 累计 token 与花费）；区间量（今日新增、活跃人数）
+-- 本来就按天算，不需要快照。
+CREATE TABLE IF NOT EXISTS admin_stats_daily (
+    day TEXT PRIMARY KEY,               -- YYYY-MM-DD（本地时区）
+    users INTEGER, projects INTEGER, experiments INTEGER,
+    runs INTEGER, runs_running INTEGER, tokens INTEGER, cost REAL,
+    gpu_cost REAL, gpu_hours REAL,
+    created_at REAL
+);
+
+-- H1 好友关系：requester 申请、addressee 处理；accepted 后双向可见。
+-- status = pending | accepted | declined | blocked。
+-- 备注名不进这张表（它是单向的「我给对方起的名字」），存在 users.profile_json.friend_alias。
+CREATE TABLE IF NOT EXISTS friendships (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    requester_id INTEGER NOT NULL,
+    addressee_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at REAL,
+    updated_at REAL,
+    UNIQUE (requester_id, addressee_id)
+);
+CREATE INDEX IF NOT EXISTS idx_friend_addressee ON friendships(addressee_id, status);
+CREATE INDEX IF NOT EXISTS idx_friend_requester ON friendships(requester_id, status);
+
+-- H2 一对一私信：不建会话表，用有序对 pair_key（'min:max'）把两边消息串起来。
+-- kind = text | experiment_card | calendar_card | project_invite；
+-- payload_json 存「发送时刻的只读快照」，卡片不随源对象变化。
+CREATE TABLE IF NOT EXISTS dm_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pair_key TEXT NOT NULL,
+    sender_id INTEGER NOT NULL,
+    recipient_id INTEGER NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'text',
+    content TEXT DEFAULT '',
+    payload_json TEXT DEFAULT '{}',
+    read_at REAL DEFAULT 0,
+    recalled INTEGER DEFAULT 0,
+    broadcast_id TEXT DEFAULT '',        -- R2 一次发给多人的聚合 id，空表示单独发送
+    created_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_dm_pair ON dm_messages(pair_key, id);
+CREATE INDEX IF NOT EXISTS idx_dm_unread ON dm_messages(recipient_id, read_at);
+-- idx_dm_broadcast 由 _migrate_to_v9 建：老库的 dm_messages 表已存在但没有
+-- broadcast_id 列，SCHEMA 跑在迁移之前，在这里建索引会 no such column。
+
+-- H5 日历只读分享链接：token 可直接给好友/外部，默认 14 天，可撤销。
+CREATE TABLE IF NOT EXISTS calendar_shares (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token TEXT UNIQUE NOT NULL,
+    user_id INTEGER NOT NULL,
+    days INTEGER DEFAULT 14,
+    views INTEGER DEFAULT 0,
+    expires_at REAL,
+    revoked INTEGER DEFAULT 0,
+    created_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_calendar_share_user ON calendar_shares(user_id, id);
+
+-- R1 同行复核：发起人 -> 好友，按 scope 给「有时效的只读授权」，签署后不可改。
+-- status = pending | accepted | declined | done | cancelled | expired。
+CREATE TABLE IF NOT EXISTS review_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    experiment_id INTEGER NOT NULL,
+    run_id INTEGER DEFAULT 0,             -- 0 = 整个实验
+    requester_id INTEGER NOT NULL,
+    reviewer_id INTEGER NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'criteria',
+    message TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    answers_json TEXT DEFAULT '[]',
+    verdict TEXT DEFAULT '',
+    note TEXT DEFAULT '',
+    signature TEXT DEFAULT '',
+    requested_at REAL,
+    accepted_at REAL,
+    done_at REAL,
+    expires_at REAL,
+    supersedes_id INTEGER DEFAULT 0,
+    UNIQUE (experiment_id, run_id, requester_id, reviewer_id, scope)
+);
+CREATE INDEX IF NOT EXISTS idx_review_reviewer ON review_requests(reviewer_id, status);
+CREATE INDEX IF NOT EXISTS idx_review_exp ON review_requests(experiment_id, status);
+
+-- R3 复现回填：scope='repro' 的复核人跑完复现包后回填差异。
+CREATE TABLE IF NOT EXISTS repro_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    review_request_id INTEGER NOT NULL,
+    reviewer_id INTEGER NOT NULL,
+    status TEXT NOT NULL,                 -- ok | diff | fail
+    metric_delta_json TEXT DEFAULT '[]',
+    env_note TEXT DEFAULT '',
+    log_tail TEXT DEFAULT '',
+    created_at REAL,
+    UNIQUE (review_request_id, reviewer_id)
+);
+CREATE INDEX IF NOT EXISTS idx_repro_review ON repro_attempts(review_request_id, id);
 """
 
 # 依赖 user_id 列的索引：必须在老库 ALTER 补列之后再建，否则迁移时会报
@@ -922,8 +1022,149 @@ def _migrate_to_v7(conn):
     conn.commit()
 
 
+def _migrate_to_v8(conn):
+    """v8：H1–H5 好友与协作 —— 好友表、私信表、日历分享表 + 两个补列。
+
+    新库由 SCHEMA 直接建出；这里只负责老库补建与补列，全部幂等。
+    """
+    conn.execute("""CREATE TABLE IF NOT EXISTS friendships (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        requester_id INTEGER NOT NULL,
+        addressee_id INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at REAL,
+        updated_at REAL,
+        UNIQUE (requester_id, addressee_id)
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_friend_addressee "
+                 "ON friendships(addressee_id, status)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_friend_requester "
+                 "ON friendships(requester_id, status)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS dm_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        pair_key TEXT NOT NULL,
+        sender_id INTEGER NOT NULL,
+        recipient_id INTEGER NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'text',
+        content TEXT DEFAULT '',
+        payload_json TEXT DEFAULT '{}',
+        read_at REAL DEFAULT 0,
+        recalled INTEGER DEFAULT 0,
+        created_at REAL
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_dm_pair ON dm_messages(pair_key, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_dm_unread "
+                 "ON dm_messages(recipient_id, read_at)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS calendar_shares (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        token TEXT UNIQUE NOT NULL,
+        user_id INTEGER NOT NULL,
+        days INTEGER DEFAULT 14,
+        views INTEGER DEFAULT 0,
+        expires_at REAL,
+        revoked INTEGER DEFAULT 0,
+        created_at REAL
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_calendar_share_user "
+                 "ON calendar_shares(user_id, id)")
+    adds = [
+        ("exp_plans", "shared", "INTEGER DEFAULT 1"),
+        ("project_invites", "invitee_id", "INTEGER DEFAULT 0"),
+    ]
+    for table, column, ddl in adds:
+        if column not in _columns(conn, table):
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+    conn.commit()
+
+
+def _migrate_to_v9(conn):
+    """v9：R1/R2/R3 —— 多选转发的 broadcast_id、同行复核、复现回填。
+
+    新库由 SCHEMA 直接建出；这里只补建表 + 给老库的 dm_messages 补列，全部幂等。
+    """
+    if "broadcast_id" not in _columns(conn, "dm_messages"):
+        conn.execute("ALTER TABLE dm_messages ADD COLUMN broadcast_id TEXT DEFAULT ''")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_dm_broadcast ON dm_messages(broadcast_id)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS review_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        experiment_id INTEGER NOT NULL,
+        run_id INTEGER DEFAULT 0,
+        requester_id INTEGER NOT NULL,
+        reviewer_id INTEGER NOT NULL,
+        scope TEXT NOT NULL DEFAULT 'criteria',
+        message TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
+        answers_json TEXT DEFAULT '[]',
+        verdict TEXT DEFAULT '',
+        note TEXT DEFAULT '',
+        signature TEXT DEFAULT '',
+        requested_at REAL,
+        accepted_at REAL,
+        done_at REAL,
+        expires_at REAL,
+        supersedes_id INTEGER DEFAULT 0,
+        UNIQUE (experiment_id, run_id, requester_id, reviewer_id, scope)
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_review_reviewer "
+                 "ON review_requests(reviewer_id, status)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_review_exp "
+                 "ON review_requests(experiment_id, status)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS repro_attempts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        review_request_id INTEGER NOT NULL,
+        reviewer_id INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        metric_delta_json TEXT DEFAULT '[]',
+        env_note TEXT DEFAULT '',
+        log_tail TEXT DEFAULT '',
+        created_at REAL,
+        UNIQUE (review_request_id, reviewer_id)
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_repro_review "
+                 "ON repro_attempts(review_request_id, id)")
+    conn.commit()
+
+
+def _migrate_to_v10(conn):
+    """v10：R6 结论附议 —— 收到结论卡的人可以附议 / 有异议。
+
+    只存「谁对哪条结论表了什么态」，不改 conclusions 的可见性模型；
+    同一人对同一条结论只保留一行（重复提交覆盖旧值，不新增行）。
+    """
+    conn.execute("""CREATE TABLE IF NOT EXISTS conclusion_endorsements (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        conclusion_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        verdict TEXT NOT NULL,
+        note TEXT NOT NULL,
+        created_at REAL,
+        UNIQUE (conclusion_id, user_id)
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_endorse_concl "
+                 "ON conclusion_endorsements(conclusion_id, id)")
+    conn.commit()
+
+
+def _migrate_to_v11(conn):
+    """v11：O8 每日快照 —— 累计量按天存档，看板 KPI 卡据此显示「较昨日」。
+
+    只存档累计量（账号 / 项目 / 实验 / 总 run / 累计 token 与花费），
+    一天一行，重复写入覆盖。区间量（今日新增、活跃人数）不需要快照。
+    """
+    conn.execute("""CREATE TABLE IF NOT EXISTS admin_stats_daily (
+        day TEXT PRIMARY KEY,
+        users INTEGER, projects INTEGER, experiments INTEGER,
+        runs INTEGER, runs_running INTEGER, tokens INTEGER, cost REAL,
+        gpu_cost REAL, gpu_hours REAL,
+        created_at REAL
+    )""")
+    conn.commit()
+
+
 _MIGRATIONS = {2: _migrate_to_v2, 3: _migrate_to_v3, 4: _migrate_to_v4,
-               5: _migrate_to_v5, 6: _migrate_to_v6, 7: _migrate_to_v7}
+               5: _migrate_to_v5, 6: _migrate_to_v6, 7: _migrate_to_v7,
+               8: _migrate_to_v8, 9: _migrate_to_v9, 10: _migrate_to_v10,
+               11: _migrate_to_v11}
 
 
 def init_db():
@@ -1279,7 +1520,9 @@ def _invite_alive(row):
     return True
 
 
-def create_project_invite(pid, role="viewer", hours=72, max_uses=0, uid=None):
+def create_project_invite(pid, role="viewer", hours=72, max_uses=0, uid=None,
+                          invitee_id=0):
+    """生成邀请。invitee_id>0 表示定向邀请：只有本人能用，防转发滥用。"""
     role = str(role or "viewer").strip().lower()
     if role not in INVITE_ROLES:
         return None
@@ -1288,10 +1531,12 @@ def create_project_invite(pid, role="viewer", hours=72, max_uses=0, uid=None):
     token = secrets.token_urlsafe(24)
     t = now()
     iid = ex("""INSERT INTO project_invites
-        (project_id,token,role,created_by,expires_at,max_uses,used_count,status,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,0,'active',?,?)""",
+        (project_id,token,role,created_by,expires_at,max_uses,used_count,status,
+         invitee_id,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,0,'active',?,?,?)""",
         (int(pid), token, role, _uid(uid),
-         t + float(hours or 72) * 3600, int(max_uses or 0), t, t))
+         t + float(hours or 72) * 3600, int(max_uses or 0),
+         int(invitee_id or 0), t, t))
     return q1("SELECT * FROM project_invites WHERE id=?", (iid,))
 
 
@@ -1338,6 +1583,9 @@ def apply_project_join(token, message="", uid=None):
         return None
     u = _uid(uid)
     pid = int(inv["project_id"])
+    invitee = int(inv.get("invitee_id") or 0)
+    if invitee and invitee != u:
+        return {"status": "wrong_invitee", "project_id": pid}
     if get_project_role(pid, u):
         return {"status": "member", "project_id": pid}
     exist = q1("""SELECT id FROM project_join_requests
@@ -1461,6 +1709,629 @@ def list_users():
 def count_users():
     r = q1("SELECT COUNT(*) AS n FROM users")
     return r["n"] if r else 0
+
+
+def admin_stats_write(day=None):
+    """写一行当日累计快照（幂等覆盖），供看板 KPI 卡算「较昨日」。
+
+    只存累计量：今日新增、活跃人数这类区间量本来就按天算，存了也没意义。
+    后台线程每天 0 点调一次；没有线程时由 admin_overview() 兜底补写当天这一行。
+    """
+    from datetime import datetime as _dt
+    day = day or _dt.now().strftime("%Y-%m-%d")
+    row = q1("""SELECT (SELECT COUNT(*) FROM users) AS users,
+                       (SELECT COUNT(*) FROM projects WHERE COALESCE(archived,0)=0) AS projects,
+                       (SELECT COUNT(*) FROM experiments) AS experiments,
+                       (SELECT COUNT(*) FROM runs) AS runs,
+                       (SELECT COUNT(*) FROM runs WHERE status='running') AS runs_running,
+                       (SELECT COALESCE(SUM(total_tokens),0) FROM usage_log) AS tokens,
+                       (SELECT COALESCE(SUM(cost),0) FROM usage_log) AS cost""") or {}
+    # 全程累计卡时 / 花费：快照之间相减才有意义，不能用区间口径
+    gpu = gpu_cost_rows(days=36500)
+    ts = now()
+    rec = {
+        "day": day,
+        "users": int(row.get("users") or 0),
+        "projects": int(row.get("projects") or 0),
+        "experiments": int(row.get("experiments") or 0),
+        "runs": int(row.get("runs") or 0),
+        "runs_running": int(row.get("runs_running") or 0),
+        "tokens": int(row.get("tokens") or 0),
+        "cost": round(float(row.get("cost") or 0), 4),
+        "gpu_cost": round(sum(x["cost"] for x in gpu), 4),
+        "gpu_hours": round(sum(x["gpu_hours"] for x in gpu), 3),
+        "created_at": ts,
+    }
+    ex("""INSERT INTO admin_stats_daily(day,users,projects,experiments,runs,runs_running,
+                 tokens,cost,gpu_cost,gpu_hours,created_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(day) DO UPDATE SET users=excluded.users, projects=excluded.projects,
+              experiments=excluded.experiments, runs=excluded.runs,
+              runs_running=excluded.runs_running, tokens=excluded.tokens, cost=excluded.cost,
+              gpu_cost=excluded.gpu_cost, gpu_hours=excluded.gpu_hours""",
+       (rec["day"], rec["users"], rec["projects"], rec["experiments"], rec["runs"],
+        rec["runs_running"], rec["tokens"], rec["cost"], rec["gpu_cost"], rec["gpu_hours"], ts))
+    return rec
+
+
+def admin_stats_compare():
+    """今日与上一条快照的累计量差值。
+
+    快照缺失（首次部署 / 昨天没开机）时 delta 为空，前端不显示环比——
+    宁可不显示，也不显示「+∞」或「--」。
+    """
+    from datetime import datetime as _dt
+    today = _dt.now().strftime("%Y-%m-%d")
+    rows = [dict(r) for r in q("SELECT * FROM admin_stats_daily ORDER BY day DESC LIMIT 2")]
+    out = {"today": today, "prev_day": "", "delta": {}}
+    cur = rows[0] if rows and rows[0]["day"] == today else None
+    prev = (rows[1] if cur and len(rows) > 1 else None) if cur else (rows[0] if rows else None)
+    if not (cur and prev):
+        return out
+    for k in ("users", "projects", "experiments", "runs", "tokens", "gpu_cost", "gpu_hours"):
+        try:
+            out["delta"][k] = round(float(cur.get(k) or 0) - float(prev.get(k) or 0), 3)
+        except Exception:
+            continue
+    out["prev_day"] = prev["day"]
+    return out
+
+
+def _admin_alerts(week_ago):
+    """O2 卡点三件套：僵尸 run / 队列积压超 1 小时 / 近 7 天连续失败且没跑通过。
+
+    僵尸阈值 90 秒与 monitor 的 stale_running_runs 默认值保持一致；
+    `stopped` / `cancelled` 不算失败，与成功率口径一致（只有 failed 进 failed 分支）。
+    """
+    ts_now = now()
+    stale = [dict(r) for r in q("""
+        SELECT r.id, r.experiment_id, r.host_id, r.user_id, r.status,
+               r.started_at, r.heartbeat_at,
+               COALESCE(e.title,'?') AS exp_title,
+               COALESCE(u.username,'?') AS username,
+               COALESCE(h.name,'?') AS host_name
+        FROM runs r
+        LEFT JOIN experiments e ON e.id=r.experiment_id
+        LEFT JOIN users u ON u.id=r.user_id
+        LEFT JOIN hosts h ON h.id=r.host_id
+        WHERE r.status IN ('running','setup','uploading')
+          AND COALESCE(r.heartbeat_at, r.started_at, 0) < ?
+        ORDER BY COALESCE(r.heartbeat_at, r.started_at, 0)""", (ts_now - 90,))]
+    queue = [dict(r) for r in q("""
+        SELECT q.id, q.experiment_id, q.user_id, q.state, q.error, q.created_at,
+               COALESCE(e.title,'?') AS exp_title,
+               COALESCE(u.username,'?') AS username
+        FROM run_queue q
+        LEFT JOIN experiments e ON e.id=q.experiment_id
+        LEFT JOIN users u ON u.id=q.user_id
+        WHERE q.state='queued' AND COALESCE(q.created_at,0) < ?
+        ORDER BY q.created_at""", (ts_now - 3600,))]
+    failing = [dict(r) for r in q("""
+        SELECT r.experiment_id,
+               COALESCE(e.title,'?') AS exp_title,
+               COALESCE(u.username,'?') AS username,
+               COUNT(*) AS failed
+        FROM runs r
+        LEFT JOIN experiments e ON e.id=r.experiment_id
+        LEFT JOIN users u ON u.id=r.user_id
+        WHERE r.status='failed' AND COALESCE(r.started_at,0)>=?
+        GROUP BY r.experiment_id
+        HAVING COUNT(*)>=3
+           AND NOT EXISTS (SELECT 1 FROM runs x WHERE x.experiment_id=r.experiment_id
+                             AND x.status='finished' AND COALESCE(x.started_at,0)>=?)
+        ORDER BY failed DESC LIMIT 8""", (week_ago, week_ago))]
+    return {"stale": stale, "queue": queue, "failing": failing,
+            "count": len(stale) + len(queue) + len(failing)}
+
+
+def _admin_retention(people, week_ago, today0):
+    """O3 留存：DAU/WAU/MAU、连续活跃天数、激活用时、沉睡名单、30 天活跃矩阵。
+
+    DAU/WAU/MAU 各用一条独立 SQL 数人，口径与 totals.active_week 完全一致；
+    活跃矩阵只用来算连续天数与热力图，不参与计数——避免两套口径互相打架。
+    """
+    from datetime import datetime as _dt, timedelta as _td
+    ts_now = now()
+    month_ago = ts_now - 30 * 86400
+    union = """FROM (
+        SELECT user_id, COALESCE(started_at,0) AS t FROM runs
+        UNION ALL SELECT user_id, COALESCE(ts,0) FROM usage_log
+        UNION ALL SELECT user_id, COALESCE(ts,0) FROM audit_log) x
+        WHERE t>=? AND user_id IN (SELECT id FROM users)"""
+    dau = int((q1("SELECT COUNT(DISTINCT user_id) AS n " + union, (today0,)) or {}).get("n") or 0)
+    wau = int((q1("SELECT COUNT(DISTINCT user_id) AS n " + union, (week_ago,)) or {}).get("n") or 0)
+    mau = int((q1("SELECT COUNT(DISTINCT user_id) AS n " + union, (month_ago,)) or {}).get("n") or 0)
+
+    by_day = {}
+    for r in q("""SELECT user_id AS uid,
+                         date(COALESCE(started_at,0),'unixepoch','localtime') AS d
+                  FROM runs WHERE COALESCE(started_at,0)>=?
+                  UNION
+                  SELECT user_id, date(COALESCE(ts,0),'unixepoch','localtime')
+                  FROM usage_log WHERE COALESCE(ts,0)>=?
+                  UNION
+                  SELECT user_id, date(COALESCE(ts,0),'unixepoch','localtime')
+                  FROM audit_log WHERE COALESCE(ts,0)>=?""",
+                (month_ago, month_ago, month_ago)):
+        if r["uid"]:
+            by_day.setdefault(int(r["uid"]), set()).add(r["d"])
+
+    first = {int(r["uid"]): float(r["first_at"] or 0)
+             for r in q("""SELECT user_id AS uid, MIN(COALESCE(started_at,0)) AS first_at
+                           FROM runs GROUP BY 1""") if r["uid"]}
+    today = _dt.now().date()
+    activated = 0
+    for uid, p in people.items():
+        ds = by_day.get(uid, set())
+        n, d = 0, today
+        while d.strftime("%Y-%m-%d") in ds:      # 连续活跃：今天没有动作就是 0
+            n += 1
+            d -= _td(days=1)
+        p["streak"] = n
+        p["active_days"] = len(ds)
+        fr = first.get(uid) or 0.0
+        hours = None
+        if fr > 0:
+            ca = float(p.get("created_at") or 0)
+            hours = max(0.0, (fr - ca) / 3600) if ca else 0.0
+            if hours > 7 * 24:
+                hours = None                     # 注册一周后才跑起来，不算「激活」
+        p["activate_hours"] = round(hours, 1) if hours is not None else None
+        if hours is not None:
+            activated += 1
+
+    total = len(people) or 1
+    sleeping = sorted(
+        [p for p in people.values()
+         if p.get("last_active")
+         and (ts_now - float(p["last_active"])) > 30 * 86400
+         and (ts_now - float(p.get("created_at") or 0)) > 7 * 86400],
+        key=lambda x: x["last_active"])
+    heat_days = [(_dt.now().date() - _td(days=i)).strftime("%Y-%m-%d")
+                 for i in range(29, -1, -1)]
+    heat = [{"uid": p["id"], "username": p["username"],
+             "cells": [1 if d in by_day.get(p["id"], ()) else 0 for d in heat_days]}
+            for p in sorted(people.values(),
+                            key=lambda x: (-x.get("active_days", 0), x["id"]))[:12]]
+    return {"dau": dau, "wau": wau, "mau": mau, "activated": activated,
+            "activation_rate": round(activated / total, 3),
+            "sleeping": sleeping, "heat": {"days": heat_days, "rows": heat}}
+
+
+def _admin_failures(since):
+    """O4 失败归因：signature Top5（含后续跑通率）、finished run 时长中位数、失败最多的实验。
+
+    「后续跑通」用窗口函数取同一实验的下一条 run，比回抄 failure_knowledge 更直接，
+    也不会因为知识库按 project 过滤而漏掉「项目外」的失败。
+    `json_valid` 兜住损坏的 diagnosis_json，避免一条脏数据把整个看板打成 500。
+    """
+    rows = [dict(r) for r in q("""
+        WITH seq AS (
+            SELECT r.id, r.experiment_id, r.user_id, r.status,
+                   COALESCE(r.started_at,0) AS started_at,
+                   CASE WHEN json_valid(r.diagnosis_json)
+                        THEN json_extract(r.diagnosis_json,'$.signature') END AS sig,
+                   LEAD(r.status) OVER (PARTITION BY r.experiment_id ORDER BY r.id) AS next_status
+            FROM runs r)
+        SELECT COALESCE(NULLIF(TRIM(sig),''),'(未分类)') AS sig,
+               COUNT(*) AS n,
+               COUNT(DISTINCT user_id) AS users,
+               SUM(CASE WHEN next_status='finished' THEN 1 ELSE 0 END) AS fixed,
+               MAX(started_at) AS last_at
+        FROM seq WHERE status IN ('failed','lost')
+        GROUP BY 1 ORDER BY n DESC""")]
+    top = []
+    for r in rows[:5]:
+        n = int(r["n"] or 0)
+        fixed = int(r["fixed"] or 0)
+        top.append({"sig": r["sig"], "n": n, "users": int(r["users"] or 0),
+                    "fixed": fixed, "rate": round(fixed / n, 3) if n else 0.0,
+                    "last_at": r["last_at"] or 0})
+    durs = sorted(float(r["finished_at"]) - float(r["started_at"]) for r in q("""
+        SELECT started_at, finished_at FROM runs
+        WHERE status='finished' AND COALESCE(finished_at,0) > COALESCE(started_at,0)
+          AND COALESCE(started_at,0)>=?""", (since,)))
+    return {
+        "top": top,
+        "total": sum(int(r["n"] or 0) for r in rows),
+        "median_hours": round(durs[len(durs) // 2] / 3600, 2) if durs else 0.0,
+        "by_exp": [dict(r) for r in q("""
+            SELECT r.experiment_id, COALESCE(e.title,'?') AS exp_title,
+                   COALESCE(u.username,'?') AS username, COUNT(*) AS failed
+            FROM runs r
+            LEFT JOIN experiments e ON e.id=r.experiment_id
+            LEFT JOIN users u ON u.id=r.user_id
+            WHERE r.status='failed' AND COALESCE(r.started_at,0)>=?
+            GROUP BY r.experiment_id ORDER BY failed DESC LIMIT 3""", (since,))],
+    }
+
+
+def _admin_produce(since, week_ago):
+    """O5 协作与产出：结论 / 附议 / 复核 / 复现 / 分享 / 留言 的累计与近 7 天新增。
+
+    30 天折线只用「结论新增 / 复核完成 / 复现尝试」三条：分享访问只有累计
+    `share_links.views`，没有逐次访问记录（审计里几乎不写），画不出时间线。
+    """
+    c = q1("""SELECT COUNT(*) AS n,
+                     SUM(CASE WHEN COALESCE(created_at,0)>=? THEN 1 ELSE 0 END) AS week
+              FROM conclusions""", (week_ago,)) or {}
+    e = q1("SELECT COUNT(*) AS n FROM conclusion_endorsements") or {}
+    reviews = {str(r["status"]): int(r["n"]) for r in q(
+        "SELECT status, COUNT(*) AS n FROM review_requests GROUP BY 1")}
+    rp = q1("""SELECT COUNT(*) AS n,
+                      SUM(CASE WHEN status='ok' THEN 1 ELSE 0 END) AS ok
+               FROM repro_attempts""") or {}
+    sh = q1("""SELECT COUNT(*) AS n, COALESCE(SUM(views),0) AS views,
+                      SUM(CASE WHEN COALESCE(password_hash,'')='' AND expires_at IS NULL
+                               THEN 1 ELSE 0 END) AS open
+               FROM share_links
+               WHERE COALESCE(revoked,0)=0 AND (expires_at IS NULL OR expires_at>?)""",
+            (now(),)) or {}
+    msgs = q1("SELECT COUNT(*) AS n FROM project_messages") or {}
+    trend = [dict(r) for r in q("""
+        SELECT d, SUM(c) AS conclusions, SUM(v) AS reviews, SUM(r) AS repro FROM (
+            SELECT date(COALESCE(created_at,0),'unixepoch','localtime') AS d,
+                   1 AS c, 0 AS v, 0 AS r
+              FROM conclusions WHERE COALESCE(created_at,0)>=?
+            UNION ALL
+            SELECT date(COALESCE(done_at,0),'unixepoch','localtime'), 0, 1, 0
+              FROM review_requests WHERE status='done' AND COALESCE(done_at,0)>=?
+            UNION ALL
+            SELECT date(COALESCE(created_at,0),'unixepoch','localtime'), 0, 0, 1
+              FROM repro_attempts WHERE COALESCE(created_at,0)>=?)
+        GROUP BY d ORDER BY d""", (since, since, since))]
+    return {
+        "conclusions": int(c.get("n") or 0),
+        "conclusions_week": int(c.get("week") or 0),
+        "endorsements": int(e.get("n") or 0),
+        "reviews": reviews,
+        "repro": {"n": int(rp.get("n") or 0), "ok": int(rp.get("ok") or 0)},
+        "shares": {"active": int(sh.get("n") or 0), "views": int(sh.get("views") or 0),
+                   "open": int(sh.get("open") or 0)},
+        "messages": int(msgs.get("n") or 0),
+        "trend": trend,
+    }
+
+
+def _admin_security(since, people):
+    """O6 安全概览：审计动作 Top10、最近的改密记录、活跃分享、长期未登录。
+
+    「活跃分享」只算未撤销、未过期；其中密码和过期时间都没有的单独标出来——
+    这类链接等于「有 token 就能看」，是真正需要催的。
+    """
+    ts_now = now()
+    actions = [dict(r) for r in q("""
+        SELECT action, COUNT(*) AS n FROM audit_log
+        WHERE COALESCE(ts,0)>=? GROUP BY 1 ORDER BY n DESC LIMIT 10""", (since,))]
+    resets = []
+    for r in q("""SELECT a.ts, a.user_id, a.detail_json,
+                         COALESCE(ua.username,'?') AS actor
+                  FROM audit_log a LEFT JOIN users ua ON ua.id=a.user_id
+                  WHERE a.action='重置用户密码' ORDER BY a.ts DESC LIMIT 10"""):
+        try:
+            detail = json.loads(r["detail_json"] or "{}")
+        except Exception:
+            detail = {}
+        resets.append({"ts": r["ts"] or 0, "actor": r["actor"],
+                       "target": str(detail.get("target") or "?")})
+    open_links = [dict(r) for r in q("""
+        SELECT s.id, s.user_id, s.views, s.created_at,
+               COALESCE(u.username,'?') AS username,
+               COALESCE(e.title,'?') AS exp_title
+        FROM share_links s
+        LEFT JOIN users u ON u.id=s.user_id
+        LEFT JOIN experiments e ON e.id=s.experiment_id
+        WHERE COALESCE(s.revoked,0)=0 AND (s.expires_at IS NULL OR s.expires_at>?)
+          AND COALESCE(s.password_hash,'')=''
+        ORDER BY s.views DESC, s.created_at DESC LIMIT 10""", (ts_now,))]
+    dormant = sorted(
+        [p for p in people.values()
+         if float(p.get("last_login") or 0) and (ts_now - float(p["last_login"])) > 90 * 86400],
+        key=lambda x: x["last_login"])
+    return {"actions": actions, "events": sum(int(a["n"] or 0) for a in actions),
+            "resets": resets, "open_links": open_links, "dormant": dormant}
+
+
+def _admin_ai():
+    """O7 AI 用量细分：按 stage 的花费/次数、model×stage 矩阵、Agent 与 Kaka 用量。
+
+    「主要用途」在 Python 侧按 token 取每个 model 的最大 stage，省得前端再排一遍。
+    """
+    by_stage = [dict(r) for r in q("""
+        SELECT COALESCE(NULLIF(TRIM(stage),''),'(未标注)') AS stage,
+               COUNT(*) AS calls, COALESCE(SUM(total_tokens),0) AS tokens,
+               COALESCE(SUM(cost),0) AS cost
+        FROM usage_log GROUP BY 1 ORDER BY tokens DESC""")]
+    matrix = [dict(r) for r in q("""
+        SELECT COALESCE(NULLIF(TRIM(model),''),'(未标注)') AS model,
+               COALESCE(NULLIF(TRIM(stage),''),'(未标注)') AS stage,
+               COUNT(*) AS calls, COALESCE(SUM(total_tokens),0) AS tokens
+        FROM usage_log GROUP BY 1,2 ORDER BY tokens DESC""")]
+    main = {}
+    for r in matrix:
+        cur = main.get(r["model"])
+        if cur is None or r["tokens"] > cur["tokens"]:
+            main[r["model"]] = {"stage": r["stage"], "tokens": r["tokens"]}
+    ag = q1("""SELECT COUNT(*) AS n,
+                      SUM(CASE WHEN status='done' THEN 1 ELSE 0 END) AS done,
+                      SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed,
+                      AVG(CASE WHEN status='done' THEN steps_total END) AS steps,
+                      AVG(CASE WHEN COALESCE(finished_at,0)>COALESCE(created_at,0)
+                               THEN finished_at-created_at END) AS secs
+               FROM agent_tasks""") or {}
+    kk = q1("""SELECT (SELECT COUNT(*) FROM kaka_conversations) AS convs,
+                      (SELECT COUNT(*) FROM kaka_messages) AS msgs""") or {}
+    return {
+        "by_stage": by_stage, "matrix": matrix, "main": main,
+        "agent": {"n": int(ag.get("n") or 0), "done": int(ag.get("done") or 0),
+                  "failed": int(ag.get("failed") or 0),
+                  "steps": round(float(ag.get("steps") or 0), 1),
+                  "minutes": round(float(ag.get("secs") or 0) / 60, 1)},
+        "kaka": {"convs": int(kk.get("convs") or 0), "msgs": int(kk.get("msgs") or 0)},
+    }
+
+
+def admin_overview(days=14):
+    """运营看板：全平台使用情况（管理员专用，故意不做账号隔离）。
+
+    返回 totals（全局计数）、users（每人的项目 / 实验 / run / 结论 / token 花费 /
+    最后活跃）、trend（近 days 天每日 run 与新增用户）。
+    """
+    from datetime import datetime as _datetime
+
+    days = max(7, min(90, int(days or 14)))
+    ts_now = now()
+    since = ts_now - days * 86400
+    week_ago = ts_now - 7 * 86400
+    # 今天 0 点（本地时区）："今日新增"按自然日算，避免滚动 24 小时对不上直觉
+    today0 = _datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+    row = q1("""
+        SELECT (SELECT COUNT(*) FROM users) AS users,
+               (SELECT COUNT(*) FROM users WHERE role='admin') AS admins,
+               (SELECT COUNT(*) FROM projects WHERE COALESCE(archived,0)=0) AS projects,
+               (SELECT COUNT(*) FROM experiments) AS experiments,
+               (SELECT COUNT(*) FROM runs) AS runs,
+               (SELECT COUNT(*) FROM runs WHERE status='running') AS runs_running,
+               (SELECT COUNT(*) FROM runs WHERE status='finished') AS runs_finished,
+               (SELECT COUNT(*) FROM runs WHERE status='failed') AS runs_failed,
+               (SELECT COUNT(*) FROM runs WHERE COALESCE(started_at,0)>=?) AS runs_today,
+               (SELECT COUNT(*) FROM runs WHERE COALESCE(started_at,0)>=?) AS runs_week,
+               (SELECT COUNT(*) FROM experiments WHERE COALESCE(created_at,0)>=?) AS exps_week,
+               (SELECT COUNT(*) FROM conclusions) AS conclusions,
+               (SELECT COUNT(*) FROM usage_log) AS llm_calls,
+               (SELECT COALESCE(SUM(total_tokens),0) FROM usage_log) AS tokens,
+               (SELECT COALESCE(SUM(cost),0) FROM usage_log) AS cost,
+               (SELECT COUNT(*) FROM audit_log WHERE COALESCE(ts,0)>=?) AS audit_week,
+               (SELECT COUNT(*) FROM dm_messages WHERE COALESCE(recalled,0)=0) AS dms
+        """, (today0, week_ago, week_ago, week_ago))
+    totals = dict(row) if row else {}
+
+    act = q1("""
+        SELECT COUNT(*) AS n FROM (
+            SELECT user_id FROM runs WHERE COALESCE(started_at,0)>=?
+            UNION SELECT user_id FROM usage_log WHERE COALESCE(ts,0)>=?
+            UNION SELECT user_id FROM audit_log WHERE COALESCE(ts,0)>=?
+        ) t WHERE t.user_id IN (SELECT id FROM users)""", (week_ago, week_ago, week_ago))
+    totals["active_week"] = dict(act)["n"] if act else 0
+
+    people = {}
+    for r in q("SELECT id,username,role,email,created_at,last_login FROM users ORDER BY id"):
+        d = dict(r)
+        d.update(projects=0, shared_projects=0, experiments=0, runs=0, runs_running=0,
+                 runs_finished=0, runs_failed=0, conclusions=0, tokens=0, cost=0,
+                 llm_calls=0, last_active=0, hosts=0, models=[], main_model="",
+                 gpu_cost=0.0, gpu_hours=0.0, llm_cost=0.0)
+        people[d["id"]] = d
+
+    for r in q("""SELECT owner_id AS uid, COUNT(*) AS n FROM projects
+                  WHERE COALESCE(archived,0)=0 GROUP BY 1"""):
+        if r["uid"] in people:
+            people[r["uid"]]["projects"] = r["n"]
+    for r in q("SELECT user_id AS uid, COUNT(*) AS n FROM project_members GROUP BY 1"):
+        if r["uid"] in people:
+            people[r["uid"]]["shared_projects"] = r["n"]
+    for r in q("SELECT user_id AS uid, COUNT(*) AS n FROM experiments GROUP BY 1"):
+        if r["uid"] in people:
+            people[r["uid"]]["experiments"] = r["n"]
+    for r in q("""SELECT user_id AS uid, COUNT(*) AS n,
+                         SUM(CASE WHEN status='running' THEN 1 ELSE 0 END) AS running,
+                         SUM(CASE WHEN status='finished' THEN 1 ELSE 0 END) AS finished,
+                         SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed,
+                         MAX(COALESCE(started_at,0)) AS last_at
+                  FROM runs GROUP BY 1"""):
+        d = people.get(r["uid"])
+        if d:
+            d["runs"] = r["n"]
+            d["runs_running"] = r["running"] or 0
+            d["runs_finished"] = r["finished"] or 0
+            d["runs_failed"] = r["failed"] or 0
+            d["last_active"] = max(d["last_active"], r["last_at"] or 0)
+    for r in q("SELECT user_id AS uid, COUNT(*) AS n FROM conclusions GROUP BY 1"):
+        if r["uid"] in people:
+            people[r["uid"]]["conclusions"] = r["n"]
+    for r in q("""SELECT user_id AS uid, COUNT(*) AS calls,
+                         COALESCE(SUM(total_tokens),0) AS tokens,
+                         COALESCE(SUM(cost),0) AS cost,
+                         MAX(COALESCE(ts,0)) AS last_at
+                  FROM usage_log GROUP BY 1"""):
+        d = people.get(r["uid"])
+        if d:
+            d["llm_calls"] = r["calls"]
+            d["tokens"] = r["tokens"]
+            d["cost"] = r["cost"]
+            d["last_active"] = max(d["last_active"], r["last_at"] or 0)
+
+    # 每人用过的模型：调用次数排前的是「主要模型」
+    for r in q("""SELECT user_id AS uid,
+                         COALESCE(NULLIF(TRIM(model),''),'(未标注)') AS model,
+                         COUNT(*) AS calls,
+                         COALESCE(SUM(total_tokens),0) AS tokens
+                  FROM usage_log GROUP BY 1,2 ORDER BY calls DESC"""):
+        d = people.get(r["uid"])
+        if not d:
+            continue
+        d["models"].append({"model": r["model"], "calls": r["calls"], "tokens": r["tokens"]})
+        if not d["main_model"]:      # 分组按调用数降序，第一次出现的就是主要模型
+            d["main_model"] = r["model"]
+
+    # 全局模型统计（累计口径：和 KPI 的 token / 成本一致，不随区间切换变化）
+    models = [dict(r) for r in q("""
+        SELECT COALESCE(NULLIF(TRIM(model),''),'(未标注)') AS model,
+               COUNT(*) AS calls,
+               COALESCE(SUM(total_tokens),0) AS tokens,
+               COALESCE(SUM(cost),0) AS cost,
+               COUNT(DISTINCT user_id) AS users,
+               COALESCE(MAX(ts),0) AS last_at
+        FROM usage_log GROUP BY 1 ORDER BY calls DESC, tokens DESC""")]
+
+    # 服务器：只回用量与地址，密码 / 私钥路径一律不查出来
+    servers = []
+    for r in q("""
+        SELECT h.id, h.user_id, h.name, h.host, h.port, h.username, h.gpu,
+               h.gpu_price_per_hour, h.created_at,
+               (SELECT COUNT(*) FROM runs x WHERE x.host_id=h.id) AS runs,
+               (SELECT COUNT(*) FROM runs x WHERE x.host_id=h.id AND x.status='running') AS running,
+               (SELECT COUNT(DISTINCT x.experiment_id) FROM runs x WHERE x.host_id=h.id) AS experiments,
+               (SELECT COALESCE(MAX(x.started_at),0) FROM runs x WHERE x.host_id=h.id) AS last_run,
+               (SELECT x.status FROM runs x WHERE x.host_id=h.id
+                  ORDER BY COALESCE(x.started_at,0) DESC LIMIT 1) AS last_status,
+               (SELECT COALESCE(MAX(s.created_at),0) FROM env_snapshots s WHERE s.host_id=h.id) AS last_snapshot,
+               (SELECT COALESCE(MAX(COALESCE(t.used_at, t.expires_at)),0) FROM terminal_tickets t
+                  WHERE t.host_id=h.id) AS last_terminal
+        FROM hosts h ORDER BY h.user_id, h.id"""):
+        d = dict(r)
+        owner = people.get(d["user_id"])
+        d["owner"] = owner["username"] if owner else "?"
+        d["gpu"] = 1 if d.get("gpu") else 0
+        d["last_seen"] = max(d["last_run"] or 0, d["last_snapshot"] or 0, d["last_terminal"] or 0)
+        d["never_used"] = 1 if (not d["runs"] and not d["last_snapshot"] and not d["last_terminal"]) else 0
+        servers.append(d)
+        if owner:
+            owner["hosts"] += 1
+
+    totals["hosts"] = len(servers)
+    totals["hosts_in_use"] = sum(1 for s in servers if s["running"])
+    totals["hosts_week"] = sum(1 for s in servers if s["last_seen"] >= week_ago)
+    totals["hosts_never"] = sum(1 for s in servers if s["never_used"])
+
+    # F14 成本总账：GPU 卡时 × 主机单价 + LLM 花费（区间口径，与趋势一致）
+    gpu_rows = gpu_cost_rows(days=days)
+    gpu_hours_total = sum(x["gpu_hours"] for x in gpu_rows)
+    gpu_cost_total = sum(x["cost"] for x in gpu_rows)
+    billable_hours = sum(x["gpu_hours"] for x in gpu_rows if x["billable"])
+    estimated_hours = sum(x["gpu_hours"] for x in gpu_rows if x["estimated"])
+
+    llm_row = q1("""SELECT COUNT(*) AS calls, COALESCE(SUM(total_tokens),0) AS tokens,
+                           COALESCE(SUM(cost),0) AS cost
+                    FROM usage_log WHERE COALESCE(ts,0)>=?""", (since,))
+    llm_calls_rng = int(llm_row["calls"]) if llm_row else 0
+    llm_tokens_rng = int(llm_row["tokens"] or 0) if llm_row else 0
+    llm_cost_rng = float(llm_row["cost"] or 0) if llm_row else 0.0
+
+    llm_by_user = {}
+    for r in q("""SELECT user_id AS uid, COALESCE(SUM(cost),0) AS c
+                  FROM usage_log WHERE COALESCE(ts,0)>=? GROUP BY 1""", (since,)):
+        llm_by_user[r["uid"]] = float(r["c"] or 0)
+
+    gpu_by_user, gpu_by_host = {}, {}
+    for x in gpu_rows:
+        u = gpu_by_user.setdefault(x["user_id"], {"gpu": 0.0, "gpu_hours": 0.0})
+        u["gpu"] += x["cost"]
+        u["gpu_hours"] += x["gpu_hours"]
+        h = gpu_by_host.setdefault(x["host_id"], {
+            "host_id": x["host_id"],
+            "name": x["host_name"] or ("未绑定主机" if not x["host_id"] else "?"),
+            "price": x["price"], "gpu": 0.0, "gpu_hours": 0.0, "runs": 0})
+        h["gpu"] += x["cost"]
+        h["gpu_hours"] += x["gpu_hours"]
+        h["runs"] += 1
+
+    cost_by_user = []
+    for uid, d in gpu_by_user.items():
+        llm = llm_by_user.get(uid, 0.0)
+        p = people.get(uid) or {}
+        cost_by_user.append({
+            "uid": uid, "username": p.get("username") or "?",
+            "gpu": round(d["gpu"], 4), "llm": round(llm, 4),
+            "total": round(d["gpu"] + llm, 4),
+            "gpu_hours": round(d["gpu_hours"], 3),
+        })
+    cost_by_user.sort(key=lambda x: -x["total"])
+
+    unpriced = {x["host_id"] for x in gpu_rows
+                if not x["billable"] and x["gpu_hours"] > 0 and x["host_id"]}
+    cost = {
+        "gpu": round(gpu_cost_total, 4),
+        "llm": round(llm_cost_rng, 4),
+        "total": round(gpu_cost_total + llm_cost_rng, 4),
+        "gpu_hours": round(gpu_hours_total, 3),
+        "billable_hours": round(billable_hours, 3),
+        "billable_ratio": round(billable_hours / gpu_hours_total, 3) if gpu_hours_total else 0.0,
+        "unpriced_hosts": len(unpriced),
+        "estimated_hours": round(estimated_hours, 3),
+        "llm_calls": llm_calls_rng,
+        "llm_tokens": llm_tokens_rng,
+        "by_user": cost_by_user,
+        "by_host": sorted(gpu_by_host.values(), key=lambda x: -x["gpu_hours"]),
+    }
+
+    for s in servers:
+        bh = gpu_by_host.get(s["id"])
+        s["gpu_hours"] = round(bh["gpu_hours"], 3) if bh else 0.0
+        s["gpu_cost"] = round(bh["gpu"], 4) if bh else 0.0
+
+    for uid, d in gpu_by_user.items():
+        p = people.get(uid)
+        if p:
+            p["gpu_cost"] = round(d["gpu"], 4)
+            p["gpu_hours"] = round(d["gpu_hours"], 3)
+    for uid, c in llm_by_user.items():
+        p = people.get(uid)
+        if p:
+            p["llm_cost"] = round(c, 4)
+
+    for d in people.values():
+        d["last_active"] = max(d["last_active"], d.get("last_login") or 0)
+    users = sorted(people.values(), key=lambda x: (-x["last_active"], x["id"]))
+
+    trend = [dict(r) for r in q("""
+        SELECT d, SUM(r) AS runs, SUM(u) AS new_users FROM (
+            SELECT date(COALESCE(started_at,0),'unixepoch','localtime') AS d, 1 AS r, 0 AS u
+              FROM runs WHERE COALESCE(started_at,0)>=?
+            UNION ALL
+            SELECT date(COALESCE(created_at,0),'unixepoch','localtime') AS d, 0 AS r, 1 AS u
+              FROM users WHERE COALESCE(created_at,0)>=?
+        ) GROUP BY d ORDER BY d""", (since, since))]
+
+    # O2–O7：卡点 / 留存 / 失败归因 / 产出入 / 安全 / AI 细分
+    alerts = _admin_alerts(week_ago)
+    retention = _admin_retention(people, week_ago, today0)
+    failures = _admin_failures(since)
+    produce = _admin_produce(since, week_ago)
+    security = _admin_security(since, people)
+    ai = _admin_ai()
+
+    # O10：服务器利用率按「单卡口径」——近 N 天卡时 / (N×24)。
+    # 多卡机器会超过 100%，这里不裁剪：超出反而一眼能看出「多卡并行在跑」。
+    for s in servers:
+        s["util"] = round(s["gpu_hours"] / max(1.0, days * 24), 3)
+
+    # O8：今天还没快照就补一行（后台线程没跑也有环比），再与上一条快照相减
+    today_str = _datetime.now().strftime("%Y-%m-%d")
+    try:
+        if not q1("SELECT 1 FROM admin_stats_daily WHERE day=?", (today_str,)):
+            admin_stats_write(today_str)
+        compare = admin_stats_compare()
+    except Exception:
+        compare = {"today": today_str, "prev_day": "", "delta": {}}
+
+    return {"generated_at": ts_now, "days": days, "since": since,
+            "totals": totals, "users": users, "trend": trend,
+            "servers": servers, "models": models, "cost": cost,
+            "alerts": alerts, "retention": retention, "failures": failures,
+            "produce": produce, "security": security, "ai": ai,
+            "compare": compare, "today": today_str}
 
 
 def add_user(username, password_hash, role="member", email=""):
@@ -3952,7 +4823,7 @@ def cancel_queued_run(qid, uid=None):
 
 # ---- F14：GPU 成本核算 ----
 
-_DONE_RUN_STATUS = ("finished", "failed", "lost", "canceled", "cancelled")
+_DONE_RUN_STATUS = ("finished", "failed", "lost", "stopped", "canceled", "cancelled")
 
 
 def _run_cards(run_id):
@@ -3978,7 +4849,7 @@ def gpu_cost_rows(project_id=None, experiment_id=None, days=None):
         where.append("COALESCE(r.started_at,0) >= ?")
         args.append(now() - float(days) * 86400)
     rows = q(f"""SELECT r.id, r.experiment_id, r.user_id, r.status, r.started_at,
-                        r.finished_at, r.host_id, h.name AS host_name,
+                        r.finished_at, r.heartbeat_at, r.host_id, h.name AS host_name,
                         COALESCE(h.gpu_price_per_hour,0) AS price,
                         e.title AS exp_title, e.project_id, u.username
                  FROM runs r
@@ -3991,7 +4862,16 @@ def gpu_cost_rows(project_id=None, experiment_id=None, days=None):
     for r in rows:
         r = dict(r)
         running = r["status"] not in _DONE_RUN_STATUS
-        end = float(r["finished_at"] or (t if running else r["started_at"]))
+        estimated = False
+        if running:
+            end = t
+        elif r["finished_at"]:
+            end = float(r["finished_at"])
+        else:
+            # lost / stopped 之类没有 finished_at：用心跳兜底（最后一个还活着的时刻），
+            # 心跳也没有才退化到 started_at（0 小时），并标记 estimated 让上层单独提示
+            end = float(r["heartbeat_at"] or r["started_at"])
+            estimated = bool(r["heartbeat_at"])
         hours = max(0.0, (end - float(r["started_at"])) / 3600.0)
         cards = _run_cards(r["id"])
         price = float(r["price"] or 0)
@@ -4006,6 +4886,7 @@ def gpu_cost_rows(project_id=None, experiment_id=None, days=None):
             "gpu_hours": round(hours * cards, 3),
             "cost": round(hours * cards * price, 4) if price > 0 else 0.0,
             "billable": price > 0,
+            "estimated": estimated,   # 没有 finished_at，卡时按心跳推算
         })
     return out
 
@@ -4267,8 +5148,8 @@ def _plan_refs_ok(project_id, experiment_id, uid):
 
 
 def create_exp_plan(plan_date, title, project_id=0, experiment_id=0,
-                    est_hours=0, note="", status="planned", uid=None):
-    """新建一条计划；日期或标题非法返回 None。"""
+                    est_hours=0, note="", status="planned", shared=1, uid=None):
+    """新建一条计划；日期或标题非法返回 None。shared=0 表示不参与日历共享。"""
     u = _uid(uid)
     day = _norm_plan_date(plan_date)
     name = str(title or "").strip()[:120]
@@ -4282,9 +5163,10 @@ def create_exp_plan(plan_date, title, project_id=0, experiment_id=0,
         hours = 0.0
     t = now()
     return ex("""INSERT INTO exp_plans
-        (user_id,plan_date,title,project_id,experiment_id,est_hours,status,note,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?)""",
-        (u, day, name, pid, eid, hours, st, str(note or "")[:1000], t, t))
+        (user_id,plan_date,title,project_id,experiment_id,est_hours,status,note,shared,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+        (u, day, name, pid, eid, hours, st, str(note or "")[:1000],
+         1 if shared else 0, t, t))
 
 
 def get_exp_plan(plan_id, uid=None):
@@ -4332,6 +5214,8 @@ def update_exp_plan(plan_id, fields, uid=None):
         data["status"] = fields["status"]
     if "note" in fields:
         data["note"] = str(fields["note"] or "")[:1000]
+    if "shared" in fields:
+        data["shared"] = 1 if fields["shared"] else 0
     if "est_hours" in fields:
         try:
             data["est_hours"] = max(0.0, min(24.0, float(fields["est_hours"] or 0)))
@@ -4353,6 +5237,20 @@ def update_exp_plan(plan_id, fields, uid=None):
 def delete_exp_plan(plan_id, uid=None):
     return ex_n("DELETE FROM exp_plans WHERE id=? AND user_id=?",
                 (int(plan_id), _uid(uid))) > 0
+
+
+def list_shared_plans(owner_uid, start, end):
+    """H5：某个用户「愿意共享」的计划，只返回给好友/只读链接看的三个字段。
+
+    note（完成结果 / 没做的原因）、project_id、experiment_id 一律不返回。
+    """
+    rows = [dict(r) for r in q(
+        """SELECT plan_date, title, status, est_hours
+           FROM exp_plans
+           WHERE user_id=? AND shared=1 AND plan_date>=? AND plan_date<=?
+           ORDER BY plan_date, id""",
+        (int(owner_uid), str(start), str(end)))]
+    return rows
 
 
 def exp_plan_stats(start, end, uid=None):

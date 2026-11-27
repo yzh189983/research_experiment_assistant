@@ -20,7 +20,7 @@ from urllib.parse import urlparse, quote
 from datetime import date, timedelta
 
 from flask import (Flask, Response, abort, g, jsonify, redirect,
-                   render_template, request, session, url_for)
+                   render_template, request, send_file, session, url_for)
 from flask_sock import Sock
 from werkzeug.security import check_password_hash
 
@@ -37,6 +37,11 @@ from core.experiment_templates import (BUILTIN_TEMPLATES, builtin_by_id,
                                        find_placeholders, render_obj, render_text)
 from core.execution import portforward, recorder
 from core.infra import logging_setup
+from core.social import (calendar_share, digest as social_digest,
+                         dm as social_dm, endorse as social_endorse,
+                         friends as social_friends,
+                         resource_share as social_resources,
+                         review as social_review, skills as social_skills)
 from web.blueprints import api_bp
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -335,13 +340,19 @@ def _asset_url(filename):
 def _inject_user():
     u = getattr(g, "_auth_user", None)
     avatar_url = ""
+    hide_friends = False
     if u:
         try:
             avatar_url = _avatar_url(u["id"], token=request.args.get("token", ""))
         except Exception:
             avatar_url = ""
+        try:
+            hide_friends = bool((db.get_profile(u["id"]) or {}).get("hide_friends"))
+        except Exception:
+            hide_friends = False
     return {"current_user": u,
             "avatar_url": avatar_url,
+            "hide_friends": hide_friends,
             "auth_enabled": True,
             "csrf_token": _csrf_token(),
             "asset": _asset_url,
@@ -440,14 +451,18 @@ def own_host_or_404_safe(hid):
 def _not_found(e):
     if request.path.startswith("/api/"):
         return jsonify({"error": "资源不存在或无权限访问"}), 404
-    return e
+    return render_template("errors/error.html", code=404, title="这个页面不存在",
+                           tip="链接可能已被删除或过期。复核链接只有收到邀请的人能打开；"
+                               "「请好友复核」页只有实验发起人能进。"), 404
 
 
 @app.errorhandler(403)
 def _forbidden(e):
     if request.path.startswith("/api/"):
         return jsonify({"error": "当前项目角色无权执行此操作"}), 403
-    return e
+    return render_template("errors/error.html", code=403, title="没有权限打开",
+                           tip="这条内容不属于当前账号，或对方已经撤销了分享。"
+                               "换用被邀请的账号登录，或回到好友页继续。"), 403
 
 
 # 服务端渲染状态徽章（与 static/js/app.js 的 statusBadge 保持一致）
@@ -1007,8 +1022,13 @@ def invite_page(token):
         return render_template("workspace/invite.html", invite=None, project=None,
                                current="", already=False), 404
     role = db.get_project_role(view["project"]["id"])
+    invitee = int((view.get("invite") or {}).get("invitee_id") or 0)
+    wrong_user = ""
+    if invitee and invitee != int(g._auth_user["id"]):
+        wrong_user = (db.get_user(invitee) or {}).get("username") or "另一位用户"
     return render_template("workspace/invite.html", invite=view["invite"],
-                           project=view["project"], current=role, already=bool(role))
+                           project=view["project"], current=role, already=bool(role),
+                           wrong_user=wrong_user)
 
 
 @app.route("/exp/<int:eid>")
@@ -1307,6 +1327,17 @@ def settings_page():
                            users=db.list_users() if g._auth_user["role"] == "admin" else [])
 
 
+@app.route("/admin")
+@auth.login_required
+def admin_page():
+    """运营看板：全平台使用情况 + 代办账号密码（仅管理员）。"""
+    u = auth.current_user()
+    if not u or u["role"] != "admin":
+        abort(403)
+    _set_active("admin")
+    return render_template("admin/dashboard.html", overview=db.admin_overview(14))
+
+
 @app.route("/profile")
 @auth.login_required
 def profile_page():
@@ -1317,8 +1348,11 @@ def profile_page():
             if t.strip()]
     links = {k: _safe_url(profile.get(k)) for k in ("scholar", "github", "website")}
     filled = sum(1 for k in _PROFILE_FIELDS if str(profile.get(k) or "").strip())
+    # R4：skills 统一成数组再交给模板，避免历史字符串数据被 join 拆成单字
+    profile["skills"] = social_skills.of(u["id"])
     return render_template("account/profile.html", profile=profile, tags=tags, links=links,
-                           filled=filled, total=len(_PROFILE_FIELDS))
+                           filled=filled, total=len(_PROFILE_FIELDS),
+                           resource_scope=social_resources.scope_of(u["id"]))
 
 
 # ---------------- 实验 API ----------------
@@ -1811,7 +1845,8 @@ def api_create_plan():
                              experiment_id=d.get("experiment_id") or 0,
                              est_hours=d.get("est_hours") or 0,
                              note=d.get("note") or "",
-                             status=d.get("status") or "planned")
+                             status=d.get("status") or "planned",
+                             shared=1 if d.get("shared", 1) else 0)
     if not pid:
         return jsonify({"error": "创建失败：请检查日期、标题与关联对象"}), 400
     return jsonify({"ok": True, "item": db.get_exp_plan(pid)})
@@ -5131,6 +5166,8 @@ def api_invite_apply(token):
     res = db.apply_project_join(token, d.get("message") or "", uid=g._auth_user["id"])
     if not res:
         return jsonify({"error": "链接已失效或项目已归档"}), 404
+    if res.get("status") == "wrong_invitee":
+        return jsonify({"error": "这份邀请不是发给你的，请让受邀人本人打开"}), 403
     db.add_audit(0, "project", "提交加入申请",
                  {"project_id": res["project_id"], "via": "invite"}, uid=g._auth_user["id"])
     return jsonify({"ok": True, **res})
@@ -5175,16 +5212,32 @@ def api_del_user(uid):
     return jsonify({"ok": True})
 
 
+@api_bp.get("/api/admin/overview")
+def api_admin_overview():
+    """运营看板数据：全平台用量统计（仅管理员）。"""
+    if not _require_admin():
+        return jsonify({"error": "仅管理员可查看运营数据"}), 403
+    days = request.args.get("days", default=14, type=int)
+    return jsonify(db.admin_overview(days))
+
+
 @api_bp.post("/api/users/<int:uid>/password")
 def api_user_password(uid):
     u = auth.current_user()
     if not u or (u["role"] != "admin" and u["id"] != uid):
         return jsonify({"error": "无权修改该账号密码"}), 403
+    if not db.get_user(uid):
+        return jsonify({"error": "用户不存在"}), 404
     d = request.get_json(force=True) or {}
     new_pw = d.get("password") or ""
-    if len(new_pw) < 6:
-        return jsonify({"error": "密码至少 6 位"}), 400
+    if not 6 <= len(new_pw) <= 128:
+        return jsonify({"error": "密码长度需为 6-128 位"}), 400
     db.update_user(uid, password_hash=auth.hash_password(new_pw))
+    # 管理员代办改密要留痕：谁在什么时候改了谁的密码
+    if u["id"] != uid:
+        target = db.get_user(uid) or {}
+        db.add_audit(0, "admin", "重置用户密码",
+                     {"target_uid": uid, "target": target.get("username", "")}, uid=u["id"])
     return jsonify({"ok": True})
 
 
@@ -5226,9 +5279,18 @@ def api_save_profile():
     """保存当前用户的科研档案；只接受白名单字段，防止写入敏感列。"""
     u = auth.current_user()
     d = request.get_json(force=True) or {}
-    profile = {}
+    # 合并写：只覆盖白名单字段，保留 avatar / 日历共享 / 好友备注等其它键，
+    # 否则保存一次资料会把头像标记和社交设置一起冲掉。
+    profile = dict(db.get_profile(u["id"]) or {})
     for key in _PROFILE_FIELDS:
         value = d.get(key)
+        if key == "skills":
+            # R4：技能标签允许数组或逗号串，统一规范成 ≤8 个、每个 ≤16 字
+            tags, err = social_skills.normalize(value)
+            if err:
+                return jsonify({"error": err}), 400
+            profile[key] = tags
+            continue
         if isinstance(value, (dict, list)):
             return jsonify({"error": f"{key} 字段格式不正确"}), 400
         value = str(value or "").strip()
@@ -5657,6 +5719,500 @@ def api_gpu_reconcile(pid):
     return jsonify(db.gpu_reconcile(pid, days=days))
 
 
+# ---- 好友 ----
+
+@api_bp.get("/api/friends")
+def api_friends_list():
+    uid = int(g._auth_user["id"])
+    return jsonify({"friends": social_friends.list_friends(uid),
+                    "pending": social_friends.pending_in(uid),
+                    "sent": social_friends.pending_out(uid),
+                    "suggested": social_friends.suggested(uid)})
+
+
+@api_bp.get("/api/friends/search")
+def api_friends_search():
+    return jsonify({"items": social_friends.search(
+        int(g._auth_user["id"]), (request.args.get("q") or "").strip(),
+        skill=(request.args.get("skill") or "").strip())})
+
+
+@api_bp.get("/api/friends/resources/<int:uid>")
+def api_friend_resources(uid):
+    """R5：好友的资源空档。默认关闭，只有对方主动开了「共享给好友」才给看。"""
+    me = int(g._auth_user["id"])
+    if me == int(uid):
+        return jsonify(social_resources.slots(me))
+    if not social_friends.are_friends(me, int(uid)):
+        return jsonify({"error": "只有好友之间才能查看资源空档"}), 403
+    if social_resources.scope_of(int(uid)) != "friends":
+        return jsonify({"error": "对方没有开放资源空档"}), 403
+    data = social_resources.slots(int(uid))
+    return jsonify(data)
+
+
+@api_bp.get("/api/profile/resource-share")
+def api_resource_share_get():
+    uid = int(g._auth_user["id"])
+    return jsonify({"scope": social_resources.scope_of(uid),
+                    "summary": social_resources.slots(uid)})
+
+
+@api_bp.put("/api/profile/resource-share")
+def api_resource_share_put():
+    uid = int(g._auth_user["id"])
+    d = request.get_json(silent=True) or {}
+    ok, err = social_resources.set_scope(uid, str(d.get("scope") or "off"))
+    if not ok:
+        return jsonify({"error": err}), 400
+    return jsonify({"ok": True, "scope": social_resources.scope_of(uid),
+                    "summary": social_resources.slots(uid)})
+
+
+@api_bp.post("/api/friends/request")
+def api_friends_request():
+    uid = int(g._auth_user["id"])
+    wait = _rate_hit("friend:req:%s" % uid, 10, 3600)
+    if wait:
+        return _too_many(wait, "好友申请太频繁")
+    d = request.get_json(silent=True) or {}
+    username = d.get("username") or ""
+    ok, payload = social_friends.request(uid, username)
+    if not ok:
+        return jsonify(payload), 400
+    peer = db.get_user_by_name(str(username).strip())
+    db.add_audit(0, "social", "好友申请",
+                 {"peer": int(peer["id"]) if peer else 0,
+                  "peer_name": (peer["username"] if peer else str(username).strip()),
+                  "result": payload.get("status") or ""}, uid=uid)
+    return jsonify(dict(payload, ok=True))
+
+
+@api_bp.post("/api/friends/<int:fid>/accept")
+@api_bp.post("/api/friends/<int:fid>/decline")
+@api_bp.post("/api/friends/<int:fid>/block")
+def api_friend_answer(fid):
+    action = request.path.rstrip("/").rsplit("/", 1)[-1]
+    uid = int(g._auth_user["id"])
+    row = db.q1("SELECT * FROM friendships WHERE id=?", (int(fid),))
+    peer = int(row["requester_id"]) if row else 0
+    ok, payload = social_friends.answer(uid, fid, action)
+    if not ok:
+        return jsonify(payload), 400
+    label = {"accept": "接受好友申请", "decline": "拒绝好友申请",
+             "block": "拉黑好友"}.get(action, "处理好友申请")
+    db.add_audit(0, "social", label, {"peer": peer, "fid": int(fid)}, uid=uid)
+    return jsonify(dict(payload, ok=True))
+
+
+@api_bp.delete("/api/friends/<int:fid>")
+def api_friend_remove(fid):
+    uid = int(g._auth_user["id"])
+    row = db.q1("SELECT * FROM friendships WHERE id=?", (int(fid),))
+    peer = 0
+    if row:
+        peer = int(row["addressee_id"]) if int(row["requester_id"]) == uid else int(row["requester_id"])
+    ok, payload = social_friends.unfriend(uid, fid)
+    if not ok:
+        return jsonify(payload), 404
+    db.add_audit(0, "social", "删除好友", {"peer": peer, "fid": int(fid)}, uid=uid)
+    return jsonify(dict(payload, ok=True))
+
+
+@api_bp.put("/api/social/settings")
+def api_social_settings():
+    """社交隐私开关：隐藏导航入口 / 允许被搜索。"""
+    uid = int(g._auth_user["id"])
+    d = request.get_json(silent=True) or {}
+    profile = dict(db.get_profile(uid) or {})
+    if "hide_friends" in d:
+        profile["hide_friends"] = bool(d.get("hide_friends"))
+    if "discoverable" in d:
+        profile["discoverable"] = "1" if d.get("discoverable") else "0"
+    db.save_profile(uid, profile)
+    return jsonify({"ok": True,
+                    "hide_friends": bool(profile.get("hide_friends")),
+                    "discoverable": str(profile.get("discoverable", "1")) != "0"})
+
+
+@api_bp.put("/api/friends/alias")
+def api_friend_alias():
+    """单向备注名：只改我自己的视图，不影响对方。"""
+    d = request.get_json(silent=True) or {}
+    other = int(d.get("uid") or 0)
+    uid = int(g._auth_user["id"])
+    if not other or not social_friends.are_friends(uid, other):
+        return jsonify({"error": "对方不是你的好友"}), 400
+    social_friends.set_alias(uid, other, d.get("alias") or "")
+    return jsonify({"ok": True})
+
+
+# ---- 私信 ----
+
+@api_bp.get("/api/dm/conversations")
+def api_dm_conversations():
+    uid = int(g._auth_user["id"])
+    return jsonify({"items": social_dm.conversations(uid),
+                    "unread": social_dm.unread_total(uid)})
+
+
+@api_bp.get("/api/dm/unread")
+def api_dm_unread():
+    return jsonify({"unread": social_dm.unread_total(int(g._auth_user["id"]))})
+
+
+@api_bp.get("/api/pod/summary")
+def api_pod_summary():
+    """底部卡片的提示汇总：未读私信 + 待处理的好友申请。"""
+    uid = int(g._auth_user["id"])
+    return jsonify({
+        "unread": social_dm.unread_total(uid),
+        "requests": len(social_friends.pending_in(uid)),
+    })
+
+
+@api_bp.get("/api/dm/messages")
+def api_dm_messages():
+    uid = int(g._auth_user["id"])
+    peer = int(request.args.get("with") or 0)
+    if not peer:
+        return jsonify({"error": "缺少会话对象"}), 400
+    data = social_dm.list_messages(uid, peer,
+                                   before=int(request.args.get("before") or 0),
+                                   limit=int(request.args.get("limit") or 30))
+    if data is None:
+        return jsonify({"error": "只有好友之间才能查看会话"}), 403
+    return jsonify(data)
+
+
+@api_bp.post("/api/dm/messages")
+def api_dm_send():
+    uid = int(g._auth_user["id"])
+    wait = _rate_hit("dm:%s" % uid, 60, 60)
+    if wait:
+        return _too_many(wait, "发得太快了")
+    # multipart = 发图片 / 文件；JSON = 文本或卡片
+    upload = request.files.get("file") if request.files else None
+    if upload is not None:
+        msg, err = social_dm.send_attachment(uid,
+                                             int(request.form.get("with") or 0),
+                                             upload)
+    else:
+        d = request.get_json(silent=True) or {}
+        msg, err = social_dm.send(uid, int(d.get("with") or 0),
+                                  d.get("kind") or "text",
+                                  d.get("content") or "",
+                                  d.get("payload") or {})
+    if err:
+        return jsonify({"error": err}), (403 if "好友" in err else 400)
+    return jsonify({"ok": True, "message": msg})
+
+
+@api_bp.get("/api/dm/attachment/<int:mid>")
+def api_dm_attachment(mid):
+    """会话双方才能取附件；图片可 inline 预览，其它强制下载。"""
+    uid = int(g._auth_user["id"])
+    found = social_dm.attachment_of(mid, uid)
+    if not found:
+        return jsonify({"error": "文件不存在或无权访问"}), 404
+    path, meta = found
+    inline = request.args.get("inline") == "1" and str(meta.get("ext") or "").lower() in (
+        "png", "jpg", "jpeg", "gif", "webp", "bmp")
+    resp = send_file(str(path),
+                     mimetype=(meta.get("mime") or None),
+                     as_attachment=not inline,
+                     download_name=meta.get("name") or path.name,
+                     conditional=True)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    if inline:
+        resp.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    return resp
+
+
+@api_bp.post("/api/dm/read")
+def api_dm_read():
+    uid = int(g._auth_user["id"])
+    d = request.get_json(silent=True) or {}
+    count = social_dm.mark_read(uid, int(d.get("with") or 0))
+    return jsonify({"ok": True, "read": count, "unread": social_dm.unread_total(uid)})
+
+
+@api_bp.post("/api/dm/messages/<int:mid>/recall")
+def api_dm_recall(mid):
+    if not social_dm.recall(int(g._auth_user["id"]), mid):
+        return jsonify({"error": "只能撤回 2 分钟内自己发的消息"}), 400
+    return jsonify({"ok": True})
+
+
+# ---- R2 多选转发（「想拉群」的廉价替代：扇出，而不是群） ----
+
+@api_bp.post("/api/dm/broadcast")
+def api_dm_broadcast():
+    uid = int(g._auth_user["id"])
+    wait = _rate_hit("dm:%s" % uid, 60, 60)
+    if wait:
+        return _too_many(wait, "发得太快了")
+    d = request.get_json(silent=True) or {}
+    ids = d.get("friend_ids") or d.get("with") or []
+    payload, err = social_dm.broadcast(uid, ids, d.get("kind") or "text",
+                                       d.get("content") or "", d.get("payload") or {})
+    if err:
+        return jsonify({"error": err}), (403 if "不是好友" in err else 400)
+    return jsonify(dict(payload, ok=True))
+
+
+@api_bp.get("/api/dm/broadcast/<bid>")
+def api_dm_broadcast_receipts(bid):
+    data = social_dm.broadcast_receipts(int(g._auth_user["id"]), bid)
+    if not data:
+        return jsonify({"error": "没有这条群发记录"}), 404
+    return jsonify(data)
+
+
+# ---- R1 同行复核 / R3 复现回填 ----
+
+@api_bp.post("/api/review/requests")
+def api_review_request():
+    uid = int(g._auth_user["id"])
+    wait = _rate_hit("review:%s" % uid, 20, 3600)
+    if wait:
+        return _too_many(wait, "复核请求发得太频繁")
+    d = request.get_json(silent=True) or {}
+    data, err = social_review.request(
+        uid, int(d.get("experiment_id") or 0), int(d.get("reviewer_id") or 0),
+        d.get("scope") or "criteria", int(d.get("run_id") or 0),
+        d.get("message") or "")
+    if err:
+        return jsonify({"error": err}), (403 if "只有好友" in err else 400)
+    return jsonify({"ok": True, "request": data})
+
+
+@api_bp.get("/api/review/requests")
+def api_review_list():
+    box = request.args.get("box") or "in"
+    return jsonify({"items": social_review.list_for(int(g._auth_user["id"]), box)})
+
+
+@api_bp.get("/api/review/requests/<int:rid>")
+def api_review_get(rid):
+    data, err = social_review.brief(int(g._auth_user["id"]), rid)
+    if err:
+        return jsonify({"error": err}), (404 if "不存在" in err or "已删除" in err else 403)
+    return jsonify(data)
+
+
+@api_bp.post("/api/review/requests/<int:rid>/accept")
+@api_bp.post("/api/review/requests/<int:rid>/decline")
+@api_bp.post("/api/review/requests/<int:rid>/cancel")
+def api_review_answer(rid):
+    action = request.path.rstrip("/").rsplit("/", 1)[-1]
+    data, err = social_review.answer(int(g._auth_user["id"]), rid, action)
+    if err:
+        return jsonify({"error": err}), 400
+    return jsonify({"ok": True, "request": data})
+
+
+@api_bp.post("/api/review/requests/<int:rid>/submit")
+def api_review_submit(rid):
+    d = request.get_json(silent=True) or {}
+    data, err = social_review.submit(int(g._auth_user["id"]), rid,
+                                     d.get("verdict") or "", d.get("note") or "",
+                                     d.get("answers") or [])
+    if err:
+        return jsonify({"error": err}), 400
+    return jsonify({"ok": True, "request": data})
+
+
+@api_bp.post("/api/review/requests/<int:rid>/repro")
+def api_review_repro(rid):
+    d = request.get_json(silent=True) or {}
+    data, err = social_review.submit_repro(
+        int(g._auth_user["id"]), rid, d.get("status") or "",
+        d.get("metric_delta") or [], d.get("env_note") or "", d.get("log_tail") or "")
+    if err:
+        return jsonify({"error": err}), 400
+    return jsonify(data)
+
+
+@api_bp.get("/api/review/requests/<int:rid>/bundle")
+def api_review_bundle(rid):
+    """scope='repro' 的复核人下载复现包；授权每次实时判定。"""
+    uid = int(g._auth_user["id"])
+    row = db.q1("SELECT * FROM review_requests WHERE id=?", (int(rid),))
+    if not row or int(row["reviewer_id"]) != uid:
+        return _fail("没有这条复核", 404)
+    if social_review.can_view_for_review(uid, int(row["experiment_id"]),
+                                        int(row["run_id"] or 0)) != "repro":
+        return _fail("复核授权已失效或不含复现权限", 403)
+    exp = db.get_experiment(int(row["experiment_id"]))
+    run = db.q1("SELECT * FROM runs WHERE experiment_id=? ORDER BY id DESC LIMIT 1",
+                (int(row["experiment_id"]),)) if exp else None
+    if not exp or not run:
+        return _fail("还没有可复现的运行记录", 404)
+    from core.integration import repro
+    env = json.loads(run["env_json"] or "{}") if isinstance(run["env_json"], str) else {}
+    env_text = "\n".join(f"{k}: {v}" for k, v in env.items()) if isinstance(env, dict) else ""
+    blob = repro.build_zip(dict(run), exp, env_text=env_text)
+    db.add_audit(int(row["experiment_id"]), "review", "复核人下载复现包",
+                 {"review_id": int(rid)}, uid=uid)
+    return Response(blob, mimetype="application/zip", headers={
+        "Content-Disposition": 'attachment; filename="%s"' % repro.bundle_name(dict(run), exp)})
+
+
+@api_bp.get("/api/review/experiment/<int:eid>")
+def api_review_experiment(eid):
+    """实验页徽标：已签署的复核 + 复现汇总（只有实验发起人能看）。"""
+    own_exp_or_404(eid, "read")
+    return jsonify({"review": social_review.summary_for(eid),
+                    "repro": social_review.repro_summary(eid)})
+
+
+# ---- R7 本周进展摘要 ----
+
+@api_bp.get("/api/dm/digest")
+def api_dm_digest():
+    """生成摘要文本；只预览，不落库。确认发送走 /api/dm/messages(kind=digest_card)。"""
+    return jsonify(social_digest.build(int(g._auth_user["id"]),
+                                       request.args.get("days") or 7))
+
+
+# ---- R6 结论附议 ----
+
+@api_bp.post("/api/conclusions/<int:cid>/cards")
+def api_conclusion_send_card(cid):
+    """把结论卡发给好友（≤10 位）。只有结论所有者 / 项目成员能发。"""
+    uid = int(g._auth_user["id"])
+    d = request.get_json(silent=True) or {}
+    ids = d.get("friend_ids") or []
+    if not isinstance(ids, list) or not ids:
+        return jsonify({"error": "请选择至少一位好友"}), 400
+    result, err = social_endorse.send_card(uid, int(cid), ids)
+    if err:
+        return jsonify({"error": err}), 400
+    return jsonify(result)
+
+
+@api_bp.get("/api/conclusions/<int:cid>/endorsements")
+def api_conclusion_endorsements(cid):
+    return jsonify(social_endorse.summary(int(cid), int(g._auth_user["id"])))
+
+
+@api_bp.post("/api/conclusions/<int:cid>/endorsements")
+def api_conclusion_endorse(cid):
+    uid = int(g._auth_user["id"])
+    d = request.get_json(silent=True) or {}
+    data, err = social_endorse.endorse(uid, int(cid), d.get("verdict"),
+                                       d.get("note"))
+    if err:
+        status = 403 if "只有收到" in err else 400
+        return jsonify({"error": err}), status
+    return jsonify({"ok": True, **data,
+                    "summary": social_endorse.summary(int(cid), uid)})
+
+
+@api_bp.get("/api/conclusion-cards")
+def api_conclusion_cards():
+    """我收到的结论卡（已合并到结论维度，带附议计数）。"""
+    return jsonify({"items": social_endorse.my_cards(int(g._auth_user["id"]))})
+
+
+# ---- 日历共享 ----
+
+@api_bp.get("/api/calendar/share")
+def api_calendar_share_get():
+    uid = int(g._auth_user["id"])
+    row = db.q1("SELECT COUNT(*) AS c FROM exp_plans WHERE user_id=? AND shared=0", (uid,))
+    return jsonify({"scope": calendar_share.scope_of(uid),
+                    "links": calendar_share.list_links(uid),
+                    "private_count": int(row["c"]) if row else 0})
+
+
+@api_bp.put("/api/calendar/share")
+def api_calendar_share_set():
+    d = request.get_json(silent=True) or {}
+    if not calendar_share.set_scope(int(g._auth_user["id"]), d.get("scope") or ""):
+        return jsonify({"error": "共享范围只能是 off 或 friends"}), 400
+    return jsonify({"ok": True, "scope": calendar_share.scope_of(int(g._auth_user["id"]))})
+
+
+@api_bp.post("/api/calendar/share/link")
+def api_calendar_share_link():
+    d = request.get_json(silent=True) or {}
+    link = calendar_share.create_link(int(g._auth_user["id"]), d.get("days") or 14)
+    db.add_audit(0, "calendar", "生成日历只读链接",
+                 {"days": link.get("days")}, uid=int(g._auth_user["id"]))
+    return jsonify({"ok": True, "link": link})
+
+
+@api_bp.delete("/api/calendar/share/link/<int:sid>")
+def api_calendar_share_link_revoke(sid):
+    ok = calendar_share.revoke(int(g._auth_user["id"]), sid)
+    if not ok:
+        return jsonify({"error": "链接不存在或已撤销"}), 404
+    db.add_audit(0, "calendar", "撤销日历只读链接", {"share_id": int(sid)},
+                 uid=int(g._auth_user["id"]))
+    return jsonify({"ok": True})
+
+
+@api_bp.get("/api/calendar/friend/<int:uid>")
+def api_calendar_friend(uid):
+    """好友日历（只读，仅日期/标题/状态）。"""
+    start, end, _month = _month_range(request.args.get("month"))
+    data = calendar_share.friend_calendar(int(g._auth_user["id"]), uid, start, end)
+    if not data:
+        return jsonify({"error": "对方没有共享日历，或你们还不是好友"}), 403
+    return jsonify(data)
+
+
+# ---- 好友拉进项目 ----
+
+@api_bp.get("/api/projects/<int:pid>/friends-candidates")
+def api_project_friend_candidates(pid):
+    own_project_or_404(pid, "manage")
+    uid = int(g._auth_user["id"])
+    items = []
+    for f in social_friends.list_friends(uid):
+        if not db.get_project_role(pid, f["id"]):
+            items.append(f)
+    return jsonify({"items": items})
+
+
+@api_bp.post("/api/projects/<int:pid>/invites/friends")
+def api_project_invite_friends(pid):
+    own_project_or_404(pid, "manage")
+    uid = int(g._auth_user["id"])
+    d = request.get_json(silent=True) or {}
+    role = "editor" if d.get("role") == "editor" else "viewer"
+    ids = [int(x) for x in (d.get("friend_ids") or [])][:20]
+    if not ids:
+        return jsonify({"error": "先选至少一位好友"}), 400
+    project = db.get_project(pid) or {}
+    invited = []
+    for other in ids:
+        if not social_friends.are_friends(uid, other):
+            continue
+        if db.get_project_role(pid, other):
+            continue
+        inv = db.create_project_invite(pid, role, 72, 1, uid=uid, invitee_id=other)
+        if not inv:
+            continue
+        social_dm.send(uid, other, "project_invite", "", {
+            "project_id": int(pid),
+            "project_name": project.get("name") or "",
+            "role": role,
+            "token": inv["token"],
+        })
+        invited.append({"uid": other,
+                        "username": (db.get_user(other) or {}).get("username") or "",
+                        "token": inv["token"],
+                        "url": "/invite/%s" % inv["token"], "role": role})
+    if invited:
+        db.add_audit(0, "project", "邀请好友加入项目",
+                     {"project_id": int(pid), "count": len(invited), "role": role},
+                     uid=uid)
+    return jsonify({"ok": True, "invited": invited})
+
+
 app.register_blueprint(api_bp)
 
 
@@ -5979,6 +6535,24 @@ def _budget_patrol_loop():
             app.logger.exception("[budget] 巡检异常")
 
 
+def _admin_stats_loop():
+    """O8：每天 0 点写一行累计快照，供看板 KPI 卡显示「较昨日」。
+
+    页面访问时 admin_overview() 也会兜底补写当天这一行，所以这里睡过头最多
+    是「今天的快照晚几分钟」，不会缺数据；反过来线程先写了也不会重复。
+    """
+    from datetime import datetime, timedelta
+    time.sleep(60)                    # 启动后先等一分钟，避开 bootstrap 高峰
+    while True:
+        try:
+            db.admin_stats_write()
+        except Exception as e:
+            app.logger.warning("[admin-stats] 写快照失败: %s", e)
+        now_dt = datetime.now()
+        nxt = (now_dt + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        time.sleep(max(60, (nxt - now_dt).total_seconds()))
+
+
 def _retention_loop():
     """T24：每天清一次 —— 归档过期指标明细、清理过期审计日志。
 
@@ -6012,6 +6586,81 @@ def _retention_loop():
         time.sleep(23.5 * 3600)       # 之后约每天一次
 
 
+# ======================== H1–H5 好友与协作 ========================
+
+@app.route("/friends")
+@auth.login_required
+def friends_page():
+    """H1/H2/H3：好友、私信、实验卡片 —— 一个页面装下（QQ 式两栏）。"""
+    _set_active("friends")
+    uid = int(g._auth_user["id"])
+    profile = db.get_profile(uid) or {}
+    boot = {
+        "me": {"id": uid, "username": g._auth_user["username"]},
+        "conversations": social_dm.conversations(uid),
+        "friends": social_friends.list_friends(uid),
+        "pending": social_friends.pending_in(uid),
+        "suggested": social_friends.suggested(uid),
+        "unread": social_dm.unread_total(uid),
+        "with": int(request.args.get("with") or 0),
+        "experiments": [{"id": e["id"], "title": e["title"], "status": e["status"]}
+                        for e in db.list_experiments(limit=60)],
+        "hide_nav": bool(profile.get("hide_friends")),
+    }
+    return render_template("workspace/friends.html", boot=boot, active="friends",
+                           embed=bool(request.args.get("embed")))
+
+
+@app.route("/review/<int:rid>")
+@auth.login_required
+def review_page(rid):
+    """R1 复核视图：独立页面，不嵌进实验页，避免误操作到实验本身。"""
+    _set_active("friends")
+    uid = int(g._auth_user["id"])
+    data, err = social_review.brief(uid, rid)
+    if err:
+        return render_template("workspace/review.html", boot=None, error=err,
+                               active="friends"), 403
+    return render_template("workspace/review.html", boot=data, error=None,
+                           active="friends")
+
+
+@app.route("/review/new")
+@auth.login_required
+def review_new_page():
+    """发起复核：从实验页「更多 → 请好友复核」进来，选人 + 选 scope + 一句话。"""
+    uid = int(g._auth_user["id"])
+    eid = int(request.args.get("exp") or 0)
+    exp = db.get_experiment(eid, uid=uid) if eid else None
+    if not exp:
+        abort(404)
+    runs = db.list_runs(eid)[:8]
+    return render_template("workspace/review_new.html",
+                           exp=dict(exp), runs=[{"id": int(r["id"]),
+                                                 "status": r.get("status") or ""}
+                                                for r in runs],
+                           friends=social_friends.list_friends(uid),
+                           active="friends")
+
+
+@app.route("/cal/<token>")
+def calendar_share_page(token):
+    """H5：日历只读快照页，不需要登录（token 本身就是凭证）。
+
+    失效分两种：过期给 410（Gone，语义是「曾经有、现在没了」），撤销 / 不存在给 404。
+    """
+    state, _row = calendar_share.resolve_state(token)
+    if state == "expired":
+        return render_template("public/calendar_share.html", view=None,
+                               reason="expired"), 410
+    view = calendar_share.public_view(token) if state == "ok" else None
+    if not view:
+        return render_template("public/calendar_share.html", view=None,
+                               reason="gone"), 404
+    return render_template("public/calendar_share.html", view=view)
+
+
+
 if __name__ == "__main__":
     cfg = config.load_config()["server"]
     port = int(os.environ.get("PORT", cfg["port"]))
@@ -6023,6 +6672,7 @@ if __name__ == "__main__":
     threading.Thread(target=_reservation_patrol_loop, daemon=True,
                      name="reservation-patrol").start()
     threading.Thread(target=_run_queue_loop, daemon=True, name="run-queue").start()
+    threading.Thread(target=_admin_stats_loop, daemon=True, name="admin-stats").start()
     ssl_context = None
     if scheme == "https":
         cert, key = crypto.ensure_tls_cert(

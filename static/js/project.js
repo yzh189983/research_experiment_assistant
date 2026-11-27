@@ -13,7 +13,7 @@ document.querySelectorAll('[data-detail-tab]').forEach(tab => tab.onclick = () =
   if (t === 'discuss') loadChat();
   if (t === 'datasets') loadDatasets();
   if (t === 'gpu') loadGpu();
-  if (t === 'members') loadInvites();
+  if (t === 'members') { loadInvites(); loadFriendPicks(); }
   // 支持直接分享某个 tab 的链接
   try { history.replaceState(null, '', '?tab=' + encodeURIComponent(t)); } catch (e) {}
 });
@@ -153,6 +153,22 @@ async function loadUsage() {
 }
 
 // ---------------- 63 邀请链接与加入申请 ----------------
+async function loadFriendPicks() {
+  const sel = document.getElementById('friend-pick');
+  if (!sel) return;
+  try {
+    const r = await api('/api/projects/' + PID + '/friends-candidates');
+    const items = r.items || [];
+    sel.innerHTML = items.length
+      ? items.map(f => '<option value="' + f.id + '">'
+          + esc(f.alias ? f.alias + '（' + f.username + '）' : f.username)
+          + '</option>').join('')
+      : '<option value="">没有可邀请的好友</option>';
+  } catch (e) {
+    sel.innerHTML = '<option value="">' + esc(e.message) + '</option>';
+  }
+}
+
 async function loadInvites() {
   const listBox = document.getElementById('invite-list');
   const reqBox = document.getElementById('join-requests');
@@ -204,6 +220,33 @@ async function loadInvites() {
     listBox.innerHTML = '<div class="tiny err">' + esc(e.message) + '</div>';
   }
 }
+
+const btnFriendRefresh = document.getElementById('btn-friend-refresh');
+if (btnFriendRefresh) btnFriendRefresh.onclick = () => loadFriendPicks();
+
+const btnFriendInvite = document.getElementById('btn-friend-invite');
+if (btnFriendInvite) btnFriendInvite.onclick = async () => {
+  const sel = document.getElementById('friend-pick');
+  const roleEl = document.getElementById('friend-role');
+  const out = document.getElementById('friend-invite-result');
+  const uid = sel && Number(sel.value);
+  if (!uid) { toast('先选一位好友', true); return; }
+  btnFriendInvite.disabled = true;
+  try {
+    const r = await api('/api/projects/' + PID + '/invites/friends', {
+      method: 'POST',
+      body: { friend_ids: [uid], role: (roleEl && roleEl.value) || 'viewer' },
+    });
+    const names = (r.invited || []).map(x => x.username).join('、');
+    if (out) out.textContent = names ? '已邀请：' + names : '没有发出邀请（可能已是成员）';
+    toast(names ? '邀请已发出' : '没有发出邀请');
+    loadInvites();
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btnFriendInvite.disabled = false;
+  }
+};
 
 const btnInvite = document.getElementById('btn-invite-create');
 if (btnInvite) btnInvite.onclick = async () => {
@@ -807,6 +850,7 @@ function conclHtml(c) {
   return `<div class="concl-card" data-cid="${c.id}">
     <div class="concl-head"><b>${esc(c.title)}</b>
       <span class="tiny faint">引用 ${(c.evidence || []).length} 个 run</span>
+      <button class="btn ghost sm concl-send" data-cid="${c.id}" title="发给好友，请他们附议或提异议">发给好友</button>
       ${ROLE_WRITE ? `<button class="concl-del" data-cid="${c.id}" title="删除">×</button>` : ''}
     </div>
     ${c.body ? `<div class="concl-body">${esc(c.body)}</div>` : ''}
@@ -827,6 +871,58 @@ function bindConclActions() {
       toast('已删除');
     } catch (e) { toast(e.message, true); }
   });
+  conclBox.querySelectorAll('.concl-send').forEach(btn => btn.onclick = () => sendConclusionCard(btn.dataset.cid, btn));
+}
+
+/* R6：把结论卡发给好友，请他们附议 / 提异议 */
+async function sendConclusionCard(cid, trigger) {
+  let fr;
+  try { fr = await api('/api/friends'); } catch (e) { return toast(e.message, true); }
+  const friends = fr.friends || [];
+  if (!friends.length) return toast('还没有好友，先去好友页加一个', true);
+
+  const mask = document.createElement('div');
+  mask.className = 'cn-mask';
+  mask.innerHTML = `<div class="cn-box" role="dialog" aria-modal="true" aria-label="发给好友">
+    <div class="cn-head"><b>把这张结论卡发给…</b>
+      <button type="button" class="cn-x" aria-label="关闭">×</button></div>
+    <div class="cn-list">${friends.map(f => `<label class="fz-pick">
+      <input type="checkbox" value="${Number(f.id)}">
+      <b>${esc(f.alias || f.username)}</b>
+      <span class="tiny">${esc(f.username || '')}</span></label>`).join('')}</div>
+    <div class="cn-foot"><span class="tiny" id="cn-hint">已选 0 / 10 · 对方收到后可附议</span>
+      <button type="button" class="btn primary sm" id="cn-go" disabled>发送</button></div>
+  </div>`;
+  document.body.appendChild(mask);
+  const close = () => mask.remove();
+  mask.querySelector('.cn-x').onclick = close;
+  mask.addEventListener('click', ev => { if (ev.target === mask) close(); });
+
+  const boxes = Array.from(mask.querySelectorAll('input[type=checkbox]'));
+  const sync = () => {
+    const n = boxes.filter(b => b.checked).length;
+    mask.querySelector('#cn-hint').textContent = '已选 ' + n + ' / 10 · 对方收到后可附议';
+    mask.querySelector('#cn-go').disabled = n === 0 || n > 10;
+  };
+  boxes.forEach(b => b.addEventListener('change', sync));
+
+  mask.querySelector('#cn-go').onclick = async () => {
+    const ids = boxes.filter(b => b.checked).map(b => Number(b.value));
+    if (!ids.length || ids.length > 10) return;
+    const go = mask.querySelector('#cn-go');
+    go.disabled = true;
+    go.textContent = '发送中…';
+    try {
+      const r = await api(`/api/conclusions/${cid}/cards`, { method: 'POST', body: { friend_ids: ids } });
+      close();
+      toast(r.message || ('已发给 ' + (r.count || ids.length) + ' 位好友'));
+      if (trigger) trigger.blur();
+    } catch (e) {
+      toast(e.message, true);
+      go.disabled = false;
+      go.textContent = '发送';
+    }
+  };
 }
 
 async function loadConclusions(q = '') {

@@ -334,7 +334,7 @@ body{padding-left:var(--nav-w)}
     <div class="grid">
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 4v16"/></svg></div>
-        <h3>Web 实验台</h3><p>六页式管理界面：实验、服务器、终端、个人主页、设置与登录注册。期刊排版风格，可打印成论文式报告。</p>
+        <h3>Web 实验台</h3><p>多页式管理界面：工作台、实验、日历、项目、知识库、服务器、终端、好友、个人主页、设置与登录注册。期刊排版风格，可打印成论文式报告。</p>
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 17l6-6-6-6M12 19h8"/></svg></div>
@@ -395,6 +395,10 @@ body{padding-left:var(--nav-w)}
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 5h16v14H4zM4 10h16M10 10v9"/></svg></div>
         <h3>项目群聊与数据集资产</h3><p>项目详情页新增「讨论 / 数据集」页：成员可发消息，输入 <code>@</code> 自动弹出可提及对象（卡卡 + 成员，支持筛选与键盘选择），<code>@卡卡</code> 查失败原因与进展；输入研究方向即可优先检索 CCF-A / 中科院一区论文，提取数据集并给出文件级下载链接。</p>
+      </div>
+      <div class="card">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-5.2 6-5.2s6 1.9 6 5.2"/><path d="M16 5.6a3 3 0 010 5.4M18.6 20c0-2.6-1.1-4.3-3-5.1"/></svg></div>
+        <h3>好友与协作空间</h3><p>按科研方向搜索并加好友，一对一私信里直接发实验卡片、日历卡片、截图与文件；能把好友一键拉进项目并指定角色。日历可按「好友可见」共享，在月视图叠加对方的安排并标出同一天撞车，也能生成可撤销的只读链接（过期 410 / 撤销 404）。默认不可被搜索、黑名单双方互斥，加好友、拉黑、拉人进项目、生成日历链接四类动作都写审计留痕。</p>
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="6" rx="1"/><rect x="3" y="14" width="18" height="6" rx="1"/><path d="M7 7h.01M7 17h.01"/></svg></div>
@@ -567,7 +571,7 @@ body{padding-left:var(--nav-w)}
 
   <section id="roadmap">
     <div class="sec-head"><span class="sec-num">07</span><h2>优化路线与落地情况</h2><span class="en">Roadmap</span></div>
-    <p class="lead">按优先级分组。下面只列要点，完整的背景、做法与收益见配套文档《项目优化建议7.md》（质量层 T1–T36、功能层 F1–F24 已全部落地，历史建议见 <code>docs/已完成/</code>）。</p>
+    <p class="lead">按优先级分组。下面只列要点，完整的背景、做法与收益见配套文档《项目优化建议7.md》（质量层 T1–T36、功能层 F1–F24 已全部落地，历史建议见 <code>docs/已完成/</code>）；好友与协作域 H1–H7 见《项目优化建议8.md》，2026-11-26 全部落地。</p>
     <div class="road">
       <div class="rgroup p0 road-full">
         <div class="rank">P0 · 工程地基（2026-11-18 已完成）</div>
@@ -623,6 +627,9 @@ body{padding-left:var(--nav-w)}
           <li><b style="color:var(--accent)">✓ 分享链接增强（已完成）</b>：密码 / 有效期 / 访问次数 / 脱敏 / 撤销，访客可留批注</li>
           <li><b style="color:var(--accent)">✓ 搜索 / 标签 / 全局时间线（已完成）</b>：实验打标归档，首页即时搜索筛选，多实验事件合并成时间线</li>
           <li><b style="color:var(--accent)">✓ 通知告警（已完成）</b>：完成 / 失败 / 判据未通过时 Webhook 推送企业微信 / 钉钉，支持免打扰时段</li>
+          <li><b style="color:var(--accent)">✓ 好友与一对一私信（2026-11-26 已完成）</b>：按研究方向搜索 / 申请 / 接受拒绝 / 备注 / 拉黑，私信支持文字、实验卡片、日历卡片与图片文件，导航角标显示未读数</li>
+          <li><b style="color:var(--accent)">✓ 从聊天到项目（已完成）</b>：私信里把实验快照发给好友；项目「成员」页可从好友里拉人并指定 owner / editor / viewer</li>
+          <li><b style="color:var(--accent)">✓ 日历共享与好友叠加（已完成）</b>：分享面板可选「好友可见」，日历页叠加好友安排并提示撞车；只读链接可撤销，过期返回 410、撤销返回 404；敏感动作写 <code>audit_log</code></li>
         </ul>
       </div>
       <div class="rgroup p2 road-full">
@@ -678,13 +685,43 @@ body{padding-left:var(--nav-w)}
           <li><b style="color:var(--accent)">✓ 实验日历（已完成）</b>：月视图排计划、记录实际结果、月底看完成率与逾期</li>
         </ul>
       </div>
+      <div class="rgroup p1 road-full">
+        <div class="rank">P1 · 同行协作（2026-11-27 已完成）</div>
+        <h3>社交可信度 R1–R7</h3>
+        <ul>
+          <li><b style="color:var(--accent)">✓ 同行复核签署（已完成）</b>：把实验摘要发给好友，四题评分 + 总结论，内容 sha256 签名写进报告；提交后不可改，发起人可随时撤回并立即失效</li>
+          <li><b style="color:var(--accent)">✓ 多选转发与回执（已完成）</b>：一条消息同时发给最多 10 位好友，弹窗内可按名字 / 用户名 / 技能搜索；每条消息显示「已读 n / 总数」并可点开看谁读了</li>
+          <li><b style="color:var(--accent)">✓ 复现请求（已完成）</b>：好友下载复现包后回填通过 / 有差异 / 失败、环境说明与指标对比，日志含本机路径或内网 IP 会被拒收；实验页徽标点开即可看每条复现明细</li>
+          <li><b style="color:var(--accent)">✓ 技能标签（已完成）</b>：个人主页登记兴趣与技能（≤8 个），好友页按技能筛选，卡片「找 TA 帮忙」直接带出预填私信</li>
+          <li><b style="color:var(--accent)">✓ 资源空档共享（已完成）</b>：开关默认关闭，开启后好友只看得到卡型、显存与未来 48 小时空闲时段，看不到主机、路径与实验名</li>
+          <li><b style="color:var(--accent)">✓ 结论卡附议（已完成）</b>：项目结论卡可直接发给好友，附议 / 有异议须写理由，卡片显示附议人数；上游 fork 变化时标「依据已过期」</li>
+          <li><b style="color:var(--accent)">✓ 本周进展摘要（已完成）</b>：一键生成本周 run 数、成功率与指标变化的快照卡片，发送前可删行，发出后不随数据变化</li>
+        </ul>
+      </div>
+      <div class="rgroup p1 road-full">
+        <div class="rank">P1 · 平台运营（2026-11-27 已完成）</div>
+        <h3>管理员运营看板</h3>
+        <ul>
+          <li><b style="color:var(--accent)">✓ 全平台用量（已完成）</b>：账号 / 项目 / 实验 / 运行 / 成功率 / token 与成本一屏看完；逐人列表可搜索、按角色筛选、只看近 7 天活跃，支持导出 CSV</li>
+          <li><b style="color:var(--accent)">✓ 活跃趋势（已完成）</b>：近 7 / 14 / 30 天每日运行数与新增账号的双 Y 轴折线图（实线 / 虚线），悬停出参考线与当日明细</li>
+          <li><b style="color:var(--accent)">✓ 服务器连接情况（已完成）</b>：跨账号主机清单——归属、地址与登录用户、GPU / CPU、实验与运行数、最近一次 run 结果，状态按运行中 / 今日·本周活跃 / 闲置 / 从未连接自动判定；只给地址与用量，密码与私钥一律不返回</li>
+          <li><b style="color:var(--accent)">✓ 模型用量统计（已完成）</b>：按模型名汇总调用次数、token、成本、使用人数与占比，成员行标注每人主要模型；成员 / 服务器 / 模型三张表都能导出 CSV</li>
+          <li><b style="color:var(--accent)">✓ 成本总账（已完成）</b>：KPI 直接回答「近 N 天花了多少」——LLM 花费 + GPU 卡时 × 主机单卡单价，成员表与服务器表分别给出区间花费；单价留空的主机标 ⚠ 并提示台数，避免成本被静默低估</li>
+          <li><b style="color:var(--accent)">✓ 卡点警示带（已完成）</b>：心跳超 90 秒的僵尸 run、排队超 1 小时的任务、近 7 天连续失败且没跑通的实验；有事才渲染，点开看 run / 实验 / 归属人 / 主机 / 僵死时长</li>
+          <li><b style="color:var(--accent)">✓ 留存与活跃（已完成）</b>：DAU / WAU / MAU（与「近 7 天活跃」同一口径）、连续活跃天数、激活用时、沉睡 30 天筛选；近 30 天活跃热力图一人一行，看得出是天天来还是偶尔来一次</li>
+          <li><b style="color:var(--accent)">✓ 失败归因（已完成）</b>：失败签名 Top5（次数 / 涉及人数 / 后续跑通 / 最近出现）、finished run 时长中位数、失败最多的实验 Top3；空签名归「未分类」不丢</li>
+          <li><b style="color:var(--accent)">✓ 协作产出与安全概览（已完成）</b>：结论 / 附议 / 复核 / 复现 / 分享访问 / 留言六项产出配 30 天三线图；安全侧给审计动作 Top10、最近改密记录、无密码且无过期的分享链接、90 天未登录名单</li>
+          <li><b style="color:var(--accent)">✓ AI 细分与环比（已完成）</b>：模型用量展开为 model × stage 矩阵，标出每个模型的主要用途，并统计 Agent 任务成功率与 Kaka 会话；每日累计快照让 KPI 显示「较昨日」，花费卡多一条 LLM / GPU 堆叠条，服务器表多一列利用率</li>
+          <li><b style="color:var(--accent)">✓ 代办改密（已完成）</b>：管理员可直接为成员重置登录密码，支持随机生成 12 位强密码，即时生效并写审计；普通成员访问 /admin 与数据接口一律 403</li>
+        </ul>
+      </div>
     </div>
-    <p class="note">※ 完整优化清单（含现状、问题、具体做法、预期收益与参考竞品）见同目录《项目优化建议7.md》：质量层 T1–T36 与功能层 F1–F24 均已落地并附验收记录；更早的建议归档在 <code>docs/已完成/</code>。</p>
+    <p class="note">※ 完整优化清单（含现状、问题、具体做法、预期收益与参考竞品）见 <code>docs/已完成/项目优化建议7.md</code>：质量层 T1–T36 与功能层 F1–F24 均已落地并附验收记录；第 9 版同行协作 R1–R7 见 <code>docs/已完成/项目优化建议9.md</code>；更早的建议同样归档在 <code>docs/已完成/</code>。</p>
   </section>
 
   <footer class="foot">
-    <span>科研实验助手 · rekit　|　项目介绍 v1.3</span>
-    <span class="mono">Updated 2026-11-25 · 本地优先 · 数据不出机</span>
+    <span>科研实验助手 · rekit　|　项目介绍 v1.6</span>
+    <span class="mono">Updated 2026-11-27 · 本地优先 · 数据不出机</span>
   </footer>
 
 </div>

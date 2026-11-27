@@ -4,6 +4,33 @@
 
 {% block head %}{{ super() }}
 <script>window.__PERM__ = {{ perm | tojson }};</script>
+<style>
+  #review-badge[hidden] { display: none !important; }
+  button#review-badge { font: inherit; cursor: pointer; }
+  button#review-badge:hover { border-color: var(--accent); color: var(--accent); }
+  .rvp { position: fixed; z-index: 90; width: 330px; max-height: 62vh; overflow: auto;
+         background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+         box-shadow: 0 18px 48px rgba(0,0,0,.16); padding: 12px 14px; }
+  .rvp-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .rvp-head b { flex: 1; font-size: 13px; }
+  .rvp-x { border: 0; background: transparent; cursor: pointer; font-size: 15px;
+           line-height: 1; color: var(--muted); }
+  .rvp-row { display: flex; justify-content: space-between; gap: 10px;
+             font-size: 12px; color: var(--muted); padding: 3px 0; }
+  .rvp-sub { font-size: 11px; color: var(--muted); margin: 8px 0 2px;
+             padding-top: 7px; border-top: 1px solid var(--border); }
+  .rvp-item { padding: 6px 0; border-top: 1px dashed var(--border); }
+  .rvp-line { display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
+  .rvp-tag { font-size: 10.5px; padding: 1px 7px; border-radius: 999px;
+             background: var(--bg); color: var(--muted); }
+  .rvp-tag.ok { color: #15803D; background: rgba(34,197,94,.14); }
+  .rvp-tag.diff { color: #B45309; background: rgba(245,158,11,.16); }
+  .rvp-tag.fail { color: #B91C1C; background: rgba(239,68,68,.13); }
+  .rvp-deltas { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 4px; }
+  .rvp-d { font-size: 11px; color: var(--muted); background: var(--bg);
+           border-radius: 6px; padding: 1px 6px; }
+  .rvp-empty { font-size: 12px; color: var(--muted); padding: 6px 0; }
+</style>
 {% endblock %}
 
 {% block body %}
@@ -19,6 +46,8 @@
       <span id="meta-run"></span>
       <span id="meta-ds"></span>
       <span id="meta-cost"></span>
+      <button type="button" class="badge idle" id="review-badge" hidden
+              title="好友签署过的复核意见会写进报告，点开看复现明细"></button>
     </div>
   </div>
   <div class="exp-actions">
@@ -27,6 +56,8 @@
       <summary class="btn sm">更多</summary>
       <div class="action-more-menu">
         <a class="action-item" id="btn-observe" href="{{ url_for('observe_page', token=observe_token) }}" title="快速只读分享链接，7 天有效">只读观察</a>
+        <a class="action-item" id="btn-review" href="/review/new?exp={{ exp.id }}" target="_blank"
+           title="请好友看判据 / 统计 / 复现，意见会写进报告">请好友复核…</a>
         <button class="action-item" id="btn-share-settings" title="设置带密码/有效期/批注的分享链接">分享设置…</button>
         <button class="action-item" id="btn-tags" title="编辑标签（逗号分隔）">标签</button>
         <button class="action-item" id="btn-archive" title="归档实验">归档</button>
@@ -321,6 +352,97 @@
 window.__EXP__ = {{ boot | tojson }};
 window.__HOSTS__ = {{ hosts | tojson }};
 window.__LLM_OK__ = {{ 'true' if llm_ok else 'false' }};
+</script>
+<script>
+(function () {
+  // R1/R3 徽标：已签署的复核 + 复现汇总；点开看明细（含指标差异与环境说明）
+  var badge = document.getElementById('review-badge');
+  if (!badge) return;
+  var data = null;
+  var panel = null;
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function statusText(st) {
+    return ({ ok: '通过', diff: '有差异', fail: '失败' })[st] || st || '未填';
+  }
+
+  function panelHtml(d) {
+    var h = '<div class="rvp-head"><b>复核与复现</b>' +
+      '<button type="button" class="rvp-x" aria-label="关闭">×</button></div>';
+    if (d.review && d.review.done) {
+      h += '<div class="rvp-row"><span>已签署复核</span><span>' + Number(d.review.done) +
+        ' 人 · 通过 ' + Number(d.review.pass) + ' / 有保留 ' + Number(d.review.minor) +
+        ' / 不通过 ' + Number(d.review.major) + '</span></div>';
+    }
+    var items = (d.repro && d.repro.items) || [];
+    if (!items.length) {
+      h += '<div class="rvp-empty">还没有好友回填复现结果</div>';
+      return h;
+    }
+    h += '<div class="rvp-sub">复现记录 · ' + items.length + ' 条</div>';
+    items.forEach(function (it) {
+      var deltas = (it.metric_delta || []).map(function (x) {
+        return '<span class="rvp-d">' + esc(x.k) + '：我 ' + esc(x.mine) +
+          ' / TA ' + esc(x.theirs) + '</span>';
+      }).join('');
+      h += '<div class="rvp-item"><div class="rvp-line"><b>' + esc(it.reviewer) + '</b>' +
+        '<span class="rvp-tag ' + esc(it.status) + '">' + statusText(it.status) + '</span></div>' +
+        (it.env_note ? '<div class="tiny">环境：' + esc(it.env_note) + '</div>' : '') +
+        (deltas ? '<div class="rvp-deltas">' + deltas + '</div>' : '') + '</div>';
+    });
+    return h;
+  }
+
+  function closePanel() {
+    if (!panel) return;
+    panel.remove();
+    panel = null;
+  }
+
+  function openPanel() {
+    if (!data) return;
+    closePanel();
+    panel = document.createElement('div');
+    panel.className = 'rvp';
+    panel.innerHTML = panelHtml(data);
+    var r = badge.getBoundingClientRect();
+    panel.style.top = (r.bottom + 8) + 'px';
+    panel.style.left = Math.max(12, Math.min(r.left, window.innerWidth - 344)) + 'px';
+    document.body.appendChild(panel);
+    panel.querySelector('.rvp-x').addEventListener('click', closePanel);
+  }
+
+  fetch('/api/review/experiment/{{ exp.id }}').then(function (r) {
+    return r.ok ? r.json() : null;
+  }).then(function (d) {
+    if (!d) return;
+    data = d;
+    var bits = [];
+    if (d.review && d.review.label) bits.push(d.review.label);
+    if (d.repro && d.repro.label) bits.push(d.repro.label);
+    if (!bits.length) return;
+    badge.textContent = bits.join(' · ');
+    badge.hidden = false;
+    badge.title = '复核：通过 ' + d.review.pass + ' / 有保留 ' + d.review.minor +
+      ' / 不通过 ' + d.review.major + '；点开看复现明细';
+  }).catch(function () {});
+
+  badge.addEventListener('click', function (ev) {
+    ev.stopPropagation();
+    if (panel) { closePanel(); return; }
+    openPanel();
+  });
+  document.addEventListener('click', function (ev) {
+    if (panel && !panel.contains(ev.target)) closePanel();
+  });
+  window.addEventListener('scroll', closePanel, { passive: true });
+  window.addEventListener('resize', closePanel);
+})();
 </script>
 {% endblock %}
 

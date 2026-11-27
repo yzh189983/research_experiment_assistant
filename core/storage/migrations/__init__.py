@@ -23,9 +23,16 @@
       project_gpu_reservations.command / remind_at。
 - v6：F22 运行队列 —— run_queue 表（并发超限时排队，空闲后由守护线程放行）。
 - v7：F18 数据版本 diff —— dataset_stats 表（每个版本的行数/缺失率/类别分布快照）。
+- v8：H1–H5 好友与协作 —— friendships / dm_messages / calendar_shares 三张表，
+      exp_plans.shared（日历逐条可关）、project_invites.invitee_id（定向邀请）。
+- v9：R1–R3 可信协作 —— dm_messages.broadcast_id（多选转发聚合）、
+      review_requests（同行复核与签署）、repro_attempts（复现回填）。
+- v10：R6 结论附议 —— conclusion_endorsements（收到结论卡的人附议 / 有异议，
+      同一人同一结论只一行）。
+- v11：O8 每日快照 —— admin_stats_daily（累计量一天一行，供看板 KPI 卡算环比）。
 """
 
-CURRENT_VERSION = 7
+CURRENT_VERSION = 11
 
 
 def version_of(conn):
