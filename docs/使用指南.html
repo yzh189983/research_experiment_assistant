@@ -210,6 +210,7 @@ body{padding-left:var(--nav-w)}
       <a href="#github">GitHub 推送</a>
       <a href="#i18n">语言 / 可访问性</a>
       <a href="#stats">统计 / 审稿 / 自动化</a>
+      <a href="#tools">搜索 / 对比 / 安全</a>
       <a href="#cli">命令行</a>
       <a href="#faq">FAQ</a>
       <a href="项目介绍.html" style="color:var(--accent);font-weight:600">← 项目介绍</a>
@@ -240,6 +241,7 @@ body{padding-left:var(--nav-w)}
       <li><a href="#terminal">网页终端工作台（七标签 / 多会话）</a></li>
       <li><a href="#advanced">进阶：核验 / 副驾驶 / 判据 / 护栏 / 统计 / 结论库</a></li>
       <li><a href="#social">好友、私信与同行协作（复核 / 复现 / 摘要）</a></li>
+      <li><a href="#tools">全局搜索、跨实验对比、回收站与账号安全</a></li>
       <li><a href="#report">导出报告与批量实验</a></li>
       <li><a href="#cli">命令行完全指南</a></li>
       <li><a href="#faq">常见问题排查</a></li>
@@ -325,6 +327,19 @@ python3 -m venv .venv
     <div class="tip-box">
       <div class="lbl">安全 / SECURITY</div>
       <p>看板数据跨账号，接口 <code>/api/admin/overview</code> 只认管理员角色。管理员替别人改密会写一条「重置用户密码」审计记录（含被改的账号名），改自己的密码不算代办、不写这条记录。改完请当面或私信告知对方，别让明文密码长期留在聊天记录里。</p>
+    </div>
+
+    <h3 class="sub-h">2.2 审计日志（仅管理员）</h3>
+    <p class="txt">看板右上角点「审计日志」进入 <code>/admin/audit</code>，把全平台的操作留痕集中查一遍——不用再连数据库敲 SQL。普通成员访问页面或接口都返回 403。</p>
+    <ul class="bullets">
+      <li><b>筛选</b>：时间范围（今天 / 近 7 天 / 近 30 天 / 自定义起止日期）+ 账号 + 动作 + 阶段 + 实验 ID + 关键词（同时匹配动作、判定、详情 JSON、账号名与实验名），可任意组合。</li>
+      <li><b>结果</b>：按时间倒序分页，每行给出时间、账号（操作者与账号不同会额外标注）、动作、阶段、判定、对应实验（可点进实验页）与详情 JSON（悬停看全文）。</li>
+      <li><b>导出</b>：右上角「导出 CSV」按当前筛选条件导出，最多 2 万条；带 BOM，Excel 打开不乱码；以 <code>= + - @</code> 开头的单元格会自动加 <code>'</code> 前缀，避免被 Excel 当公式执行。</li>
+      <li><b>典型查法</b>：「谁上周改了别人的密码」= 时间近 7 天 + 动作选「重置用户密码」；「这台主机被谁连过」= 关键词输入主机名或 IP；「某实验删了什么」= 实验 ID + 动作选删除类。</li>
+    </ul>
+    <div class="tip-box">
+      <div class="lbl">性能 / INDEX</div>
+      <p>审计、用量、事件三张表都补了时间索引，翻页与每天凌晨的过期清理不再全表扫；老库在下次启动时自动补建，无需手动迁移。</p>
     </div>
 
     <div id="projects" style="margin-top:24px">
@@ -450,7 +465,16 @@ python3 -m venv .venv
     <h3 class="sub-h">4.2 选模板（可选）</h3>
     <p class="txt">首页「实验模板」下拉分两组：内置模板（训练分类器、LoRA 微调、超参网格、消融实验）与当前项目下的团队模板。选中内置模板会填入对应创新点；选中团队模板会额外带出方案、代码与判据，创建立即可直接跑。在实验页「创新点」区块点「换一份文稿」也能随时替换，并自动记录审计。</p>
 
-    <h3 class="sub-h">4.3 批量参数实验（可选）</h3>
+    <h3 class="sub-h">4.3 baseline 代码（可选）</h3>
+    <p class="txt">创新点通常是在已有代码上改，所以创建实验时可以一并喂一份 baseline。右侧两个按钮：<b>选文件</b>（单文件或多选）与<b>选文件夹</b>（整个项目目录）；也可以直接把 zip 拖进来，上传时自动解压。</p>
+    <ul class="bullets">
+      <li><b>保留目录结构</b>：选文件夹时读到浏览器给的相对路径，落盘仍是 <code>proj/src/model.py</code> 这样的层级，传给模型的摘要也用这套路径，改代码时不会把文件拍平。</li>
+      <li><b>自动跳过杂物</b>：<code>.git</code>、<code>__pycache__</code>、<code>node_modules</code>、<code>.venv</code>、<code>dist</code>、<code>build</code> 等目录，以及图片、模型权重、<code>.bin</code> 等非代码后缀不会上传；chip 会写「已选文件夹 proj/，保留原目录结构；跳过 N 个非代码文件」。</li>
+      <li><b>上限</b>：单个文件 ≤4 MB、合计 ≤10 MB、最多 200 个文件；后端再按白名单与文件头校验一遍，zip 里的 <code>../</code> 与绝对路径一律拒绝。</li>
+      <li><b>事后追加</b>：实验建好后，创新点区块的「baseline 代码 / 文件夹」还能继续追加，重新生成方案与代码时会用上。</li>
+    </ul>
+
+    <h3 class="sub-h">4.4 批量参数实验（可选）</h3>
     <p class="txt">点「批量参数实验」展开面板，用 JSON 写参数矩阵，一次生成多个实验（最多 50 组）：</p>
     <div class="code"><span class="cap">参数矩阵</span><pre>{"lr":[0.01, 0.001], "batch_size":[32, 64]}</pre></div>
     <p class="txt">上例会生成 4 个实验（2×2），每组参数写进各自方案。选中团队模板做批量实验时，方案、代码与判据会一并带出，只按矩阵换参数。创建后可在首页「批量实验对比」勾选多个实验，查看参数与最新指标的对比表；失败项可一键「重试失败项」实现断点续跑。</p>
@@ -462,20 +486,22 @@ python3 -m venv .venv
   <!-- 5 实验详情 -->
   <section id="detail">
     <div class="sec-head"><span class="sec-num">05</span><h2>实验详情页全解</h2><span class="en">Experiment Page</span></div>
-    <p class="lead">详情页是主战场，八个区块默认收起为缩略卡，只显示一句摘要；点「查看 →」或点摘要卡展开完整内容，也可一键展开全部 / 收起全部。顶部是常驻的「卡卡工作台」，显示当前阶段、阻塞项、监控小结和下一步建议，可直接让卡卡写脚本或总结结果。操作按「生成/重做」「分享/管理」「运行」分组收拢，并提供可点击的流程导航；右侧监控栏集中展示阶段、指标、GPU 与日志。</p>
+    <p class="lead">详情页是主战场，但不把全部信息一次铺开。左侧只留四张主线卡——创新点、实验方案、代码、实验结论，默认收起为缩略卡，点「查看 →」或点摘要展开，也可用「展开主流程 / 收起」批量操作。证据类信息不占版面：AI 可信、预注册判据、过程审计、成本与复现已收进工具栏右侧的四个按钮，点开在弹窗里查看，按 Esc、点空白处或点「关闭」退出，焦点会回到原按钮；顶部流程导航里「证据与设置 ▾」的 05–08 也指向同一批弹窗。顶部另有常驻的「卡卡工作台」，显示当前阶段、阻塞项、监控小结和下一步建议，可直接让卡卡写脚本或总结结果。操作按「生成/重做」「分享/管理」「运行」分组收拢；右侧监控栏集中展示阶段、指标、GPU 与日志。</p>
 
     <table>
-      <caption>表 3　实验详情页的八个区块</caption>
+      <caption>表 3　实验详情页：四张主线卡与四个弹窗</caption>
       <thead><tr><th style="width:22%">区块</th><th>能做什么</th></tr></thead>
       <tbody>
-        <tr><td>① 创新点</td><td>展开/收起原文；「换一份文稿」复用抽取器替换。</td></tr>
+        <tr><td colspan="2"><b>主线四卡 · 常驻页面</b></td></tr>
+        <tr><td>① 创新点</td><td>展开/收起原文；「换一份文稿」复用抽取器替换；「baseline 代码 / 文件夹」向本实验追加改造起点。</td></tr>
         <tr><td>② 实验方案</td><td>核心命题、可证伪假设、数据集、指标、基线、消融、成败判据与风险；「重新生成方案」可重做。底部「数据版本」可勾选本次运行要绑定的数据集版本。</td></tr>
-        <tr><td>③ 代码</td><td>可编辑的多文件实验代码；改动后点「保存」。遵循指标上报协议、自动检测 GPU、数据缺失时降级到合成数据。</td></tr>
+        <tr><td>③ 代码</td><td>可编辑的多文件实验代码；改动后点「保存」。遵循指标上报协议、自动检测 GPU、数据缺失时降级到合成数据；生成时以 baseline 为改造起点，而不是另写一套。</td></tr>
         <tr><td>④ 实验结论</td><td>假设判定、关键发现、异常、局限、下一步与论文段落；下方是「结果核验」面板。</td></tr>
-        <tr><td>⑤ AI 可信</td><td>方案/代码/总结/审稿/诊断的五档可信分级、逐句证据与未核数字提示。</td></tr>
-        <tr><td>⑥ 预注册判据</td><td>结构化判据编辑与锁定、变更记录、结果逐条判定。</td></tr>
-        <tr><td>⑦ 审计轨迹</td><td>方案/代码/判据/运行/总结等全部关键操作的时间线。</td></tr>
-        <tr><td>⑧ 成本用量 · 复现配置</td><td>LLM token 账本与预算；seed、Python、主机、代码 commit、pip freeze、nvidia-smi；「下载复现包」导出 zip。</td></tr>
+        <tr><td colspan="2"><b>按钮弹窗 · 按需查看</b></td></tr>
+        <tr><td>AI 可信</td><td>方案/代码/总结/审稿/诊断的五档可信分级、逐句证据与未核数字提示。</td></tr>
+        <tr><td>预注册判据</td><td>结构化判据编辑与锁定、变更记录、结果逐条判定；「编辑判据」就在弹窗内展开，关掉弹窗自动收回只读视图。</td></tr>
+        <tr><td>过程审计</td><td>方案/代码/判据/运行/总结等全部关键操作的时间线。</td></tr>
+        <tr><td>成本与复现</td><td>LLM token 账本与预算；seed、Python、主机、代码 commit、pip freeze、nvidia-smi；「下载复现包」导出 zip。</td></tr>
       </tbody>
     </table>
 
@@ -560,6 +586,16 @@ bash launch.sh      <span class="cm"># 入口、SEED 与解释器已写好，按
     <div class="code"><span class="cap">python</span><pre><span class="kw">print</span>(<span class="st">"@@METRIC name=loss value=0.234 step=10"</span>, flush=<span class="kw">True</span>)
 <span class="kw">print</span>(<span class="st">"@@METRIC name=accuracy value=0.91 step=10"</span>, flush=<span class="kw">True</span>)</pre></div>
     <p class="txt">也识别常见的 <code>loss: 0.23</code> / <code>acc=0.9</code> 写法做兜底。指标名建议用英文小写下划线，方便画曲线。</p>
+    <h3 class="sub-h">6.4 导出指标数据</h3>
+    <p class="txt">监控面板底部有「导出指标」两个按钮，数据与曲线同源（同一份 <code>metrics</code> 记录），不会出现「图上有、表里少」：</p>
+    <ul class="bullets">
+      <li><b>宽表 CSV</b>：<code>/api/experiments/&lt;id&gt;/metrics-wide.csv</code>，每个 <code>step</code> 一行，列名是 <code>指标@runN</code>（如 <code>loss@run3</code>），缺值留空不填 0，Excel / pandas 直接对齐同一条横轴。</li>
+      <li><b>打包 ZIP</b>：<code>/api/experiments/&lt;id&gt;/metrics.zip</code>，内含每个 run 一份长表（<code>run_id,name,value,step,ts</code>）、一份汇总宽表和 README，适合发给合作者或存档。</li>
+      <li>单 run 长表：<code>/api/runs/&lt;run_id&gt;/metrics.csv</code>。</li>
+      <li>编码统一 UTF-8 + BOM、换行 `\r\n`，中文指标名在 Excel 里不乱码。</li>
+    </ul>
+    <div class="tip-box">导出走的是正常登录态：别人的私有实验直接 404（不泄露存在性），项目 viewer 以上的成员可读。</div>
+
     <p class="txt">监控之外还想在服务器上直接翻文件、看进程、开远程 Jupyter，用下面的网页终端工作台，同一台机器不用另开 iTerm / Xshell。</p>
   </section>
 
@@ -909,6 +945,54 @@ python3 tools/demo_finished.py --reset    <span class="cm"># 造「已跑完、�
     </ol>
   </section>
 
+  <!-- 8.5 搜索、回收站与账号安全 -->
+  <section id="tools">
+    <div class="sec-head"><span class="sec-num">＋</span><h2>全局搜索、跨实验对比、回收站与账号安全</h2><span class="en">Search · Compare · Trash · Security</span></div>
+
+    <h3 class="sub-h">全局搜索（⌘K / Ctrl+K）</h3>
+    <p class="txt">在任意页面按 <b>⌘K</b>（Windows / Linux 用 <b>Ctrl+K</b>），或点顶栏的搜索按钮，打开命令面板。一次同时搜实验、项目、结论：</p>
+    <ol class="steps">
+      <li><b>↑ / ↓</b> 选择，<b>Enter</b> 直接打开，<b>Esc</b> 关闭。</li>
+      <li>输入框为空时列出「最近的实验」，打开面板后直接回车就能进上一次看的那条。</li>
+      <li>结果按类型分组（实验 / 项目 / 结论），显示标题和一句上下文，方便区分同名条目。</li>
+      <li>权限与列表页完全一致：搜不到别人的私有实验与结论，项目只出你有权限看的。</li>
+    </ol>
+
+    <h3 class="sub-h">跨实验对比 /compare</h3>
+    <p class="txt">写 related work 或准备组会时，要比的往往是「A 方法 vs B 方法」「上个月的版本 vs 这个月的版本」。不用再开两个标签页人眼比：</p>
+    <ol class="steps">
+      <li>在实验列表点右上角 <b>对比…</b>，卡片右上出现复选框，勾 2–5 个（点卡片本体也能勾，不会跳走）；底部浮条显示「已选 N/5」，点 <b>开始对比</b>。也可以直接打开 <code>/compare</code> 在选择页勾选。</li>
+      <li>页面顶部先给结论：<b>可以直接比较</b>（绿）或 <b>不可直接比较</b>（红，并写明原因）。下面 6 张检查卡：数据集版本、随机种子、Python 版本、GPU / CUDA、代码快照、run 数。</li>
+      <li>每个实验取「已结束 run 的最后一次指标值」算 <b>均值 ± 标准差（run 数）</b>，最优值标绿；某个指标只有一边有时，另一边显示「—」，不会静默丢掉。</li>
+      <li>曲线区可切指标；勾「归一化」后每条线按自身 min/max 拉伸，只比形状（适合量级差十倍的两个指标）。</li>
+      <li>右上「导出 CSV」把同一张表带走：每个指标拆成 均值 / 标准差 / run 数 三列，Excel 直接开。</li>
+    </ol>
+    <div class="tip-box">红色「不可直接比较」不是不让看，而是提醒你：<b>seed 或数据版本不同时，指标差异不能直接归因到方法</b>。真正要比方法，请让两边同数据、同环境、多 seed。</div>
+
+    <h3 class="sub-h">回收站 /trash</h3>
+    <p class="txt">删除实验现在只是「放进回收站」，不再立即物理删除。顶栏「回收站」进入：</p>
+    <ul class="bullets">
+      <li>每条显示实验名、所属项目、run 数、删除人和剩余天数（≤3 天标红）。</li>
+      <li><b>恢复</b>：实验连同 run、指标、审计、成本记录一起回到原来的列表，不需要重跑。</li>
+      <li><b>彻底删除</b> / <b>清空回收站</b>：立即物理删除，二次确认，删了不可恢复。</li>
+      <li>保留 30 天（可在配置里改 `trash.keep_days`），到期由后台每天自动清理一次。</li>
+    </ul>
+    <div class="tip-box">已删除的实验不会计入首页统计、项目页数量和看板累计量，与「删除」的语义保持一致。</div>
+
+    <h3 class="sub-h">站内通知</h3>
+    <p class="txt">顶栏铃铛显示未读数，点开是最近的通知列表：实验跑完 / 失败、被邀请、平台月度预算超限等。前端每 60 秒拉一次未读数，切回标签页会立刻刷新；点「全部已读」后不再高亮。通知只发给相关人（实验 owner 与项目成员、管理员），不会全站群发。</p>
+
+    <h3 class="sub-h">账号安全 /security</h3>
+    <p class="txt">顶栏「账号安全」集中管三件事：</p>
+    <ol class="steps">
+      <li><b>两步验证</b>：点「开始设置」→ 在 Google Authenticator / 1Password 里手动输入密钥（或导入 otpauth 链接）→ 输入 App 上的 6 位动态码确认。开启后登录要过第二关，验证码错误 5 次锁 5 分钟。</li>
+      <li><b>手机丢了</b>：在有本机权限的终端执行 <code>./rekit totp-reset 账号名</code>，会关闭该账号的两步验证并踢下它所有登录会话，然后用密码重新登录、重新绑定。</li>
+      <li><b>登录设备</b>：列出每台设备的 IP、浏览器、最近活跃时间；可单独「移除」或一键「退出其他设备」。被移除的 Cookie 下一次请求就失效，当前设备不受影响。</li>
+      <li><b>API token</b>：选 <code>read</code>（只允许 GET，适合只读看板 / 脚本）或 <code>write</code>（可改数据），可设有效期天数；「重新生成」后旧 token 立即失效，新 token <b>只显示一次</b>，请马上复制保存。</li>
+    </ol>
+    <div class="tip-box">命令行登录带两步验证的账号时，加 <code>--code 123456</code>；不带会返回 <code>need_2fa</code> 提示。</div>
+  </section>
+
   <!-- 8 报告与批量 -->
   <section id="report">
     <div class="sec-head"><span class="sec-num">09</span><h2>导出报告与批量对比</h2><span class="en">Report & Batch</span></div>
@@ -980,6 +1064,18 @@ python3 tools/demo_finished.py --reset    <span class="cm"># 造「已跑完、�
 ./rekit host test / host rm 3
 ./rekit config / config --edit / config --set-key sk-xxx
 ./rekit server / server restart / server logs -f</pre></div>
+
+    <h3 class="sub-h">10.4 备份与恢复</h3>
+    <div class="code"><span class="cap">bash</span><pre>./rekit backup                    <span class="cm"># 打包到 data/backups/</span>
+./rekit backup --out ~/Desktop    <span class="cm"># 指定目录</span>
+./rekit server stop &amp;&amp; ./rekit restore data/backups/rekit-backup-20261127-160501.zip -y</pre></div>
+    <ul class="bullets">
+      <li><b>包里有什么</b>：<code>app.db</code>（在线快照，WAL 下也一致）、<code>secret.key</code>、<code>config.json</code>，以及记录 schema 版本、各表行数与 <code>app.db</code> sha256 的 <code>MANIFEST.json</code>。恢复前先校验摘要，包被改过一个字节就会拒绝。</li>
+      <li><b>必须带密钥</b>：主机密码 / API Key 是加密落盘的，只恢复数据库不恢复同名 <code>secret.key</code> 会全部解不开，所以默认一起打包；<code>--no-secret</code> 只给「只想留一份数据副本」的场景用。</li>
+      <li><b>恢复会留档</b>：现有 <code>app.db</code>（连同 <code>-wal</code> / <code>-shm</code>）先改名成 <code>app.db.bak-时间戳</code>，密钥同理，出错还能换回来。恢复必须停服，服务在跑会直接拒绝。</li>
+      <li><b>自动备份</b>：服务每天 0 点写一份 <code>rekit-auto-YYYYMMDD.zip</code>，保留最近 7 天 + 近 3 个月的 1 号；手工 <code>rekit backup</code> 生成的包永远不会被自动清理。</li>
+      <li><b>注意</b>：备份包等同于一本密码本（含密钥），别丢公共网盘或 git 仓库；换机器恢复时先确认 <code>config.json</code> 里的监听地址与证书路径仍适用（必要时加 <code>--with-config</code> 一起恢复）。</li>
+    </ul>
 
     <div class="tip-box">
       <div class="lbl">提示 / TIP</div>

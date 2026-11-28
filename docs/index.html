@@ -386,7 +386,7 @@ body{padding-left:var(--nav-w)}
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg></div>
-        <h3>缩略卡片工作台</h3><p>首页、项目、实验、设置与个人主页都收成缩略卡片：默认只显示摘要，点开看详情，支持展开全部/收起全部，信息密度更低。</p>
+        <h3>缩略卡片工作台</h3><p>首页、项目、设置与个人主页都收成缩略卡片：默认只显示摘要，点开看详情，信息密度更低。实验页更克制：只留创新点、实验方案、代码、实验结论四张主线卡，AI 可信、预注册判据、过程审计、成本与复现改成按钮弹出查看——主线四步先看完，需要证据时再点开。</p>
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="8" width="16" height="12" rx="4"/><path d="M12 4v4M9 14h.01M15 14h.01M9 17h6"/></svg></div>
@@ -664,6 +664,7 @@ body{padding-left:var(--nav-w)}
           <li><b style="color:var(--accent)">✓ 写接口 CSRF 与来源校验（已完成）</b>：所有写接口校验 token 与 Origin，跨站表单被拒；会话过期统一跳登录并带回跳地址</li>
           <li><b style="color:var(--accent)">✓ 统一错误层（已完成）</b>：前端错误统一带 <code>status / requestId / url</code> 与响应体，toast 与错误卡片可复制错误号；后端错误带 <code>E_*</code> 错误码并按语言翻译</li>
           <li><b style="color:var(--accent)">✓ 运维与长期运行（已完成）</b>：日志按大小轮转、指标与审计按保留期归档（默认 180 / 365 天）、后台巡检各自独立线程，上传按扩展名白名单 + 文件头魔数双校验</li>
+          <li><b style="color:var(--accent)">✓ 备份与审计检索（已完成）</b>：<code>rekit backup</code> 一条命令打包 app.db + secret.key + 配置（带 sha256 清单，篡改拒绝），<code>rekit restore</code> 停服还原并自动留档旧库，服务每天 0 点自动备份（保留 7 天 + 近 3 个月 1 号）；审计日志页 <code>/admin/audit</code> 支持按账号 / 动作 / 阶段 / 实验 / 时间 / 关键词检索与 CSV 导出</li>
           <li><b style="color:var(--accent)">✓ 密码与分享安全（已完成）</b>：账号改 Argon2id 并在登录时透明升级老哈希；分享链接密码同 KDF，错 10 次锁 10 分钟</li>
           <li><b style="color:var(--accent)">✓ 前端性能（已完成）</b>：静态资源内容指纹 + 一年 immutable 缓存，i18n 整句映射只在英文界面按需下载，同 URL 请求合并与 5 秒缓存，SSE 指数退避且后台暂停</li>
           <li><b style="color:var(--accent)">✓ 体验与合规（已完成）</b>：首页「20 条 + 加载更多」与固定高度骨架屏、表单 label 与 aria-label 全覆盖、弹窗焦点陷阱、对比度达 WCAG AA、日期数字统一格式化</li>
