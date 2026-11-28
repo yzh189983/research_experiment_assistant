@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ code }} · {{ title }} · 科研实验助手</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+  <style>
+    body { display: flex; min-height: 100vh; align-items: center; justify-content: center;
+           background: var(--bg); color: var(--text); margin: 0; padding: 24px; }
+    .err-wrap { width: min(520px, 100%); background: var(--surface); border: 1px solid var(--border);
+                border-radius: 14px; padding: 30px 32px; box-shadow: 0 18px 48px rgba(0,0,0,.06); }
+    .err-code { font-family: var(--mono); font-size: 12px; letter-spacing: .18em;
+                color: var(--muted); text-transform: uppercase; }
+    .err-wrap h1 { font-size: 20px; margin: 8px 0 10px; }
+    .err-tip { font-size: 13px; color: var(--muted); line-height: 1.75; margin: 0 0 20px; }
+    .err-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <div class="err-wrap">
+    <div class="err-code">Error {{ code }}</div>
+    <h1>{{ title }}</h1>
+    <p class="err-tip">{{ tip }}</p>
+    <div class="err-actions">
+      <a class="btn primary" href="/home">回工作台</a>
+      <a class="btn" href="/friends">回好友页</a>
+      <a class="btn ghost" href="javascript:history.back()">返回上一页</a>
+    </div>
+  </div>
+</body>
+</html>

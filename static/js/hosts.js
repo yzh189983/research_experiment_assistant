@@ -18,6 +18,7 @@ document.getElementById('btn-add').onclick = async () => {
     python_bin: document.getElementById('f-py').value.trim() || 'python3',
     workdir: document.getElementById('f-workdir').value.trim() || '~/research-runs',
     gpu: Number(document.getElementById('f-gpu').value),
+    gpu_price_per_hour: Number(document.getElementById('f-price').value || 0),
   };
   try {
     await api('/api/hosts', { method: 'POST', body: d });
@@ -37,6 +38,23 @@ async function testHost(id) {
       el.innerHTML = `<span style="color:var(--err)">✕ ${esc(r.error)}</span>`;
     }
   } catch (e) { el.innerHTML = `<span style="color:var(--err)">✕ ${esc(e.message)}</span>`; }
+}
+
+/* F14：成本核算用的单卡单价，0 表示不计费 */
+async function setHostPrice(id, current) {
+  const v = await askInput({
+    title: '设置 GPU 单价', label: '元 / 卡·小时（0 表示不计费）',
+    value: String(current || 0), confirmText: '保存'
+  });
+  if (v === null) return;
+  const price = Number(v);
+  if (!(price >= 0)) return toast('单价需为不小于 0 的数字', true);
+  try {
+    await api(`/api/hosts/${id}/price`, { method: 'POST', body: { price } });
+    const el = document.getElementById('price-' + id);
+    if (el) el.textContent = price.toFixed(2) + ' 元/卡·时';
+    toast('单价已保存，之后的成本统计按新价计算');
+  } catch (e) { toast(e.message, true); }
 }
 
 async function delHost(id) {
@@ -90,7 +108,7 @@ function pollSucceeded() {
 
 async function refreshHostActivity() {
   try {
-    const data = await api('/api/hosts/activity');
+    const data = await api('/api/hosts/activity', { fresh: true });
     const hosts = data.hosts || {};
     document.querySelectorAll('.host-runs').forEach(el => {
       el.innerHTML = renderHostRuns(hosts[el.dataset.host] || []);
@@ -124,7 +142,7 @@ async function refreshHostProcesses() {
   const els = Array.from(document.querySelectorAll('.host-processes'));
   await Promise.all(els.map(async el => {
     try {
-      const r = await api(`/api/hosts/${el.dataset.host}/processes`);
+      const r = await api(`/api/hosts/${el.dataset.host}/processes`, { fresh: true });
       el.innerHTML = renderHostProcesses(r.processes, r.error);
       if (r.error) pollFailed(); else pollSucceeded();
     } catch (e) {

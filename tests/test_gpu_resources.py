@@ -46,6 +46,9 @@ class TestGpuResources(unittest.TestCase):
         with self.client.session_transaction() as sess:
             sess.clear()
             sess["uid"] = uid
+            sess["_csrf"] = "test-csrf"
+        # T22：写请求需要 CSRF token（浏览器由 meta 注入）
+        self.client.environ_base["HTTP_X_CSRF_TOKEN"] = "test-csrf"
 
     def test_01_resources_schedule_and_permissions(self):
         self._login(self.u1)

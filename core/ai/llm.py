@@ -13,6 +13,7 @@ import requests
 
 import config
 from core import crypto
+from core.ai import presets
 
 _local = threading.local()
 _circuit = {"fails": 0, "open_until": 0.0}
@@ -35,7 +36,10 @@ def _cfg():
 
 def is_configured():
     c = _cfg()
-    return bool(c.get("api_key"))
+    if c.get("api_key"):
+        return True
+    # 本机 / 内网的 OpenAI 兼容服务（Ollama、vLLM）通常不校验 Key，不应被判为「未配置」
+    return bool(c.get("model") and presets.is_local_endpoint(c.get("base_url")))
 
 
 def _circuit_check():
@@ -89,17 +93,36 @@ def _record_usage(data, r, model):
     }
 
 
+def _friendly_err(msg):
+    """把内部错误码翻成人话，避免界面上直接出现 server_502 这种字样。"""
+    s = str(msg or "")
+    if s.startswith("server_"):
+        return f"上游返回 {s[7:]}：请检查地址是否正确，或反向代理 / 系统代理是否拦住了请求"
+    if s == "timeout":
+        return "请求超时：检查防火墙或安全组是否放行该端口"
+    if s == "connect_error":
+        return ("连接失败：确认模型服务已启动、地址与端口可达；"
+                "跨机器访问本地模型时，Ollama 需 OLLAMA_HOST=0.0.0.0，vLLM 需 --host 0.0.0.0")
+    if s == "rate_limit":
+        return "上游限流（429）：稍后再试，或降低并发"
+    return s
+
+
 def _post_once(url, headers, payload, timeout, stream=False):
     """单次 POST；返回 (response, error_str)。429/5xx/超时 视为可重试。"""
+    # 本机 / 内网地址不走系统代理：否则会被代理拦成 502，本地模型永远连不上
+    proxies = {"http": None, "https": None} if presets.is_local_endpoint(url) else None
     try:
         r = requests.post(url, headers=headers, json=payload,
-                          timeout=timeout, stream=stream)
+                          timeout=timeout, stream=stream, proxies=proxies)
     except requests.Timeout:
         return None, "timeout"
+    except requests.ConnectionError:
+        # 连接被拒 / 端口不通，统一归一化，避免把 urllib3 的长文案直接怼给用户
+        return None, "connect_error"
     except requests.RequestException as e:
-        msg = crypto.redact(str(e))
-        # 网络类错误可重试，其它（DNS/证书等）也可，统一重试由次数兜底
-        return None, msg
+        # DNS / 证书等，消息通常不长，原样返回
+        return None, crypto.redact(str(e))
     if r.status_code == 429:
         return r, "rate_limit"
     if r.status_code >= 500:
@@ -122,17 +145,19 @@ def _models(c):
 
 
 def chat(messages, system=None, json_mode=False, temperature=None, max_tokens=8000,
-         stream=False, on_delta=None, cfg_override=None):
+         stream=False, on_delta=None, cfg_override=None, fast=False):
     """调用 LLM。支持重试/fallback/流式。
 
     cfg_override 可临时覆盖 llm 配置（如卡卡专用模型），不改动用户设置。
     stream=True 时逐块把 delta 交给 on_delta(text) 回调，返回完整文本。
+    fast=True 用于「测试连通性」这类交互场景：只试主模型、不重试、超时压到 20 秒。
     """
     c = _cfg()
     if cfg_override:
         c = dict(c, **{k: v for k, v in cfg_override.items() if v not in (None, "")})
-    if not c.get("api_key"):
-        raise LLMError("还没有配置 LLM API Key。请到「设置」填写 base_url / api_key / model。")
+    if not c.get("api_key") and not presets.is_local_endpoint(c.get("base_url")):
+        raise LLMError("还没有配置 LLM API Key。请到「设置」选择厂商并填写 Key；"
+                       "本地模型请把接口地址填成本机地址，例如 http://127.0.0.1:11434/v1。")
     if stream and on_delta is None:
         stream = False  # 无回调时退回非流式
 
@@ -150,17 +175,21 @@ def chat(messages, system=None, json_mode=False, temperature=None, max_tokens=80
         base_payload["response_format"] = {"type": "json_object"}
 
     url = c["base_url"].rstrip("/") + "/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {c['api_key']}",
-        "Content-Type": "application/json",
-    }
+    headers = {"Content-Type": "application/json"}
+    if c.get("api_key"):
+        # 本地模型通常不鉴权，空 Bearer 反而会被部分服务拒绝
+        headers["Authorization"] = f"Bearer {c['api_key']}"
     timeout = c.get("timeout", 240)
     max_retries = int(c.get("max_retries", 3) or 0)
     base_delay = float(c.get("retry_base_sec", 1.0) or 1.0)
     use_stream = bool(stream or c.get("stream"))
+    if fast:
+        max_retries = 0
+        timeout = min(timeout, 20)
+        use_stream = False
 
     last_err = "未知错误"
-    models = _models(c)
+    models = [c.get("model")] if fast else _models(c)
     for model in models:
         _circuit_check()
         for attempt in range(max_retries + 1):
@@ -213,7 +242,7 @@ def chat(messages, system=None, json_mode=False, temperature=None, max_tokens=80
 
         _circuit_fail()
         # 主模型失败，尝试下一个 fallback
-    raise LLMError(last_err)
+    raise LLMError(_friendly_err(last_err))
 
 
 def _parse_stream(resp, on_delta, model):

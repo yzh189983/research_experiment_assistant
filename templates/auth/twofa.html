@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>两步验证 · 科研实验助手</title>
+<link rel="stylesheet" href="{{ asset('css/app.css') }}">
+<style>
+.auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:40px 20px;background:var(--bg)}
+.auth-card{width:100%;max-width:400px;background:var(--paper);border:1px solid var(--border)}
+.auth-top{padding:30px 32px 22px;border-bottom:1px solid var(--rule)}
+.auth-mark{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--ink)}
+.auth-mark .brand-mark{width:12px;height:12px;background:var(--accent);display:inline-block}
+.auth-top h1{font-family:var(--serif);font-size:28px;font-weight:500;margin:20px 0 6px;letter-spacing:-.01em}
+.auth-top p{font-size:12.5px;color:var(--muted);line-height:1.6;margin:0}
+.auth-body{padding:26px 32px 30px}
+.auth-label{display:block;font-size:11px;letter-spacing:var(--tracking);text-transform:uppercase;color:var(--muted);margin:0 0 7px}
+.auth-input{width:100%;height:46px;padding:0 14px;border:1px solid var(--border);border-radius:var(--radius);
+  background:var(--paper);outline:none;font:500 22px/46px var(--mono);letter-spacing:.34em;text-align:center}
+.auth-input:focus{border-color:var(--accent)}
+.auth-field{margin-bottom:16px}
+.auth-error{background:var(--err-soft);border:1px solid #E2C9C4;color:var(--err);font-size:12.5px;padding:9px 11px;border-radius:var(--radius);margin-bottom:16px}
+.auth-submit{width:100%;height:40px}
+.auth-hint{font-size:11.5px;color:var(--faint);line-height:1.7;margin:14px 0 0}
+.auth-hint code{font-family:var(--mono);font-size:11px;background:var(--surface-2);border:1px solid var(--rule);border-radius:var(--radius);padding:1px 5px}
+.auth-foot{padding:16px 32px;border-top:1px solid var(--rule);font-size:12px;color:var(--muted);text-align:center}
+.auth-foot a{color:var(--accent);text-decoration:none}
+</style>
+<meta name="i18n-map" content="{{ asset('js/i18n.map.js') }}">
+</head>
+<body>
+<a class="skip-link" href="#twofa-main" data-i18n="a11y.skip">跳到主要内容</a>
+<main class="auth-wrap" id="twofa-main" tabindex="-1">
+  <div class="auth-card">
+    <div class="auth-top">
+      <div class="auth-mark"><span class="brand-mark" aria-hidden="true"></span><span data-i18n="brand.name">科研实验助手</span> <small style="color:var(--faint)">rekit</small></div>
+      <h1>两步验证</h1>
+      <p>{{ username }} 的账号已开启两步验证，请输入认证器 App 上的 6 位动态码。</p>
+    </div>
+    <div class="auth-body">
+      {% if error %}<div class="auth-error">{{ error }}</div>{% endif %}
+      <form method="post" action="{{ url_for('login_2fa') }}" autocomplete="off">
+        <div class="auth-field">
+          <label class="auth-label" for="code">动态验证码</label>
+          <input class="auth-input" id="code" name="code" type="text" inputmode="numeric"
+                 pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" required autofocus
+                 placeholder="······" aria-describedby="code-hint">
+        </div>
+        <button class="btn primary auth-submit" type="submit">验证并登录</button>
+      </form>
+      <p class="auth-hint" id="code-hint">动态码每 30 秒刷新一次，允许前后一个时间窗口。手机丢失时，在有本机权限的终端执行
+        <code>./rekit totp-reset 账号名</code> 即可关闭两步验证。</p>
+    </div>
+    <div class="auth-foot"><a href="{{ url_for('login_page') }}">返回登录</a></div>
+  </div>
+</main>
+<script src="{{ asset('js/i18n.js') }}"></script>
+<script>
+(function () {
+  var el = document.getElementById('code');
+  if (!el) return;
+  el.addEventListener('input', function () {
+    var v = el.value.replace(/\D/g, '').slice(0, 6);
+    if (v !== el.value) el.value = v;
+  });
+})();
+</script>
+</body>
+</html>

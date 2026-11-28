@@ -1137,6 +1137,70 @@ def cmd_server(args):
     hint("rekit server start / stop / restart / logs -f")
 
 
+def cmd_backup(args):
+    """E1：把 data/app.db + secret.key 打成一个可校验的 zip。"""
+    from core.storage import backup as backup_mod
+    title("数据备份")
+    try:
+        path = backup_mod.create_backup(args.out, include_secret=not args.no_secret)
+    except backup_mod.BackupError as e:
+        err(str(e))
+        return
+    size_mb = os.path.getsize(path) / 1048576.0
+    ok("已生成 %s（%.1f MB）" % (path, size_mb))
+    if args.no_secret:
+        warn("未包含 secret.key：恢复后主机密码 / API Key 将无法解密")
+    else:
+        hint("包里含 secret.key，等同于全部凭据，请按密码本保管")
+    hint("恢复：rekit restore %s" % os.path.basename(path))
+
+
+def cmd_restore(args):
+    """E1：停服后从备份包恢复，现有库先改名留档。"""
+    from core.storage import backup as backup_mod
+    path = os.path.abspath(args.file)
+    if not os.path.exists(path):
+        err("备份包不存在：%s" % path)
+        return
+    title("从备份恢复")
+    if server_alive():
+        err("服务正在运行，恢复会覆盖数据库文件")
+        hint("请先停止服务：rekit server stop")
+        return
+    try:
+        manifest = backup_mod.verify_backup(path)
+    except backup_mod.BackupError as e:
+        err(str(e))
+        return
+    tables = manifest.get("tables") or {}
+    say("  备份时间   %s" % (manifest.get("created_local") or "未知"))
+    say("  结构版本   v%s" % manifest.get("schema_version", "?"))
+    say("  实验 / 运行 %s / %s" % (tables.get("experiments", "?"),
+                                 tables.get("runs", "?")))
+    say("  是否含密钥 %s" % ("是" if manifest.get("include_secret") else "否"))
+    say()
+    if not manifest.get("include_secret"):
+        warn("该包没有 secret.key，恢复后加密字段（主机密码 / API Key）将无法解密")
+    if not args.yes:
+        ans = input("确认覆盖当前数据库？输入 yes 继续：").strip().lower()
+        if ans != "yes":
+            hint("已取消，未做任何改动")
+            return
+    try:
+        res = backup_mod.restore_backup(path, with_config=args.with_config)
+    except backup_mod.BackupError as e:
+        err(str(e))
+        return
+    ok("数据库已恢复：%s" % res["db_path"])
+    if res.get("kept_current"):
+        say("  原库留档   %s" % res["kept_current"])
+    if res.get("secret_restored"):
+        say("  密钥已恢复 %s" % res["secret_path"])
+    if res.get("config_restored"):
+        say("  配置已恢复（--with-config）")
+    hint("启动服务：rekit server start（首次启动会自动迁移到最新结构）")
+
+
 def cmd_login(args):
     """登录并保存令牌到本地 data/cli_token。"""
     import getpass
@@ -1176,6 +1240,24 @@ def cmd_admin_password(args):
         return
     say(pw)
     hint("这是 admin 的初始密码；若已改密则以新密码为准")
+
+
+def cmd_totp_reset(args):
+    """本地重置某账号的两步验证：手机丢失时唯一的恢复路径。
+
+    直接改库、不经过服务，保证账号被 2FA 锁在门外时也能救回来；
+    同时踢下该账号的全部登录会话，避免旧 session 继续可用。
+    """
+    from core.storage import db
+    db.init_db()
+    row = db.q1("SELECT id, username FROM users WHERE username=?", (args.username,))
+    if not row:
+        err(f"找不到账号：{args.username}")
+        return
+    db.save_totp_secret(uid=row["id"], secret="", enabled=False)
+    n = db.revoke_other_sessions(uid=row["id"], keep_sid="")
+    ok(f"已关闭 {row['username']} 的两步验证，并踢下 {n} 个登录会话")
+    hint("请用密码重新登录，再到 /security 重新绑定认证器")
 
 
 def cmd_token(args):
@@ -1328,6 +1410,10 @@ def build_parser():
     sub.add_parser("admin-password", help="查看解密后的 admin 初始密码").set_defaults(fn=cmd_admin_password)
     sub.add_parser("token", help="生成新的命令行令牌").set_defaults(fn=cmd_token)
 
+    sp = sub.add_parser("totp-reset", help="重置某账号的两步验证（手机丢失时用）")
+    sp.add_argument("username", help="账号名")
+    sp.set_defaults(fn=cmd_totp_reset)
+
     sp = sub.add_parser("doctor", help="体检：依赖、服务、大模型、服务器")
     sp.add_argument("--fix", action="store_true", help="自动安装缺失的 Python 依赖")
     sp.set_defaults(fn=cmd_doctor)
@@ -1423,6 +1509,18 @@ def build_parser():
     sl.add_argument("-n", type=int, default=40)
     sl.add_argument("-f", "--follow", action="store_true")
     sl.set_defaults(fn=cmd_server)
+
+    sp = sub.add_parser("backup", help="备份数据库与密钥")
+    sp.add_argument("--out", help="输出目录，默认 data/backups")
+    sp.add_argument("--no-secret", action="store_true",
+                    help="不打包 secret.key（恢复后加密字段无法解密）")
+    sp.set_defaults(fn=cmd_backup)
+
+    sp = sub.add_parser("restore", help="从备份包恢复（需先停服）")
+    sp.add_argument("file", help="备份包路径（rekit-backup-*.zip）")
+    sp.add_argument("-y", "--yes", action="store_true", help="跳过确认")
+    sp.add_argument("--with-config", action="store_true", help="同时恢复 config.json")
+    sp.set_defaults(fn=cmd_restore)
 
     sp = sub.add_parser("config", help="查看/修改配置")
     sp.add_argument("--edit", action="store_true")

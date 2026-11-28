@@ -32,7 +32,9 @@ def _commit_label(run, markdown=False):
 
 def build(eid, limit_audits=200):
     """构建完整报告数据字典（调用方已校验归属）。"""
-    exp = db.get_experiment(eid)
+    # 归属校验由调用方负责（见 docstring），这里直接取，
+    # 免得在后台导出 / 无登录上下文的定时任务里拿不到实验。
+    exp = dict(db.q1("SELECT * FROM experiments WHERE id=?", (int(eid),)) or {})
     if not exp:
         return None
     runs = db.list_runs(eid)
@@ -68,13 +70,43 @@ def build(eid, limit_audits=200):
         "stats": _experiment_stats(eid),
         "review": json.loads((latest or {}).get("review_json") or "{}") if latest else {},
         "ai_outputs": db.list_ai_outputs(experiment_id=eid, limit=80),
+        # F1：本次运行绑定的数据版本（含指纹），报告里要能一眼看出「用的哪版数据」
+        "datasets": _load((latest or {}).get("dataset_json"), []),
+        # F14：GPU 成本（按主机单价 × 时长 × 卡数）
+        "cost": _experiment_cost(eid),
+        "code_sha": (latest or {}).get("git_sha") or "",
+        # F5：用户点「统计对比」后写进 stats_json 的组间比较（含多重校正）
+        "group_stats": _load((latest or {}).get("stats_json"), {}),
+        # R1：好友签署过的同行复核（只取 done，撤销/过期的都不进报告）
+        "peer_reviews": _peer_reviews(eid),
     }
+
+
+def _peer_reviews(eid):
+    """报告里的「复核签署」段：谁、看什么、结论、时间、签名前缀。"""
+    rows = db.q(
+        """SELECT r.id, r.scope, r.verdict, r.note, r.signature, r.done_at,
+                  u.username AS reviewer_name
+           FROM review_requests r JOIN users u ON u.id = r.reviewer_id
+           WHERE r.experiment_id=? AND r.status='done'
+           ORDER BY r.done_at, r.id""", (int(eid),))
+    return [{"id": int(r["id"]), "scope": r["scope"], "verdict": r["verdict"],
+             "note": r["note"] or "", "signature": r["signature"] or "",
+             "done_at": r["done_at"] or 0,
+             "reviewer": r["reviewer_name"] or ""} for r in rows]
 
 
 def _experiment_stats(eid):
     try:
         from core import stats as stats_mod
         return stats_mod.experiment_stats(eid)
+    except Exception:
+        return {}
+
+
+def _experiment_cost(eid):
+    try:
+        return db.experiment_gpu_cost(eid)
     except Exception:
         return {}
 
@@ -196,6 +228,42 @@ def markdown(r):
         if s.get("paper_paragraph"):
             out += ["## 五、论文结果段落", "", s["paper_paragraph"], ""]
 
+    # F1：数据与代码快照（复现的前提）
+    out += ["**数据与代码快照**", ""]
+    sha = r.get("code_sha") or ""
+    out += [f"- 代码版本：{'`' + sha[:12] + '`' if sha else '未记录'}"]
+    ds = r.get("datasets") or []
+    if ds:
+        out += ["", "| 数据集 | 版本 | 指纹 | 来源 |", "|---|---|---|---|"]
+        for d in ds:
+            if not isinstance(d, dict):
+                continue
+            out.append(f"| {_fmt(d.get('name'))} | {_fmt(d.get('version'))} | "
+                       f"{_fmt(d.get('hash')) or '—'} | {_fmt(d.get('url')) or '—'} |")
+    else:
+        out += ["- 数据集：本次运行未绑定数据版本"]
+    out.append("")
+
+    # F5：组间统计对比（多重比较已校正）
+    gs = r.get("group_stats") or {}
+    if gs.get("ok") and gs.get("comparisons"):
+        method = gs.get("method") or "none"
+        out += [f"**统计对比**（基线 {_fmt(gs.get('base'))}，指标 {_fmt(gs.get('metric'))}，"
+                f"多重校正 {method}）", "",
+                "| 组 | n | 均值±SD | p(Mann-Whitney) | p(校正) | Cohen's d | 显著 |",
+                "|---|---|---|---|---|---|---|"]
+        for c in gs["comparisons"]:
+            if not c.get("ok"):
+                out.append(f"| {_fmt(c.get('group'))} | {c.get('n_b', 0)} | 样本不足 | — | — | — | — |")
+                continue
+            p_adj = c.get("p_adjusted")
+            sig = c.get("significant_adjusted", c.get("significant"))
+            out.append(f"| {_fmt(c.get('group'))} | {c.get('n_b')} | "
+                       f"{_fmt(c.get('mean_b'))}±{_fmt(c.get('std_b'))} | "
+                       f"{_fmt(c.get('p_u'))} | {_fmt(p_adj) if p_adj is not None else '—'} | "
+                       f"{_fmt(c.get('cohen_d'))} | {'是' if sig else '否'} |")
+        out += ["", "> p 值为近似计算；样本量小时请以效应量趋势为主。", ""]
+
     out += ["## 六、结果核验", ""]
     if v:
         unverified = v.get("unverified_numbers") or []
@@ -260,8 +328,26 @@ def markdown(r):
     out += ["## 八、成本与用量", "",
             f"- LLM 调用：{u.get('calls', 0)} 次　总 token：{u.get('total_tokens', 0)}　"
             f"成本：{u.get('cost', 0)}", ""]
+    c = r.get("cost") or {}
+    if c.get("runs"):
+        out += [f"- GPU：{c.get('gpu_hours', 0)} GPU·小时　预估成本：{c.get('total', 0)}（按主机单价 × 时长 × 卡数）", ""]
+        if c.get("unpriced_runs"):
+            out += [f"- 其中 {c['unpriced_runs']} 次运行的主机未设单价，未计入金额。", ""]
 
-    out += ["## 九、实验过程摘要（审计轨迹）", "", process_summary(r.get("audits")), ""]
+    peers = r.get("peer_reviews") or []
+    if peers:
+        scope_name = {"criteria": "判据", "stats": "统计", "repro": "复现"}
+        verdict_name = {"pass": "通过", "minor": "有保留", "major": "不通过"}
+        out += ["## 九、同行复核签署", ""]
+        for p in peers:
+            out += [f"- **{p['reviewer']}** 复核了{scope_name.get(p['scope'], p['scope'])}，"
+                    f"结论：**{verdict_name.get(p['verdict'], p['verdict'])}**"
+                    f"（{db_time(p['done_at'])}）",
+                    f"  - 意见：{p['note']}",
+                    f"  - 签名：{p['signature'][:16]}…（站内防篡改指纹，非第三方公证）", ""]
+        out += ["复核意见在原记录签署后不可修改；如需新意见，应再发起一轮复核。", ""]
+
+    out += ["## 十、实验过程摘要（审计轨迹）", "", process_summary(r.get("audits")), ""]
     return "\n".join(out)
 
 
@@ -353,6 +439,51 @@ def docx_bytes(r):
             doc.add_heading("五、论文结果段落", level=1)
             doc.add_paragraph(s["paper_paragraph"])
 
+    # F1：数据与代码快照
+    doc.add_paragraph("数据与代码快照：")
+    sha = r.get("code_sha") or ""
+    doc.add_paragraph(f"代码版本：{sha[:12] if sha else '未记录'}", style="List Bullet")
+    ds = r.get("datasets") or []
+    if ds:
+        t = doc.add_table(rows=1, cols=4)
+        _docx_borders(t)
+        for i, h in enumerate(("数据集", "版本", "指纹", "来源")):
+            t.rows[0].cells[i].text = h
+        for d in ds:
+            if not isinstance(d, dict):
+                continue
+            cells = t.add_row().cells
+            for i, key in enumerate(("name", "version", "hash", "url")):
+                cells[i].text = _fmt(d.get(key)) or "—"
+    else:
+        doc.add_paragraph("数据集：本次运行未绑定数据版本", style="List Bullet")
+
+    # F5：组间统计对比
+    gs = r.get("group_stats") or {}
+    if gs.get("ok") and gs.get("comparisons"):
+        doc.add_paragraph(f"统计对比（基线 {_fmt(gs.get('base'))}，指标 {_fmt(gs.get('metric'))}，"
+                          f"多重校正 {gs.get('method') or 'none'}）：")
+        t = doc.add_table(rows=1, cols=7)
+        _docx_borders(t)
+        for i, h in enumerate(("组", "n", "均值±SD", "p(U)", "p(校正)", "Cohen's d", "显著")):
+            t.rows[0].cells[i].text = h
+        for c in gs["comparisons"]:
+            cells = t.add_row().cells
+            if not c.get("ok"):
+                cells[0].text = _fmt(c.get("group"))
+                cells[1].text = str(c.get("n_b", 0))
+                cells[2].text = "样本不足"
+                continue
+            p_adj = c.get("p_adjusted")
+            sig = c.get("significant_adjusted", c.get("significant"))
+            cells[0].text = _fmt(c.get("group"))
+            cells[1].text = str(c.get("n_b"))
+            cells[2].text = f"{_fmt(c.get('mean_b'))}±{_fmt(c.get('std_b'))}"
+            cells[3].text = _fmt(c.get("p_u"))
+            cells[4].text = _fmt(p_adj) if p_adj is not None else "—"
+            cells[5].text = _fmt(c.get("cohen_d"))
+            cells[6].text = "是" if sig else "否"
+
     doc.add_heading("六、结果核验", level=1)
     unverified = v.get("unverified_numbers") or []
     doc.add_paragraph(f"实测数据点 {len(v.get('observed_claims') or [])} 条；"
@@ -380,8 +511,27 @@ def docx_bytes(r):
     doc.add_heading("八、成本与用量", level=1)
     doc.add_paragraph(f"LLM 调用 {u.get('calls', 0)} 次，总 token {u.get('total_tokens', 0)}，"
                       f"成本 {u.get('cost', 0)}。")
+    c = r.get("cost") or {}
+    if c.get("runs"):
+        doc.add_paragraph(f"GPU {c.get('gpu_hours', 0)} GPU·小时，预估成本 {c.get('total', 0)}"
+                          f"（按主机单价 × 时长 × 卡数）。")
+        if c.get("unpriced_runs"):
+            doc.add_paragraph(f"其中 {c['unpriced_runs']} 次运行的主机未设单价，未计入金额。")
 
-    doc.add_heading("九、实验过程摘要（审计轨迹）", level=1)
+    peers = r.get("peer_reviews") or []
+    if peers:
+        scope_name = {"criteria": "判据", "stats": "统计", "repro": "复现"}
+        verdict_name = {"pass": "通过", "minor": "有保留", "major": "不通过"}
+        doc.add_heading("九、同行复核签署", level=1)
+        for p in peers:
+            doc.add_paragraph(
+                f"{p['reviewer']} 复核了{scope_name.get(p['scope'], p['scope'])}，"
+                f"结论：{verdict_name.get(p['verdict'], p['verdict'])}"
+                f"（{db_time(p['done_at'])}）", style="List Bullet")
+            doc.add_paragraph(f"意见：{p['note']}")
+            doc.add_paragraph(f"签名：{p['signature'][:16]}…（站内防篡改指纹，非第三方公证）")
+
+    doc.add_heading("十、实验过程摘要（审计轨迹）", level=1)
     for line in process_summary(r.get("audits")).splitlines():
         doc.add_paragraph(line.lstrip("- "))
 

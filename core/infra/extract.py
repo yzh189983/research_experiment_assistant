@@ -18,6 +18,10 @@ TEXT_EXT = {
 MAX_BYTES = 8 * 1024 * 1024        # 8MB，创新点写作用不了更大
 MAX_CHARS = 200_000                # 抽完再兜一次，避免把整本书塞进 prompt
 
+# 允许进入解析器的扩展名：文本类 + 三种文稿。除此之外一律拒绝，
+# 不再"猜着当文本解"（避免把任意二进制喂给解码器 / PDF 解析器）。
+ALLOWED_EXT = TEXT_EXT | {".docx", ".doc", ".pdf", ".rtf"}
+
 
 class ExtractError(Exception):
     pass
@@ -29,16 +33,27 @@ def extract_bytes(filename, data):
         raise ExtractError(f"文件太大（{len(data) / 1048576:.1f}MB），上限 8MB")
     ext = os.path.splitext(filename or "")[1].lower()
 
+    # 白名单拦一层：未知扩展名直接拒绝，提示可用类型
+    if ext and ext not in ALLOWED_EXT:
+        raise ExtractError(
+            "不支持的文件类型 %s，请换成 .txt / .md / .docx / .pdf（支持：%s）"
+            % (ext, " ".join(sorted(ALLOWED_EXT))))
+
     if ext == ".docx":
+        # docx 本质是 zip，头 4 字节应为 PK\x03\x04；防止改名绕过
+        if data[:4] != b"PK\x03\x04":
+            raise ExtractError("这个 .docx 不是有效的 Word 文件（扩展名和内容不一致）")
         text = _docx(data)
     elif ext == ".doc":
         raise ExtractError("老版 .doc 读不了，请在 Word 里「另存为 .docx」再试")
     elif ext == ".pdf":
+        if data[:5] != b"%PDF-":
+            raise ExtractError("这个 .pdf 不是有效的 PDF 文件（扩展名和内容不一致）")
         text = _pdf(data)
     elif ext in (".rtf",):
         raise ExtractError("RTF 读不了，另存为 .docx 或 .txt 再试")
     else:
-        # 其余一律当文本试：.txt / .md / 无扩展名 / 不认识的
+        # 文本类（TEXT_EXT）或没有扩展名：按文本解，再查 NUL 字节
         text = _decode(data)
         if "\x00" in text[:2000]:
             raise ExtractError("这看起来是二进制文件，换成 .txt / .md / .docx / .pdf")

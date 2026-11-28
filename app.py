@@ -2,6 +2,7 @@
 
 流程：创新点 → 实验方案 → 可执行代码 → SSH 部署运行 → 实时监控 → 自动总结。
 """
+import hashlib
 import itertools
 import json
 import os
@@ -16,10 +17,10 @@ import time
 import traceback
 from urllib.parse import urlparse, quote
 
-from datetime import timedelta
+from datetime import date, timedelta
 
 from flask import (Flask, Response, abort, g, jsonify, redirect,
-                   render_template, request, session, url_for)
+                   render_template, request, send_file, session, url_for)
 from flask_sock import Sock
 from werkzeug.security import check_password_hash
 
@@ -27,8 +28,21 @@ import config
 from core import (ai_eval, ai_tools, auth, bus, coder, crypto, db, extract,
                   gitlineage, github, kaka, llm, mail, monitor, planner, report, ssh_runner,
                   stats as stats_mod, summarizer, terminal, workspace)
-from core.ai import term_ask
+from core.agent import term_agent
+from core.ai import presets, term_ask
+from core.errors import error_code_for
+from core.experiment_templates import (BUILTIN_TEMPLATES, builtin_by_id,
+                                       public_view as builtin_public_view,
+                                       clean_params as tpl_clean_params,
+                                       find_placeholders, render_obj, render_text)
 from core.execution import portforward, recorder
+from core.infra import baseline_files, logging_setup
+from core.storage import backup as data_backup
+from core.social import (calendar_share, digest as social_digest,
+                         dm as social_dm, endorse as social_endorse,
+                         friends as social_friends,
+                         resource_share as social_resources,
+                         review as social_review, skills as social_skills)
 from web.blueprints import api_bp
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -39,7 +53,11 @@ _FORCE_HTTPS = os.environ.get(
     str(_BOOT_CFG["server"].get("force_https", _SCHEME == "https"))).lower() \
     not in ("0", "false", "no")
 
+logging_setup.setup_logging()
 app = Flask(__name__)
+# T8：日志统一走 root logger（带 request_id + 脱敏），避免 Flask 默认 handler 重复输出
+app.logger.handlers.clear()
+app.logger.propagate = True
 app.config["JSON_AS_ASCII"] = False
 app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024      # 文稿上传上限
 app.secret_key = config.get_or_create_secret_key()
@@ -48,6 +66,8 @@ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SECURE"] = _SCHEME == "https"
 app.config["PREFERRED_URL_SCHEME"] = _SCHEME
+# T30：静态资源 URL 带内容指纹（见 _asset_url），因此可以放心长缓存
+app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 31536000
 config.ensure_dirs()
 db.init_db()
 config.migrate_config_secrets()
@@ -74,21 +94,85 @@ def _force_https():
     return redirect(request.url.replace("http://", "https://", 1), code=308)
 
 
+@app.errorhandler(Exception)
+def _unhandled_error(e):
+    """T7：/api/* 的未捕获异常统一返回 JSON 500（带 request_id，不回传 traceback）。"""
+    from werkzeug.exceptions import HTTPException
+    if isinstance(e, HTTPException):
+        return e
+    rid = getattr(g, "request_id", "") or "-"
+    try:
+        app.logger.exception("[%s] 未处理异常 %s %s", rid, request.method, request.path)
+    except Exception:
+        pass
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "服务器内部错误", "request_id": rid}), 500
+    raise e
+
+
 @app.after_request
 def _security_headers(resp):
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     if _SCHEME == "https":
         resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    rid = getattr(g, "request_id", "")
+    if rid:
+        resp.headers.setdefault("X-Request-ID", rid)
+    # HTML 一律不缓存：避免模板更新后浏览器仍用旧 DOM，与新静态 JS 版本错配
+    if resp.mimetype == "text/html":
+        resp.headers.setdefault("Cache-Control", "no-store, must-revalidate")
+    # T30：带指纹的静态资源给一年期强缓存（改文件即换 URL，不必强刷）；
+    # 裸路径（JS 内部引用、测试直连）保留 1 小时，避免旧文件被长期钉死。
+    if request.path.startswith("/static/"):
+        if request.args.get("v"):
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            # 裸路径没有指纹，不能被钉死一年（SEND_FILE_MAX_AGE_DEFAULT 是 1 年）
+            resp.headers["Cache-Control"] = "public, max-age=3600"
+    return resp
+
+
+@app.after_request
+def _attach_error_code(resp):
+    """T31：错误响应补稳定 code。
+
+    中文 `error` 保持不变（兼容老前端与日志检索），额外附 `code`，
+    前端英文界面按 code 翻译，外部集成也不再依赖中文字面量。
+    只在 /api/* 的 JSON 错误响应上生效，成功响应与页面不动。
+    """
+    if resp.status_code < 400 or resp.mimetype != "application/json":
+        return resp
+    try:
+        data = resp.get_json(silent=True)
+        if not isinstance(data, dict) or data.get("code") or not data.get("error"):
+            return resp
+        code = error_code_for(data["error"])
+        if not code:
+            return resp
+        data["code"] = code
+        resp.set_data(app.json.dumps(data, ensure_ascii=False))
+        resp.headers["Content-Type"] = "application/json; charset=utf-8"
+    except Exception:
+        # 编码只是锦上添花，任何失败都不该影响原响应
+        pass
     return resp
 
 
 @app.before_request
 def _load_user():
     """每个请求都解析登录用户并写入 config 上下文，db 层据此自动隔离。"""
+    # T8：给每个请求一个可串联的 request_id（日志/500 响应都带上）
+    g.request_id = (request.headers.get("X-Request-ID") or "").strip()[:64] \
+        or secrets.token_hex(6)
     user = auth.current_user()
     if user:
         config.set_current_uid(user["id"])
+        # E9：只读 token 只允许 GET/HEAD，写操作直接 403，避免误删数据
+        if (getattr(g, "_auth_via_token", False)
+                and str(user.get("token_scope") or "write").lower() == "read"
+                and request.method not in ("GET", "HEAD", "OPTIONS")):
+            return jsonify({"error": "当前 API token 为只读作用域，不能执行写操作"}), 403
     else:
         config.set_current_uid(None)
         # API 统一拦截：避免逐条路由漏加装饰器
@@ -99,18 +183,185 @@ def _load_user():
             return jsonify({"error": "未登录或登录已失效，请先执行 rekit login"}), 401
 
 
+# ---------------- T3：写请求 Origin 校验 ----------------
+@app.before_request
+def _csrf_origin_guard():
+    """POST/PUT/PATCH/DELETE 的 /api/* 请求必须通过 Origin 校验。
+
+    浏览器同源 POST 会带 Origin（与 Host 相同即通过）；curl / CLI 无 Origin 直接放行。
+    与 WebSocket 握手复用同一套 _origin_allowed() 白名单。
+    """
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return None
+    if not request.path.startswith("/api/"):
+        return None
+    if not _origin_allowed():
+        return jsonify({"error": "跨站请求已拒绝（Origin 校验失败）"}), 403
+    # T22：有会话的写请求还要带 CSRF token。
+    # 无会话的请求（CLI、Bearer 只读分享）交给上面的 Origin 规则，避免打断自动化脚本。
+    if session.get("uid") and not _csrf_token_ok():
+        return jsonify({"error": "页面已过期，请刷新后重试", "code": "csrf"}), 403
+
+
+def _csrf_token():
+    """当前会话的 CSRF token；无会话（CLI / 公开分享页）返回空串。"""
+    if not session.get("uid"):
+        return ""
+    tok = session.get("_csrf")
+    if not tok:
+        tok = secrets.token_urlsafe(24)
+        session["_csrf"] = tok
+    return tok
+
+
+def _csrf_token_ok():
+    expect = session.get("_csrf") or ""
+    got = request.headers.get("X-CSRF-Token") or request.form.get("_csrf") or ""
+    return bool(expect) and secrets.compare_digest(str(expect), str(got))
+
+
+# ---------------- T4 / T5：进程内限流 ----------------
+_RATE_LOCK = threading.Lock()
+_AUTH_FAILS = {}      # key -> {"fails": n, "lock_until": ts}
+_RATE_HITS = {}       # key -> [ts, ...] 滑动窗口
+
+
+def _client_ip():
+    ip = (request.headers.get("X-Forwarded-For") or request.remote_addr or "")
+    return ip.split(",")[0].strip() or "unknown"
+
+
+def _rate_key(prefix, extra=""):
+    return f"{prefix}|{_client_ip()}|{extra}"
+
+
+def _auth_locked_for(key):
+    with _RATE_LOCK:
+        rec = _AUTH_FAILS.get(key)
+        if not rec:
+            return 0
+        return max(0, int(rec["lock_until"] - time.time()))
+
+
+def _auth_record_fail(key, limit=5, lock_seconds=60):
+    with _RATE_LOCK:
+        rec = _AUTH_FAILS.setdefault(key, {"fails": 0, "lock_until": 0.0})
+        rec["fails"] += 1
+        if rec["fails"] >= limit:
+            rec["lock_until"] = time.time() + lock_seconds
+        return rec["fails"]
+
+
+def _auth_clear_fail(key):
+    with _RATE_LOCK:
+        _AUTH_FAILS.pop(key, None)
+
+
+def _rate_hit(key, limit, window):
+    """滑动窗口限流：允许则返回 0，超限返回需要等待的秒数。"""
+    ts = time.time()
+    with _RATE_LOCK:
+        arr = _RATE_HITS.setdefault(key, [])
+        arr[:] = [t for t in arr if ts - t < window]
+        if len(arr) >= limit:
+            return max(1, int(window - (ts - arr[0])))
+        arr.append(ts)
+    return 0
+
+
+def _too_many(wait, message="请求过于频繁"):
+    resp = jsonify({"error": f"{message}，请 {wait} 秒后再试"})
+    resp.status_code = 429
+    resp.headers["Retry-After"] = str(wait)
+    return resp
+
+
+def _rate_fail_count(key, window):
+    """T28：只统计「失败」次数，不占用成功配额。返回 (次数, 等待秒数)。"""
+    ts = time.time()
+    with _RATE_LOCK:
+        arr = _RATE_HITS.setdefault(key, [])
+        arr[:] = [t for t in arr if ts - t < window]
+        return len(arr), (max(1, int(window - (ts - arr[0]))) if arr else 0)
+
+
+def _rate_fail_note(key):
+    with _RATE_LOCK:
+        _RATE_HITS.setdefault(key, []).append(time.time())
+
+
+SHARE_PWD_MAX_FAIL = 10
+SHARE_PWD_FAIL_WINDOW = 600
+
+
+def _share_pwd_state(share, given):
+    """T28：分享密码校验 + 失败次数限制 + 老哈希透明升级。
+
+    返回 "ok" / "bad" / "locked"：同一链接 10 分钟内错 10 次即锁，
+    锁定期间即使密码正确也不放行（防爆破），10 分钟后自动解锁。
+    """
+    if not (share.get("password_hash") or ""):
+        return "ok"
+    key = _rate_key("share_pwd", share["id"])
+    fails, _wait = _rate_fail_count(key, SHARE_PWD_FAIL_WINDOW)
+    if fails >= SHARE_PWD_MAX_FAIL:
+        return "locked"
+    if auth.verify_share_password(given, share["salt"], share["password_hash"]):
+        if auth.share_hash_needs_rehash(share["password_hash"]):
+            # 老格式（salt + 裸 sha256 / pbkdf2）验证成功后就地升级为 argon2id，访客无感
+            try:
+                db.set_share_password_hash(
+                    share["id"], auth.hash_share_password(given, share["salt"]))
+            except Exception:
+                pass
+        return "ok"
+    _rate_fail_note(key)
+    return "bad"
+
+
+_ASSET_CACHE = {}
+_ASSET_LOCK = threading.Lock()
+
+
+def _asset_url(filename):
+    """T30：给静态资源带上内容指纹，配合一年期缓存头实现可靠失效。
+
+    指纹取 (mtime, size)，改文件即换 URL；进程内缓存，热更新也能生效。
+    """
+    try:
+        st = os.stat(os.path.join(app.static_folder, filename))
+        key = (int(st.st_mtime_ns), st.st_size)
+    except OSError:
+        return url_for("static", filename=filename)
+    with _ASSET_LOCK:
+        hit = _ASSET_CACHE.get(filename)
+        if hit is None or hit[0] != key:
+            digest = hashlib.md5(("%s|%s" % key).encode()).hexdigest()[:8]
+            hit = (key, digest)
+            _ASSET_CACHE[filename] = hit
+    return url_for("static", filename=filename) + "?v=" + hit[1]
+
+
 @app.context_processor
 def _inject_user():
     u = getattr(g, "_auth_user", None)
     avatar_url = ""
+    hide_friends = False
     if u:
         try:
             avatar_url = _avatar_url(u["id"], token=request.args.get("token", ""))
         except Exception:
             avatar_url = ""
+        try:
+            hide_friends = bool((db.get_profile(u["id"]) or {}).get("hide_friends"))
+        except Exception:
+            hide_friends = False
     return {"current_user": u,
             "avatar_url": avatar_url,
+            "hide_friends": hide_friends,
             "auth_enabled": True,
+            "csrf_token": _csrf_token(),
+            "asset": _asset_url,
             "active": getattr(g, "active_page", "")}
 
 
@@ -126,6 +377,35 @@ def _ds_filter(value):
 
 def _set_active(name):
     g.active_page = name
+
+
+# ---------------- F24 实验日历 ----------------
+def _is_day(value):
+    """'YYYY-MM-DD' 且真实存在的日期才算合法。"""
+    s = str(value or "").strip()[:10]
+    if len(s) != 10:
+        return False
+    try:
+        date.fromisoformat(s)
+    except ValueError:
+        return False
+    return True
+
+
+def _month_range(value):
+    """'YYYY-MM' → (本月首日, 本月末日, 'YYYY-MM')；非法输入回落到当月。"""
+    today = date.today()
+    month = str(value or "").strip()[:7]
+    try:
+        y, m = int(month[:4]), int(month[5:7])
+        if not (1 <= m <= 12) or y < 1970:
+            raise ValueError
+        first = date(y, m, 1)
+    except (ValueError, TypeError):
+        first = date(today.year, today.month, 1)
+    nxt = date(first.year + 1, 1, 1) if first.month == 12 \
+        else date(first.year, first.month + 1, 1)
+    return first.isoformat(), (nxt - timedelta(days=1)).isoformat(), first.strftime("%Y-%m")
 
 
 def own_exp_or_404(eid, action="read"):
@@ -177,14 +457,18 @@ def own_host_or_404_safe(hid):
 def _not_found(e):
     if request.path.startswith("/api/"):
         return jsonify({"error": "资源不存在或无权限访问"}), 404
-    return e
+    return render_template("errors/error.html", code=404, title="这个页面不存在",
+                           tip="链接可能已被删除或过期。复核链接只有收到邀请的人能打开；"
+                               "「请好友复核」页只有实验发起人能进。"), 404
 
 
 @app.errorhandler(403)
 def _forbidden(e):
     if request.path.startswith("/api/"):
         return jsonify({"error": "当前项目角色无权执行此操作"}), 403
-    return e
+    return render_template("errors/error.html", code=403, title="没有权限打开",
+                           tip="这条内容不属于当前账号，或对方已经撤销了分享。"
+                               "换用被邀请的账号登录，或回到好友页继续。"), 403
 
 
 # 服务端渲染状态徽章（与 static/js/app.js 的 statusBadge 保持一致）
@@ -223,7 +507,7 @@ def bg(exp_id, kind, fn, *args, **kw):
                 fn(exp_id, *args, **kw)
                 bus.publish(exp_id, {"type": "job", "kind": kind, "state": "done"})
             except Exception as e:
-                print(crypto.redact(traceback.format_exc()))
+                app.logger.exception("后台任务 %s 失败", kind)
                 msg = crypto.redact(f"{kind} 失败：{e}")
                 bus.publish(exp_id, {"type": "job", "kind": kind, "state": "error", "error": msg})
                 bus.note(exp_id, msg, "error")
@@ -245,8 +529,12 @@ def _record_llm_usage(stage, exp_id, run_id=None):
 def _job_plan(exp_id, feedback=None):
     exp = db.get_experiment(exp_id)
     bus.note(exp_id, "正在解析创新点，生成实验方案…")
+    # 有 baseline 代码时，方案要围绕「在它上面改哪里」来写
+    baseline = baseline_files.summary(exp_id)
+    if baseline:
+        bus.note(exp_id, "已带上 baseline 代码作为改造起点")
     try:
-        plan = planner.make_plan(exp["innovation"], feedback=feedback)
+        plan = planner.make_plan(exp["innovation"], feedback=feedback, baseline=baseline)
     except llm.LLMError as e:
         if "还没配置" in str(e) or "API Key" in str(e):
             plan = planner.fallback_plan(exp["innovation"])
@@ -278,9 +566,13 @@ def _job_code(exp_id, feedback=None, host_id=None):
         raise ValueError("请先生成实验方案")
     host = db.get_host(host_id) if host_id else None
     bus.note(exp_id, "正在编写实验代码…")
+    baseline = baseline_files.summary(exp_id)
+    if baseline:
+        bus.note(exp_id, "在 baseline 代码基础上改造")
     try:
         code = coder.generate_code(plan, python_bin=(host or {}).get("python_bin", "python3"),
-                                   gpu=bool((host or {}).get("gpu")), feedback=feedback)
+                                   gpu=bool((host or {}).get("gpu")), feedback=feedback,
+                                   baseline=baseline)
     except llm.LLMError as e:
         if "API Key" in str(e) or "还没配置" in str(e):
             code = coder.fallback_code(plan)
@@ -340,16 +632,48 @@ _PROFILE_FIELDS = (
     "orcid", "scholar", "github", "website",
 )
 
-EXPERIMENT_TEMPLATES = [
-    {"id": "classifier", "name": "训练分类器",
-     "innovation": "在小规模数据集上训练一个分类器，比较基线方法与改进方法的准确率，并给出可复现的指标曲线。"},
-    {"id": "lora", "name": "LoRA 微调",
-     "innovation": "对一个小模型做 LoRA 微调，比较不同 rank 下的效果与训练开销，验证参数高效微调的有效性。"},
-    {"id": "grid", "name": "超参网格",
-     "innovation": "对关键超参数做小型网格搜索，记录每组参数的核心指标，选出最优配置并说明稳定性。"},
-    {"id": "ablation", "name": "消融实验",
-     "innovation": "围绕核心方法做消融实验，逐项移除关键模块并比较指标变化，验证每个模块的贡献。"},
-]
+EXPERIMENT_TEMPLATES = BUILTIN_TEMPLATES
+
+
+def _template_payloads(tpl_row=None, builtin=None, params=None):
+    """把模板统一成 (plan_json, code_json, criteria_json)：项目模板存字符串，内置模板存 dict。
+
+    F21：给了 params 时先做 {{占位符}} 渲染，渲染结果落库（模板本身不改）。
+    """
+    params = params or {}
+
+    def _render_json(raw, obj):
+        if not params:
+            return raw
+        if obj is not None:
+            try:
+                return json.dumps(render_obj(obj, params), ensure_ascii=False)
+            except Exception:
+                pass
+        return render_text(raw, params)
+
+    if tpl_row:
+        out = []
+        for key in ("plan_json", "code_json", "criteria_json"):
+            raw = tpl_row.get(key) or ""
+            if not raw:
+                out.append("")
+                continue
+            try:
+                out.append(_render_json(raw, json.loads(raw)))
+            except Exception:
+                out.append(render_text(raw, params))
+        return tuple(out)
+
+    def _dumps(v):
+        if not v:
+            return ""
+        return json.dumps(render_obj(v, params) if params else v, ensure_ascii=False)
+    if builtin:
+        return (_dumps(builtin.get("plan")),
+                _dumps(builtin.get("code")),
+                _dumps(builtin.get("criteria")))
+    return ("", "", "")
 
 
 def _normalize_email(value):
@@ -382,6 +706,20 @@ def _create_account(username, password, role="member", email=""):
     return uid, username, ""
 
 
+@app.route("/healthz")
+def healthz():
+    """T14：反代 / 容器探活。不鉴权，只暴露计数，不暴露业务数据。"""
+    db_ok = True
+    try:
+        db.q1("SELECT 1")
+    except Exception:
+        db_ok = False
+    payload = {"db": "ok" if db_ok else "fail",
+               "sse_subscribers": bus.subscriber_count(),
+               "threads": threading.active_count()}
+    return jsonify(payload), (200 if db_ok else 503)
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login_page():
     if current_user_ok():
@@ -406,15 +744,65 @@ def login_page():
         else:
             username = (request.form.get("username") or "").strip()
             password = request.form.get("password") or ""
-            user = db.get_user_by_name(username)
-            if user and auth.verify_password(user, password):
-                auth.login_user(user["id"], remember=bool(request.form.get("remember")))
-                return redirect(_safe_next(nxt))
-            error = "用户名或密码错误"
+            # T4：网页表单登录与 API 共用同一套失败计数
+            fail_key = _rate_key("login", username.lower())
+            locked = _auth_locked_for(fail_key)
+            if locked:
+                error = f"尝试次数过多，请 {locked} 秒后再试"
+            else:
+                user = db.get_user_by_name(username)
+                if user and auth.verify_password(user, password):
+                    _auth_clear_fail(fail_key)
+                    if auth.totp_enabled(user):
+                        # E9：密码对但开了两步验证 → 先挂起，跳到验证码页
+                        session.clear()
+                        session["pending_2fa"] = int(user["id"])
+                        session["pending_2fa_next"] = _safe_next(nxt)
+                        session["pending_2fa_remember"] = bool(request.form.get("remember"))
+                        return redirect(url_for("login_2fa"))
+                    auth.login_user(user["id"], remember=bool(request.form.get("remember")))
+                    return redirect(_safe_next(nxt))
+                fails = _auth_record_fail(fail_key)
+                if fails >= 3:
+                    time.sleep(min(2 ** (fails - 3), 4))
+                error = "用户名或密码错误"
     return render_template("auth/login.html", error=error, mode=mode,
                            next=request.args.get("next", ""),
                            can_register=_registration_enabled(),
                            password_reset_enabled=mail.is_enabled())
+
+
+@app.route("/login/2fa", methods=["GET", "POST"])
+def login_2fa():
+    """E9 两步验证第二步：密码已通过，这里只校验 6 位动态码。"""
+    if current_user_ok():
+        return redirect(url_for("home_page"))
+    pending = session.get("pending_2fa")
+    if not pending:
+        return redirect(url_for("login_page"))
+    user = db.get_user(pending)
+    if not user or not auth.totp_enabled(user):
+        session.pop("pending_2fa", None)
+        return redirect(url_for("login_page"))
+    error = ""
+    if request.method == "POST":
+        code = (request.form.get("code") or "").strip()
+        fail_key = _rate_key("2fa", str(user["id"]))
+        locked = _auth_locked_for(fail_key)
+        if locked:
+            error = f"尝试次数过多，请 {locked} 秒后再试"
+        elif auth.totp_verify(auth.totp_secret_of(user), code):
+            _auth_clear_fail(fail_key)
+            nxt = session.pop("pending_2fa_next", "") or "/home"
+            remember = bool(session.pop("pending_2fa_remember", False))
+            session.pop("pending_2fa", None)
+            auth.login_user(user["id"], remember=remember)
+            return redirect(_safe_next(nxt))
+        else:
+            _auth_record_fail(fail_key)
+            error = "验证码不正确，或已过期，请重新输入"
+    return render_template("auth/twofa.html", error=error,
+                           username=user.get("username") or "")
 
 
 def current_user_ok():
@@ -427,9 +815,31 @@ def api_auth_login():
     d = request.get_json(force=True) or {}
     username = (d.get("username") or "").strip()
     password = d.get("password") or ""
+    # T4：同一 IP + 账号 5 次失败后锁定 60s，期间直接 429，不再跑 PBKDF2
+    fail_key = _rate_key("login", username.lower())
+    locked = _auth_locked_for(fail_key)
+    if locked:
+        return _too_many(locked, "尝试次数过多")
     user = db.get_user_by_name(username)
     if not user or not auth.verify_password(user, password):
+        fails = _auth_record_fail(fail_key)
+        if fails >= 3:
+            time.sleep(min(2 ** (fails - 3), 4))   # 1s / 2s / 4s 退避
         return jsonify({"error": "用户名或密码错误"}), 401
+    _auth_clear_fail(fail_key)
+    # E9：开了两步验证的账号，CLI 登录必须带 code
+    if auth.totp_enabled(user):
+        code = str(d.get("code") or "").strip()
+        if not code:
+            return jsonify({"error": "该账号已开启两步验证，请附带 code 字段", "need_2fa": True}), 401
+        key = _rate_key("2fa", str(user["id"]))
+        locked = _auth_locked_for(key)
+        if locked:
+            return _too_many(locked, "尝试次数过多")
+        if not auth.totp_verify(auth.totp_secret_of(user), code):
+            _auth_record_fail(key)
+            return jsonify({"error": "验证码不正确", "need_2fa": True}), 401
+        _auth_clear_fail(key)
     # 同时建立 session（网页 API 调用）与 token（CLI/脚本），两者都可用
     auth.login_user(user["id"])
     token = auth.issue_token(user["id"])
@@ -460,6 +870,10 @@ def api_auth_register():
     """自助注册成员账号；可通过 auth.allow_registration 关闭。"""
     if not _registration_enabled():
         return jsonify({"error": "注册已关闭，请联系管理员创建账号"}), 403
+    # T4：注册接口按 IP 限 5 次 / 10 分钟，避免批量建号与 PBKDF2 放大
+    wait = _rate_hit(_rate_key("register"), 5, 600)
+    if wait:
+        return _too_many(wait, "注册请求过于频繁")
     d = request.get_json(force=True) or {}
     uid, username, err = _create_account(d.get("username"), d.get("password"),
                                          email=d.get("email") or "")
@@ -568,21 +982,61 @@ def home_page():
 @auth.login_required
 def index():
     _set_active("exp")
-    exps = db.list_experiments()
-    busy = sum(1 for e in exps if e["status"] in
+    all_exps = db.list_experiments()
+    busy = sum(1 for e in all_exps if e["status"] in
                ("running", "setup", "uploading", "pending"))
-    done = sum(1 for e in exps if e["status"] in ("finished", "done"))
-    stats = {"exp": len(exps), "busy": busy, "done": done,
+    done = sum(1 for e in all_exps if e["status"] in ("finished", "done"))
+    stats = {"exp": len(all_exps), "busy": busy, "done": done,
              "hosts": len(db.list_hosts())}
     recent = db.recent_runs(8)
     failed = [r for r in recent if r["status"] in ("failed", "lost", "stopped")]
+    # T34：首屏只渲染前 20 条，其余由前端「加载更多」拉取，避免 DOM 随实验数线性增长
+    page_size = 20
+    exps = all_exps[:page_size]
+    group_counts = {}
+    for e in all_exps:
+        key = e["project_id"] or 0
+        group_counts[key] = group_counts.get(key, 0) + 1
     return render_template("workspace/index.html", experiments=exps,
+                           exp_total=len(all_exps),
+                           exp_has_more=len(all_exps) > page_size,
+                           exp_page_size=page_size,
+                           exp_group_counts=group_counts,
                            hosts=db.list_hosts(), stats=stats,
                            recent_runs=recent, failed_runs=failed,
                            timeline=db.global_timeline(30),
                            templates=EXPERIMENT_TEMPLATES,
                            projects=db.list_projects(),
                            llm_ok=llm.is_configured())
+
+
+@app.route("/calendar")
+@auth.login_required
+def calendar_page():
+    """F24：月视图实验日历，服务端只渲染当月首屏，切月/编辑由前端走 API。"""
+    _set_active("calendar")
+    start, end, month = _month_range(request.args.get("month"))
+    exps = [{"id": e["id"], "title": e["title"], "project_id": e["project_id"],
+             "status": e["status"]}
+            for e in db.list_experiments(limit=300)]
+    return render_template("workspace/calendar.html",
+                           month=month, start=start, end=end,
+                           today=date.today().isoformat(),
+                           plans=db.list_exp_plans(start, end),
+                           stats=db.exp_plan_stats(start, end),
+                           projects=db.list_projects(),
+                           experiments=exps,
+                           plan_statuses=db.PLAN_STATUSES)
+
+
+@app.route("/knowledge")
+@auth.login_required
+def knowledge_page():
+    """F16 + F19：跨项目结论检索与失败知识库。"""
+    _set_active("knowledge")
+    return render_template("workspace/knowledge.html",
+                           active="knowledge",
+                           projects=db.list_projects())
 
 
 @app.route("/projects")
@@ -612,10 +1066,36 @@ def project_detail_page(pid):
         "workspace/project.html",
         project=project,
         role=db.get_project_role(pid),
+        perms=db.project_permissions(pid),
         members=db.list_project_members(pid),
         experiments=db.list_experiments(project_id=pid, include_archived_projects=True),
         projects=db.list_projects(),
-        all_users=db.list_users())
+        all_users=db.list_users(),
+        # F6 看板 / F8 血缘 / F7 结论 / F11 模板 / F12 对账
+        board=db.project_board(pid),
+        lineage=db.project_lineage(pid),
+        conclusions=db.list_conclusions(pid, limit=50),
+        templates=db.list_project_templates(pid),
+        reconcile=db.gpu_reconcile(pid, days=14))
+
+
+@app.route("/invite/<token>")
+@auth.login_required
+def invite_page(token):
+    """63：邀请落地页。失效链接不展示项目名。"""
+    _set_active("projects")
+    view = db.invite_public_view(token)
+    if not view:
+        return render_template("workspace/invite.html", invite=None, project=None,
+                               current="", already=False), 404
+    role = db.get_project_role(view["project"]["id"])
+    invitee = int((view.get("invite") or {}).get("invitee_id") or 0)
+    wrong_user = ""
+    if invitee and invitee != int(g._auth_user["id"]):
+        wrong_user = (db.get_user(invitee) or {}).get("username") or "另一位用户"
+    return render_template("workspace/invite.html", invite=view["invite"],
+                           project=view["project"], current=role, already=bool(role),
+                           wrong_user=wrong_user)
 
 
 @app.route("/exp/<int:eid>")
@@ -644,6 +1124,11 @@ def exp_page(eid):
         "stats": stats_mod.experiment_stats(eid),
         "summary": json.loads(latest["summary_json"]) if (latest and latest.get("summary_json")) else None,
         "runs": db.list_runs(eid),
+        # F1：可绑定的数据版本 + 本次 run 绑定的版本（前端据此提示「与上次不同」）
+        "datasets": db.list_project_datasets(exp.get("project_id") or 0),
+        "run_datasets": json.loads(latest.get("dataset_json") or "[]") if latest else [],
+        # F4：指标护栏配置
+        "guard": db.list_guard_config(eid),
         "mode": exp.get("mode") or "autonomous",
         "checkpoint": exp.get("checkpoint") or "",
         "tags": exp.get("tags") or "",
@@ -692,6 +1177,7 @@ def observe_page(token):
     """只读观察链接：兼容旧签名 token 与增强分享链接（密码/次数/脱敏）。"""
     share = None
     pwd_ok = True
+    pwd_locked = False
     if token.startswith("s_"):
         share = db.get_share_link(token)
         if not share or share["revoked"]:
@@ -700,8 +1186,8 @@ def observe_page(token):
             abort(404)
         if share["max_views"] and share["views"] >= share["max_views"]:
             abort(410)
-        pwd_ok = auth.verify_share_password(request.args.get("p", ""),
-                                             share["salt"], share["password_hash"])
+        pwd_state = _share_pwd_state(share, request.args.get("p", ""))
+        pwd_ok, pwd_locked = pwd_state == "ok", pwd_state == "locked"
         uid, eid = share["user_id"], share["experiment_id"]
         pid = share.get("project_id") or 0
     else:
@@ -720,6 +1206,7 @@ def observe_page(token):
         experiments = db.list_experiments(project_id=pid, include_archived_projects=True)
         return render_template("experiment/project_observe.html", project=project,
                                experiments=experiments, share=share, pwd_ok=pwd_ok,
+                               pwd_locked=pwd_locked,
                                token=token, redact=bool(share and share["redact"]))
 
     exp = db.get_experiment(eid, uid=uid)
@@ -745,7 +1232,7 @@ def observe_page(token):
                            runs=runs, latest=latest,
                            summary=json.loads(latest["summary_json"]) if
                            (latest and latest.get("summary_json")) else None,
-                           share=share, pwd_ok=pwd_ok, token=token,
+                           share=share, pwd_ok=pwd_ok, pwd_locked=pwd_locked, token=token,
                            comments=db.list_share_comments(eid, uid=uid) if share else [],
                            redact=redact)
 
@@ -898,12 +1385,37 @@ def settings_page():
                            is_admin=g._auth_user["role"] == "admin",
                            gh_configs=gh_configs,
                            notify_cfg=cfg.get("notify") or {},
+                           notify_sub=db.get_notify_subscription(uid=uid),
                            ai_eval_runs=ai_eval.latest(uid=uid, limit=5),
                            ai_tool_audit_count=len(db.list_ai_tool_audit(uid=uid, limit=50)),
                            kaka_cfg=cfg.get("kaka") or {},
                            kaka_effective=kaka._llm_cfg(),
                            kaka_ready=kaka._llm_ready(),
                            users=db.list_users() if g._auth_user["role"] == "admin" else [])
+
+
+@app.route("/admin")
+@auth.login_required
+def admin_page():
+    """运营看板：全平台使用情况 + 代办账号密码（仅管理员）。"""
+    u = auth.current_user()
+    if not u or u["role"] != "admin":
+        abort(403)
+    _set_active("admin")
+    return render_template("admin/dashboard.html", overview=_admin_overview_with_budget(14))
+
+
+@app.route("/admin/audit")
+@auth.login_required
+def admin_audit_page():
+    """E2：审计日志检索页 —— 按人 / 动作 / 时间 / 实验 / 关键词查（仅管理员）。"""
+    u = auth.current_user()
+    if not u or u["role"] != "admin":
+        abort(403)
+    _set_active("admin")
+    facets = db.audit_facets()
+    return render_template("admin/audit.html", actions=facets["actions"],
+                           stages=facets["stages"], users=db.list_users())
 
 
 @app.route("/profile")
@@ -916,8 +1428,11 @@ def profile_page():
             if t.strip()]
     links = {k: _safe_url(profile.get(k)) for k in ("scholar", "github", "website")}
     filled = sum(1 for k in _PROFILE_FIELDS if str(profile.get(k) or "").strip())
+    # R4：skills 统一成数组再交给模板，避免历史字符串数据被 join 拆成单字
+    profile["skills"] = social_skills.of(u["id"])
     return render_template("account/profile.html", profile=profile, tags=tags, links=links,
-                           filled=filled, total=len(_PROFILE_FIELDS))
+                           filled=filled, total=len(_PROFILE_FIELDS),
+                           resource_scope=social_resources.scope_of(u["id"]))
 
 
 # ---------------- 实验 API ----------------
@@ -927,20 +1442,47 @@ def api_create_exp():
     d = request.get_json(force=True)
     title = (d.get("title") or "").strip() or "未命名实验"
     innovation = (d.get("innovation") or "").strip()
-    if len(innovation) < 10:
-        return jsonify({"error": "创新点描述太短，至少写 10 个字"}), 400
     try:
         pid = int(d.get("project_id") or 0)
     except (TypeError, ValueError):
         pid = 0
+    tid = (d.get("template_id") or "").strip()
+    # F21：模板参数（{{lr}} 之类）——渲染后落库，模板本身保持原样
+    tpl_params = tpl_clean_params(d.get("template_params"))
+    # 模板带出内容：项目自定义模板（id 形如 p12）与内置模板都支持方案 / 代码 / 判据
+    tpl = None
+    builtin = None
+    if tid.startswith("p") and tid[1:].isdigit() and pid:
+        tpl = db.get_project_template(int(tid[1:]), pid)
+        if tpl and not innovation:
+            innovation = render_text((tpl.get("innovation") or "").strip(), tpl_params)
+    if not tpl:
+        builtin = builtin_by_id(tid)
+        if builtin and not innovation:
+            innovation = render_text((builtin.get("innovation") or "").strip(), tpl_params)
+    if len(innovation) < 10:
+        return jsonify({"error": "创新点描述太短，至少写 10 个字"}), 400
+    # 用户自己填的创新点也可以带占位符
+    innovation = render_text(innovation, tpl_params)
+    title = render_text(title, tpl_params)
     pid = pid or db.ensure_personal_project(g._auth_user["id"])
     if not db.role_allows(db.get_project_role(pid), "write"):
         return jsonify({"error": "当前项目角色无权创建实验"}), 403
-    eid = db.create_experiment(title, innovation,
-                               template_id=(d.get("template_id") or "").strip(),
-                               project_id=pid)
+    eid = db.create_experiment(title, innovation, template_id=tid, project_id=pid)
     if not eid:
         return jsonify({"error": "当前项目角色无权创建实验"}), 403
+    src_plan, src_code, src_criteria = _template_payloads(tpl, builtin, tpl_params)
+    if src_plan or src_code or src_criteria:
+        fields = {"plan_json": src_plan, "code_json": src_code, "criteria_json": src_criteria}
+        if src_code:
+            fields["status"] = "coded"
+        db.update_experiment(eid, **fields)
+        try:
+            code = json.loads(src_code or "{}")
+            if isinstance(code, dict) and code.get("files"):
+                workspace.write_files(eid, code)
+        except Exception:
+            pass
     db.add_audit(eid, "experiment", "创建实验", {"title": title, "template_id": d.get("template_id") or "",
                                                 "project_id": pid},
                  decision="已创建")
@@ -948,9 +1490,60 @@ def api_create_exp():
     return jsonify({"id": eid})
 
 
+def _safe_json(raw, default=None):
+    """把库里存的 JSON 字符串解析成对象；坏数据退回默认值，不让模板列表整页挂掉。"""
+    if isinstance(raw, (dict, list)):
+        return raw
+    try:
+        return json.loads(raw or "")
+    except Exception:
+        return default if default is not None else {}
+
+
 @api_bp.get("/api/templates")
 def api_templates():
-    return jsonify(EXPERIMENT_TEMPLATES)
+    """内置模板 + （可选）项目自定义模板（F11：带 project_id 时合并返回）。"""
+    pid = _ids_arg(request.args.get("project_id"))
+    own = []
+    if pid:
+        for t in db.list_project_templates(pid[0]):
+            plan = _safe_json(t.get("plan_json"))
+            code = _safe_json(t.get("code_json"))
+            crit = _safe_json(t.get("criteria_json"))
+            own.append({
+                "id": "p%d" % t["id"], "name": t["name"],
+                "innovation": t.get("innovation") or "",
+                "plan": plan, "code": code, "criteria": crit,
+                "host_id": t.get("host_id") or 0, "command": t.get("command") or "",
+                "has_content": bool(plan),
+                # F21：模板里出现了哪些 {{占位符}}，前端据此生成「填参数」表单
+                "placeholders": find_placeholders(
+                    [t.get("innovation") or "", plan, code, crit]),
+                "custom": True})
+    items = builtin_public_view() + own
+    for item in items:                  # 内置模板也把占位符算出来
+        if "placeholders" in item:
+            continue
+        src = next((b for b in BUILTIN_TEMPLATES if b["id"] == item["id"]), None)
+        item["placeholders"] = find_placeholders(
+            [item.get("innovation") or "", (src or {}).get("plan"),
+             (src or {}).get("code"), (src or {}).get("criteria")]) if src else []
+    return jsonify(items)
+
+
+def _ids_arg(v, limit=50):
+    """把 ['1',2,"3"] / "1,2,3" / [1,2] 统一成去重后的 int 列表。"""
+    if v is None:
+        return []
+    parts = v if isinstance(v, (list, tuple, set)) else re.split(r"[,，\s]+", str(v))
+    out = []
+    for p in parts:
+        s = str(p).strip()
+        if s.isdigit():
+            n = int(s)
+            if n > 0 and n not in out:
+                out.append(n)
+    return out[:limit]
 
 
 def _expand_params(params):
@@ -970,35 +1563,62 @@ def _expand_params(params):
 @api_bp.post("/api/experiments/batch")
 def api_batch_exp():
     d = request.get_json(force=True) or {}
-    template = next((t for t in EXPERIMENT_TEMPLATES
-                     if t["id"] == d.get("template_id")), None)
+    tid = (d.get("template_id") or "").strip()
+    template = next((t for t in EXPERIMENT_TEMPLATES if t["id"] == tid), None)
+    try:
+        pid = int(d.get("project_id") or 0)
+    except (TypeError, ValueError):
+        pid = 0
+    # F11：项目自定义模板（id 形如 p12）同样可带入方案 / 代码 / 判据
+    tpl_row = None
+    if not template and tid.startswith("p") and tid[1:].isdigit() and pid:
+        tpl_row = db.get_project_template(int(tid[1:]), pid)
     base = (d.get("innovation") or "").strip() or (
-        template["innovation"] if template else "")
+        template["innovation"] if template else ((tpl_row or {}).get("innovation") or ""))
     if len(base) < 10:
         return jsonify({"error": "创新点描述太短，至少写 10 个字"}), 400
     combos = _expand_params(d.get("params"))[:50]
     if not combos:
         return jsonify({"error": "没有可创建的参数组合"}), 400
-    try:
-        pid = int(d.get("project_id") or 0)
-    except (TypeError, ValueError):
-        pid = 0
     pid = pid or db.ensure_personal_project(g._auth_user["id"])
     if not db.role_allows(db.get_project_role(pid), "write"):
         return jsonify({"error": "当前项目角色无权创建实验"}), 403
-    prefix = (d.get("title_prefix") or (template["name"] if template else "批量实验")).strip()
+    prefix = (d.get("title_prefix")
+              or (template["name"] if template else ((tpl_row or {}).get("name") or "批量实验"))).strip()
+    # F21：模板占位符先由「填参数」小表单给默认值；参数矩阵里同名的键按组覆盖
+    tpl_params = tpl_clean_params(d.get("template_params"))
     ids = []
     for idx, params in enumerate(combos, 1):
-        text = base + "\n本次参数：" + json.dumps(params, ensure_ascii=False, sort_keys=True)
-        eid = db.create_experiment(f"{prefix} #{idx}", text,
-                                   template_id=(template or {}).get("id", ""),
-                                   project_id=pid)
-        db.update_experiment(eid, plan_json=json.dumps(
-            {"parameter_grid": params, "batch_index": idx, "batch_size": len(combos)},
-            ensure_ascii=False))
+        merged = dict(tpl_params)
+        merged.update({str(k): v for k, v in (params or {}).items()})
+        text = render_text(base, merged) + "\n本次参数：" + json.dumps(
+            params, ensure_ascii=False, sort_keys=True)
+        eid = db.create_experiment(
+            render_text(f"{prefix} #{idx}", merged), text, template_id=tid, project_id=pid)
+        src_plan, src_code, src_criteria = _template_payloads(tpl_row, template, merged)
+        try:
+            tpl_plan = json.loads(src_plan) if src_plan else {}
+        except Exception:
+            tpl_plan = {}
+        plan = dict(tpl_plan) if isinstance(tpl_plan, dict) else {}
+        plan.update({"parameter_grid": params, "batch_index": idx, "batch_size": len(combos)})
+        fields = {"plan_json": json.dumps(plan, ensure_ascii=False)}
+        if src_code:
+            fields["code_json"] = src_code
+            fields["status"] = "coded"
+        if src_criteria:
+            fields["criteria_json"] = src_criteria
+        db.update_experiment(eid, **fields)
+        if src_code:
+            try:
+                code = json.loads(src_code or "{}")
+                if isinstance(code, dict) and code.get("files"):
+                    workspace.write_files(eid, code)
+            except Exception:
+                pass
         db.add_audit(eid, "experiment", "批量创建",
-                     {"batch_index": idx, "params": params,
-                      "template_id": (template or {}).get("id", "")}, decision="已创建")
+                     {"batch_index": idx, "params": params, "template_id": tid},
+                     decision="已创建")
         db.add_event(eid, None, f"批量实验 #{idx} 已创建", kind="stage")
         ids.append(eid)
     return jsonify({"ok": True, "ids": ids, "count": len(ids)})
@@ -1042,6 +1662,7 @@ def api_batch_compare():
             pass
         rows.append({
             "id": eid, "title": exp["title"], "status": exp["status"],
+            "project_id": exp.get("project_id") or 0,
             "template_id": exp.get("template_id") or "",
             "params": plan.get("parameter_grid") or {},
             "run_id": (latest or {}).get("id"), "run_status": (latest or {}).get("status"),
@@ -1063,6 +1684,96 @@ def api_exp_stats(eid):
     return jsonify(stats_mod.experiment_stats(eid, aggregate=aggregate))
 
 
+@api_bp.get("/api/experiments/<int:eid>/power")
+def api_exp_power(eid):
+    """F17：统计功效与最小 run 数建议。
+
+    不传参数时用该实验已完成的 run 自动估：以主指标的 std 与「观测到的组间差」
+    （首末两半 run 的均值差）当输入。也可显式传 sd / effect 覆盖。
+    """
+    own_exp_or_404(eid, "read")
+    from core import stats as stats_mod
+    runs = [r for r in db.list_runs(eid) if r.get("status") == "finished"]
+    metric = str(request.args.get("metric") or "").strip()
+    n = len(runs)
+    # 优先用显式参数；否则从 run 里估 sd 与效应量
+    sd = request.args.get("sd")
+    effect = request.args.get("effect")
+    if metric and (sd is None or effect is None):
+        vals = stats_mod.metric_values(metric, runs, aggregate="last")
+        if vals:
+            n = len(vals)
+            if sd is None:
+                sd = stats_mod._std(vals)
+            if effect is None and len(vals) >= 4:
+                half = len(vals) // 2
+                effect = abs(stats_mod._mean(vals[:half]) - stats_mod._mean(vals[half:]))
+    try:
+        sd_v = float(sd) if sd is not None else 0.0
+        eff_v = float(effect) if effect is not None else None
+    except (TypeError, ValueError):
+        return jsonify({"error": "sd / effect 需为数字"}), 400
+    if sd_v <= 0:
+        return jsonify({"n": n, "metric": metric, "hint": "还没有足够的 run 方差，先多跑几次再评估功效"} )
+    alpha = float(request.args.get("alpha") or 0.05)
+    power = float(request.args.get("power") or 0.8)
+    out = stats_mod.power_report(n, sd_v, eff_v, alpha=alpha, power=power)
+    out["metric"] = metric
+    return jsonify(out)
+
+
+@api_bp.get("/api/conclusions")
+def api_conclusions_global():
+    """F16：跨项目结论检索（只搜当前用户可见的项目）。"""
+    try:
+        limit = min(100, max(1, int(request.args.get("limit") or 50)))
+    except (TypeError, ValueError):
+        limit = 50
+    rows = db.search_conclusions(
+        g._auth_user["id"],
+        query=(request.args.get("q") or "").strip(),
+        tag=(request.args.get("tag") or "").strip(),
+        metric=(request.args.get("metric") or "").strip(),
+        limit=limit)
+    return jsonify({"items": rows, "count": len(rows)})
+
+
+@api_bp.get("/api/knowledge/failures")
+def api_failure_knowledge():
+    """F19：失败知识库 —— 按 signature 聚合历史失败与「下次是否修好」。"""
+    pid_raw = (request.args.get("project_id") or "").strip()
+    pid = None
+    if pid_raw:
+        if not pid_raw.isdigit():
+            return jsonify({"error": "project_id 需为整数"}), 400
+        pid = int(pid_raw)
+        own_project_or_404(pid, "read")
+    return jsonify({"items": db.failure_knowledge(project_id=pid,
+                                                  uid=g._auth_user["id"])})
+
+
+@api_bp.get("/api/experiments/<int:eid>/cost")
+def api_exp_cost(eid):
+    """F14：单个实验的 GPU 花费（报告里也写这一份）。"""
+    own_exp_or_404(eid, "read")
+    return jsonify(db.experiment_gpu_cost(eid))
+
+
+@api_bp.get("/api/projects/<int:pid>/cost")
+def api_project_cost(pid):
+    """F14：项目成本总览 —— 按实验 / 成员 / 月份，附本月 vs 月度预算。"""
+    project = own_project_or_404(pid, "read")
+    try:
+        days = int(request.args.get("days") or 30)
+    except (TypeError, ValueError):
+        return jsonify({"error": "days 需为整数"}), 400
+    out = db.project_gpu_cost(pid, days=days if days > 0 else None)
+    budget = float(project.get("monthly_budget") or 0)
+    out["monthly_budget"] = budget
+    out["over_budget"] = bool(budget > 0 and out["this_month"] > budget)
+    return jsonify(out)
+
+
 @api_bp.post("/api/stats/compare")
 def api_stats_compare():
     d = request.get_json(force=True) or {}
@@ -1082,8 +1793,11 @@ def api_stats_compare():
         keep = {int(x) for x in b["run_ids"]}
         runs_b = [r for r in runs_b if r["id"] in keep]
     from core import stats as stats_mod
-    return jsonify(stats_mod.compare_groups(metric, runs_a, runs_b,
-                                             aggregate=d.get("aggregate", "last")))
+    res = stats_mod.compare_groups(metric, runs_a, runs_b,
+                                   aggregate=d.get("aggregate", "last"))
+    # F18：两组用了不同数据版本时，指标差异可能只是换了数据
+    res["data_versions"] = db.dataset_version_conflicts({"A": runs_a, "B": runs_b})
+    return jsonify(res)
 
 
 @api_bp.post("/api/batch/retry-failed")
@@ -1149,9 +1863,21 @@ def api_list_exp():
     archived = None if arch == "" else (arch.lower() in ("1", "true", "yes"))
     project_id = request.args.get("project_id", type=int)
     inc_arch_project = request.args.get("include_archived_projects", "") in ("1", "true", "yes")
-    return jsonify(db.list_experiments(search=q, tags=tags, status=status, archived=archived,
-                                       project_id=project_id,
-                                       include_archived_projects=inc_arch_project))
+    # T2：默认 50 条，最多 200；?all=1 保留旧的「全量」行为给内部调用
+    if request.args.get("all") in ("1", "true", "yes"):
+        limit = None
+    else:
+        limit = min(max(request.args.get("limit", 50, type=int), 1), 200)
+    offset = max(request.args.get("offset", 0, type=int), 0)
+    rows = db.list_experiments(search=q, tags=tags, status=status, archived=archived,
+                               project_id=project_id,
+                               include_archived_projects=inc_arch_project,
+                               limit=limit, offset=offset)
+    # T34：分页加载时前端要直接拼卡片，这里把徽标文案/样式一并给出，避免前端再维护一份状态表
+    for r in rows:
+        cls, label = _STATUS_MAP.get(r.get("status"), ("idle", r.get("status") or "未知"))
+        r["status_cls"], r["status_label"] = cls, label
+    return jsonify(rows)
 
 
 # ---------------- 项目 / 工作区与角色 ----------------
@@ -1169,6 +1895,58 @@ def api_create_project():
         return jsonify({"error": "项目名称需为 1～80 字"}), 400
     pid = db.create_project(name, str(d.get("description") or "")[:300])
     return jsonify({"ok": True, "id": pid})
+
+
+# ---------------- F24 实验日历：计划接口 ----------------
+@api_bp.get("/api/plans")
+def api_list_plans():
+    start, end, month = _month_range(request.args.get("month"))
+    pid = request.args.get("project_id", type=int) or 0
+    eid = request.args.get("experiment_id", type=int) or 0
+    return jsonify({"month": month, "start": start, "end": end,
+                    "items": db.list_exp_plans(start, end, project_id=pid,
+                                               experiment_id=eid),
+                    "stats": db.exp_plan_stats(start, end)})
+
+
+@api_bp.post("/api/plans")
+def api_create_plan():
+    d = request.get_json(force=True) or {}
+    title = str(d.get("title") or "").strip()
+    plan_date = str(d.get("plan_date") or "").strip()[:10]
+    if not title:
+        return jsonify({"error": "请填写计划标题"}), 400
+    if len(title) > 120:
+        return jsonify({"error": "标题请控制在 120 字以内"}), 400
+    if not _is_day(plan_date):
+        return jsonify({"error": "日期格式应为 YYYY-MM-DD"}), 400
+    pid = db.create_exp_plan(plan_date, title,
+                             project_id=d.get("project_id") or 0,
+                             experiment_id=d.get("experiment_id") or 0,
+                             est_hours=d.get("est_hours") or 0,
+                             note=d.get("note") or "",
+                             status=d.get("status") or "planned",
+                             shared=1 if d.get("shared", 1) else 0)
+    if not pid:
+        return jsonify({"error": "创建失败：请检查日期、标题与关联对象"}), 400
+    return jsonify({"ok": True, "item": db.get_exp_plan(pid)})
+
+
+@api_bp.post("/api/plans/<int:plan_id>")
+def api_update_plan(plan_id):
+    if not db.get_exp_plan(plan_id):
+        return jsonify({"error": "计划不存在"}), 404
+    d = request.get_json(force=True) or {}
+    if not db.update_exp_plan(plan_id, d):
+        return jsonify({"error": "没有可更新的内容（检查日期/标题/状态）"}), 400
+    return jsonify({"ok": True, "item": db.get_exp_plan(plan_id)})
+
+
+@api_bp.post("/api/plans/<int:plan_id>/delete")
+def api_delete_plan(plan_id):
+    if not db.delete_exp_plan(plan_id):
+        return jsonify({"error": "计划不存在或已删除"}), 404
+    return jsonify({"ok": True})
 
 
 @api_bp.get("/api/projects/<int:pid>")
@@ -1197,12 +1975,66 @@ def api_set_project_member(pid):
     return jsonify({"ok": True, "members": db.list_project_members(pid)})
 
 
+def _member_impacts(pid, target_uid):
+    """61：移除成员前，把这个人在项目里的未完成工作列出来。"""
+    running = db.q("""SELECT r.id, r.status, e.title FROM runs r
+                      LEFT JOIN experiments e ON e.id=r.experiment_id
+                      WHERE e.project_id=? AND r.user_id=? AND r.status IN ('queued','running')""",
+                   (int(pid), int(target_uid)))
+    queued = db.q("""SELECT v.id, v.start_at, v.end_at, r.name AS resource_name
+                     FROM project_gpu_reservations v
+                     LEFT JOIN project_gpu_resources r ON r.id=v.resource_id
+                     WHERE v.project_id=? AND v.user_id=? AND v.status='queued'""",
+                  (int(pid), int(target_uid)))
+    checkpoints = db.q("""SELECT id, checkpoint, title FROM experiments
+                          WHERE project_id=? AND user_id=? AND COALESCE(checkpoint,'')!=''""",
+                       (int(pid), int(target_uid)))
+    return {"runs": [dict(r) for r in running],
+            "reservations": [dict(r) for r in queued],
+            "checkpoints": [dict(r) for r in checkpoints]}
+
+
+@api_bp.get("/api/projects/<int:pid>/members/<int:target_uid>/impacts")
+def api_member_impacts(pid, target_uid):
+    own_project_or_404(pid, "manage")
+    return jsonify(_member_impacts(pid, target_uid))
+
+
 @api_bp.delete("/api/projects/<int:pid>/members/<int:target_uid>")
 def api_remove_project_member(pid, target_uid):
     own_project_or_404(pid, "manage")
+    impacts = _member_impacts(pid, target_uid)
+    pending = any(impacts[k] for k in ("runs", "reservations", "checkpoints"))
+    body = request.get_json(silent=True) or {}
+    force = request.args.get("force") == "1" or bool(body.get("force"))
+    if pending and not force:
+        return jsonify({"error": "该成员还有未完成的工作，确认后强制移除",
+                        "impacts": impacts}), 409
     if not db.remove_project_member(pid, target_uid):
         return jsonify({"error": "项目拥有者不能被移除，或成员不存在"}), 400
-    return jsonify({"ok": True, "members": db.list_project_members(pid)})
+    # T19：强制移除时回收其排队占用，避免「人已移出但还占着卡/队列」
+    freed = {"reservations": 0, "runs": 0, "experiment_ids": []}
+    if force:
+        freed = db.cancel_member_pending(
+            pid, target_uid,
+            reservations=bool(body.get("release_reservations", True)),
+            runs=bool(body.get("cancel_runs", False)),
+            uid=g._auth_user["id"])
+    db.add_audit(0, "project", "移除成员",
+                 {"project_id": int(pid), "user_id": int(target_uid),
+                  "forced": bool(pending),
+                  "released_reservations": freed["reservations"],
+                  "cancelled_runs": freed["runs"]}, uid=g._auth_user["id"])
+    if freed["reservations"] or freed["runs"]:
+        from core.agent import kaka
+        kaka.broadcast(pid, "member_changed", "成员移除",
+                       f"已释放 {freed['reservations']} 个排队预约、"
+                       f"取消 {freed['runs']} 个排队运行",
+                       extra={"released_reservations": freed["reservations"],
+                              "cancelled_runs": freed["runs"]},
+                       uid=g._auth_user["id"])
+    return jsonify({"ok": True, "members": db.list_project_members(pid),
+                    "freed": freed})
 
 
 @api_bp.post("/api/projects/<int:pid>/archive")
@@ -1223,6 +2055,15 @@ def api_update_project(pid):
     description = str(d.get("description") or "")
     if not db.update_project(pid, name, description):
         return jsonify({"error": "项目名称需为 1～80 字"}), 400
+    if "monthly_budget" in d:   # 62：项目级月度费用阈值，0 表示不限
+        try:
+            budget = float(d.get("monthly_budget") or 0)
+        except (TypeError, ValueError):
+            return jsonify({"error": "月度阈值需为数字"}), 400
+        if budget < 0:
+            return jsonify({"error": "月度阈值不能为负"}), 400
+        db.ex("UPDATE projects SET monthly_budget=?, updated_at=? WHERE id=?",
+              (budget, db.now(), pid))
     return jsonify({"ok": True, "project": db.get_project(pid)})
 
 
@@ -1276,7 +2117,12 @@ def api_archive_exp(eid):
 
 @api_bp.get("/api/timeline")
 def api_timeline():
-    limit = min(int(request.args.get("limit", 80)), 500)
+    """T21：全局最近动态（只读，跨项目的本人可见事件）。
+
+    归属说明：首页「最近动态」卡片走服务端渲染（`db.global_timeline`），
+    这个 JSON 接口保留给 CLI / 外部看板 / 脚本拉取，不承载页面交互，改动需保持只读。
+    """
+    limit = min(max(request.args.get("limit", 80, type=int), 1), 500)
     return jsonify(db.global_timeline(limit=limit))
 
 
@@ -1473,6 +2319,41 @@ def api_del_exp(eid):
     return jsonify({"ok": True})
 
 
+@api_bp.get("/api/experiments/<int:eid>/baseline")
+def api_baseline_list(eid):
+    """看这个实验已经带了哪些 baseline 代码文件。"""
+    own_exp_or_404(eid, "read")
+    files = baseline_files.list_baseline(eid)
+    return jsonify({"files": files, "count": len(files),
+                    "bytes": sum(f["size"] for f in files)})
+
+
+@api_bp.post("/api/experiments/<int:eid>/baseline")
+def api_baseline_upload(eid):
+    """上传 baseline 代码（多文件 / 整个文件夹 / zip），生成方案时以它为改造起点。"""
+    own_exp_or_404(eid, "write")
+    # 文件夹上传时字段名是 file:<相对路径>，普通多选是 files / file
+    items = baseline_files.collect_uploads(request.files)
+    if not items:
+        return jsonify({"error": "没有收到代码文件"}), 400
+    try:
+        res = baseline_files.save_upload(eid, items)
+    except ValueError as e:
+        return jsonify({"error": crypto.redact(str(e))}), 400
+    db.add_audit(eid, "experiment", "上传 baseline 代码",
+                 {"count": res["count"], "files": res["files"][:50]}, decision="已上传")
+    db.add_event(eid, None, f"已上传 baseline 代码 {res['count']} 个文件", kind="stage")
+    return jsonify(res)
+
+
+@api_bp.delete("/api/experiments/<int:eid>/baseline")
+def api_baseline_clear(eid):
+    own_exp_or_404(eid, "write")
+    baseline_files.clear(eid)
+    db.add_audit(eid, "experiment", "清空 baseline 代码", {}, decision="已清空")
+    return jsonify({"ok": True})
+
+
 @api_bp.post("/api/experiments/<int:eid>/plan")
 def api_plan(eid):
     own_exp_or_404(eid, "write")
@@ -1519,29 +2400,89 @@ def api_run(eid):
             f["content"] = workspace.read_file(eid, f["path"])
         except Exception:
             pass
-    run_id = db.create_run(eid, host_id,
-                           remote_dir="", local_dir=workspace.exp_dir(eid))
-    seed = int(os.environ.get("REKIT_SEED") or random.SystemRandom().randint(1, 2147483647))
-    db.update_run(run_id, env_json=json.dumps({"seed": seed}))
+    # F1：本次使用的数据版本（不传则不绑定）
+    ds_ids = _ids_arg(d.get("dataset_ids"))
+    # F22：全局并发闸门。带 queue=true 的请求超限时进队列；手动点运行直接提示，
+    # 避免用户以为已经跑起来了。
+    active, limit = db.active_run_count(), _max_active_runs()
+    if active >= limit:
+        if not d.get("queue"):
+            return jsonify({"error": f"当前已有 {active} 个运行在跑（上限 {limit}），"
+                                     f"稍后再试，或勾选「排队运行」"}), 409
+        qid = db.enqueue_run(eid, host_id, ds_ids, g._auth_user["id"])
+        return jsonify({"ok": True, "queued": True, "queue_id": qid,
+                        "position": db.queue_position(qid), "max_active": limit})
+    prev = db.latest_run(eid)
     try:
-        sha = gitlineage.commit_snapshot(eid, code, run_id,
-                                         message=exp["title"])
+        prev_ds = json.loads((prev or {}).get("dataset_json") or "[]")
+    except Exception:
+        prev_ds = []
+    # T1：run 行 / 环境 / 代码快照 / 审计 / 事件 / 实验状态 一次事务写入。
+    # 任一步失败整体回滚，不留「没有 git_sha 的 pending run」。
+    run_id, seed, sha = None, None, ""
+    snapshot = []
+    try:
+        with db.transaction():
+            run_id = db.create_run(eid, host_id,
+                                   remote_dir="", local_dir=workspace.exp_dir(eid))
+            seed = int(os.environ.get("REKIT_SEED")
+                       or random.SystemRandom().randint(1, 2147483647))
+            db.update_run(run_id, env_json=json.dumps({"seed": seed}))
+            sha = gitlineage.commit_snapshot(eid, code, run_id,
+                                             message=exp["title"])
+            db.update_run(run_id, git_sha=sha)
+            if ds_ids:
+                snapshot = db.dataset_snapshot(exp.get("project_id") or 0, ds_ids)
+                db.update_run(run_id, dataset_json=json.dumps(snapshot, ensure_ascii=False))
+            db.add_audit(eid, "run", "锁定代码快照",
+                         {"run_id": run_id, "sha": sha, "host_id": host_id,
+                          "files": [f.get("path") for f in code.get("files", [])]},
+                         decision="开始运行", run_id=run_id)
+            db.add_event(eid, run_id, f"代码快照已锁定：{sha[:8]}", kind="stage")
+            db.update_experiment(eid, status="running")
     except Exception as e:
-        msg = crypto.redact(f"git 快照创建失败：{e}")
-        db.update_run(run_id, status="failed", finished_at=db.now())
-        db.add_event(eid, run_id, msg, kind="error", level="error")
+        msg = crypto.redact(f"启动运行失败：{e}")
+        try:
+            db.add_event(eid, None, msg, kind="error", level="error")
+        except Exception:
+            pass
         return jsonify({"error": msg}), 500
-    db.update_run(run_id, git_sha=sha)
-    db.add_audit(eid, "run", "锁定代码快照",
-                 {"run_id": run_id, "sha": sha, "host_id": host_id,
-                  "files": [f.get("path") for f in code.get("files", [])]},
-                 decision="开始运行", run_id=run_id)
-    db.add_event(eid, run_id, f"代码快照已锁定：{sha[:8]}", kind="stage")
-    db.update_experiment(eid, status="running")
     bus.status(eid, "running", run_id)
     bg(eid, "run", lambda _eid, _rid=run_id, _hid=host_id, _code=code, _seed=seed:
        _job_run(_eid, _rid, _hid, _code, _seed))
-    return jsonify({"ok": True, "run_id": run_id, "git_sha": sha, "seed": seed})
+    # F1：数据版本与上次不同就明确告诉前端（避免「换了数据却在对比旧结果」）
+    changed = bool(prev_ds) and bool(snapshot) and prev_ds != snapshot
+    return jsonify({"ok": True, "run_id": run_id, "git_sha": sha, "seed": seed,
+                    "datasets": snapshot, "dataset_changed": changed,
+                    "prev_datasets": prev_ds if changed else []})
+
+
+@api_bp.get("/api/run-queue")
+def api_run_queue():
+    """F22：运行队列（正在跑 + 排队中），可按项目过滤。"""
+    pid_raw = request.args.get("project_id")
+    pid = None
+    if pid_raw:
+        try:
+            pid = int(pid_raw)
+        except (TypeError, ValueError):
+            return jsonify({"error": "project_id 需为整数"}), 400
+        own_project_or_404(pid, "read")
+    # 不带 project_id 时只看自己的队列，避免把别人的任务列表暴露出来
+    items = db.list_run_queue(project_id=pid, limit=50,
+                              uid=None if pid else g._auth_user["id"])
+    for it in items:
+        if it.get("state") == "queued":
+            it["position"] = db.queue_position(it["id"])
+    return jsonify({"max_active": _max_active_runs(), "active": db.active_run_count(),
+                    "items": items})
+
+
+@api_bp.post("/api/run-queue/<int:qid>/cancel")
+def api_run_queue_cancel(qid):
+    if not db.cancel_queued_run(qid, g._auth_user["id"]):
+        return jsonify({"error": "只能取消自己排队中的任务"}), 400
+    return jsonify({"ok": True})
 
 
 @api_bp.get("/api/experiments/<int:eid>/files")
@@ -1634,9 +2575,10 @@ def api_run_restore(rid):
         workspace.write_files(eid, code)
         new_sha = gitlineage.commit_snapshot(eid, code, None,
                                              message=f"restore from run #{rid}")
-        db.update_experiment(eid, code_json=json.dumps(code, ensure_ascii=False),
-                             status="coded", updated_at=db.now())
-        db.add_event(eid, rid, f"已从 run #{rid} 恢复代码快照", kind="stage")
+        with db.transaction():
+            db.update_experiment(eid, code_json=json.dumps(code, ensure_ascii=False),
+                                 status="coded", updated_at=db.now())
+            db.add_event(eid, rid, f"已从 run #{rid} 恢复代码快照", kind="stage")
     except Exception as e:
         return jsonify({"error": crypto.redact(str(e))}), 500
     return jsonify({"ok": True, "sha": new_sha, "files": len(code.get("files", []))})
@@ -1652,19 +2594,26 @@ def api_run_fork(rid):
     exp = db.get_experiment(eid)
     d = request.get_json(silent=True) or {}
     title = str(d.get("title") or "").strip() or f"{exp['title']} · fork"
-    new_eid = db.create_experiment(title, exp["innovation"])
+    new_eid = None
     try:
-        gitlineage.clone_for_fork(eid, new_eid, run["git_sha"], rid)
-        code = gitlineage.code_at(new_eid, run["git_sha"])
-        db.update_experiment(
-            new_eid, plan_json=exp.get("plan_json") or "",
-            code_json=json.dumps(code, ensure_ascii=False), status="coded",
-            forked_from_experiment_id=eid, forked_from_run_id=rid,
-            updated_at=db.now())
-        db.add_event(new_eid, None, f"从实验 #{eid} 的 run #{rid} 派生", kind="stage")
+        # T1：新实验行、代码快照、谱系字段、事件一次事务写入
+        with db.transaction():
+            new_eid = db.create_experiment(title, exp["innovation"])
+            gitlineage.clone_for_fork(eid, new_eid, run["git_sha"], rid)
+            code = gitlineage.code_at(new_eid, run["git_sha"])
+            db.update_experiment(
+                new_eid, plan_json=exp.get("plan_json") or "",
+                code_json=json.dumps(code, ensure_ascii=False), status="coded",
+                forked_from_experiment_id=eid, forked_from_run_id=rid,
+                updated_at=db.now())
+            db.add_event(new_eid, None, f"从实验 #{eid} 的 run #{rid} 派生", kind="stage")
     except Exception as e:
-        workspace.cleanup(new_eid)
-        db.delete_experiment(new_eid)
+        if new_eid:
+            workspace.cleanup(new_eid)
+            try:
+                db.delete_experiment(new_eid)
+            except Exception:
+                pass
         return jsonify({"error": crypto.redact(str(e))}), 500
     return jsonify({"ok": True, "id": new_eid, "title": title})
 
@@ -1730,6 +2679,40 @@ def api_report_docx(eid):
     return resp
 
 
+# F20：LaTeX / PDF 投稿模板（neurips / acl / cvpr）
+@api_bp.get("/api/experiments/<int:eid>/report.tex")
+def api_report_tex(eid):
+    own_exp_or_404(eid, "read")
+    data = _report_or_404(eid)
+    from core.analysis import report_tex
+    style = (request.args.get("style") or "neurips").lower()
+    body = report_tex.latex_bytes(data, style)
+    db.add_audit(eid, "report", "导出 LaTeX 报告",
+                 {"style": style, "bytes": len(body)}, decision="已导出")
+    resp = Response(body, mimetype="application/x-tex; charset=utf-8")
+    resp.headers["Content-Disposition"] = (
+        f"attachment; filename*=UTF-8''report_exp{eid}_{style}.tex")
+    return resp
+
+
+@api_bp.get("/api/experiments/<int:eid>/report.pdf")
+def api_report_pdf(eid):
+    own_exp_or_404(eid, "read")
+    data = _report_or_404(eid)
+    from core.analysis import report_tex
+    style = (request.args.get("style") or "neurips").lower()
+    blob = report_tex.pdf_bytes(data, style)
+    if not blob:
+        return _fail("服务器没有可用的 pandoc + TeX 引擎，请下载 .tex 后本地编译"
+                     "（xelatex main.tex）", 501)
+    db.add_audit(eid, "report", "导出 PDF 报告",
+                 {"style": style, "bytes": len(blob)}, decision="已导出")
+    resp = Response(blob, mimetype="application/pdf")
+    resp.headers["Content-Disposition"] = (
+        f"attachment; filename*=UTF-8''report_exp{eid}_{style}.pdf")
+    return resp
+
+
 @api_bp.get("/api/experiments/<int:eid>/report/print")
 def api_report_print_data(eid):
     """打印页用的结构化数据（含核验/审计/复现配置）。"""
@@ -1742,8 +2725,10 @@ def api_report_print_data(eid):
 @api_bp.get("/api/experiments/<int:eid>/stream")
 def api_stream(eid):
     own_exp_or_404(eid, "read")
-    # 浏览器重连会自动带 Last-Event-ID；从事件日志补发，重启也不丢
-    last_id = request.headers.get("Last-Event-ID", "").strip()
+    # 浏览器重连会自动带 Last-Event-ID；从事件日志补发，重启也不丢。
+    # 前端自管重连（T33）时无法设置请求头，因此也接受 ?last_id= 查询参数。
+    last_id = request.headers.get("Last-Event-ID", "").strip() \
+        or (request.args.get("last_id") or "").strip()
     last_id = int(last_id) if last_id.isdigit() else 0
 
     def gen():
@@ -1777,7 +2762,9 @@ def api_stream(eid):
                     yield (f"id: {eid_val}\n" if eid_val else "") + \
                           "data: " + json.dumps(item, ensure_ascii=False) + "\n\n"
                 except queue.Empty:
-                    if time.time() - last_ping > 15:
+                    # 5 秒一次心跳：注释行不会触达前端 onmessage，
+                    # 但能让服务端在下一次写入时尽快发现客户端已断开（T33 后台暂停后回收）
+                    if time.time() - last_ping > 5:
                         yield ": ping\n\n"
                         last_ping = time.time()
         except GeneratorExit:
@@ -1857,12 +2844,13 @@ def ws_terminal(ws, hid):
     idle_timeout = max(30, int(term_cfg.get("idle_timeout_sec", 900)))
     max_seconds = max(60, int(term_cfg.get("max_seconds", 14400)))
     last_seen = started_at = time.time()
-    print(f"[ws-term] connect host={hid} user={u['username']} {cols}x{rows} read_only={read_only}", flush=True)
+    app.logger.info("[ws-term] 连接 host=%s user=%s %sx%s read_only=%s",
+                    hid, u["username"], cols, rows, read_only)
     try:
         sess = terminal.TerminalSession(hid, cols, rows)
     except Exception as e:
-        print(f"[ws-term] session failed: {type(e).__name__}: {e}", flush=True)
-        traceback.print_exc()
+        app.logger.warning("[ws-term] 会话建立失败: %s: %s", type(e).__name__, e)
+        app.logger.exception("终端会话异常")
         try:
             ws.send(json.dumps({"type": "error", "message": crypto.redact(str(e))}, ensure_ascii=False))
         except Exception:
@@ -1875,7 +2863,7 @@ def ws_terminal(ws, hid):
                             "cols": sess.cols, "rows": sess.rows,
                             "read_only": read_only}, ensure_ascii=False))
     except Exception as e:
-        print(f"[ws-term] ready send failed: {type(e).__name__}: {e}", flush=True)
+        app.logger.warning("[ws-term] ready 帧发送失败: %s: %s", type(e).__name__, e)
         sess.close()
         return
 
@@ -1981,9 +2969,9 @@ def ws_terminal(ws, hid):
                 sess.send(msg)
     except Exception as e:
         reason = f"loop crashed: {type(e).__name__}: {e}"
-        traceback.print_exc()
+        app.logger.exception("终端会话异常")
     finally:
-        print(f"[ws-term] closed host={hid} ({reason})", flush=True)
+        app.logger.info("[ws-term] 关闭 host=%s (%s)", hid, reason)
         if rec is not None:
             try:
                 rec.stop("会话结束")
@@ -2003,7 +2991,10 @@ def api_extract():
     try:
         text = extract.extract_bytes(f.filename, f.read())
     except extract.ExtractError as e:
-        return jsonify({"error": crypto.redact(str(e))}), 400
+        msg = crypto.redact(str(e))
+        # 类型/内容不认 → 415；其余（太大、抽不出字）→ 400
+        code = 415 if ("不支持的文件类型" in msg or "不是有效" in msg) else 400
+        return jsonify({"error": msg}), code
     return jsonify({"text": text, "name": f.filename, "chars": len(text)})
 
 
@@ -2142,7 +3133,7 @@ def api_host_processes(hid):
         return jsonify({"ok": True, "processes": _scan_python_processes(host),
                         "scanned_at": db.now()})
     except Exception as e:
-        return jsonify({"ok": False, "error": crypto.redact(str(e)), "processes": []}), 200
+        return _fail(crypto.redact(str(e)), 502, processes=[])
 
 
 @api_bp.post("/api/terminal/<int:hid>/ticket")
@@ -2166,7 +3157,7 @@ def api_terminal_stats(hid):
         info = ssh_runner.system_stats(host)
         return jsonify({"ok": True, "stats": info, "collected_at": db.now()})
     except Exception as e:
-        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+        return _fail(crypto.redact(str(e)), 502)
 
 
 @api_bp.get("/api/terminal/<int:hid>/experiments")
@@ -2199,7 +3190,7 @@ def api_run_log(rid):
         text, new_offset, size, exists = ssh_runner.tail_log(
             host, run.get("remote_dir") or "", name, offset)
     except Exception as e:
-        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+        return _fail(crypto.redact(str(e)), 502)
     return jsonify({
         "ok": True, "text": text, "offset": new_offset, "size": size, "exists": exists,
         "run": {"id": run["id"], "status": run["status"], "experiment_id": run["experiment_id"],
@@ -2215,7 +3206,7 @@ def api_terminal_gpu_processes(hid):
     try:
         res = ssh_runner.gpu_processes(host)
     except Exception as e:
-        return jsonify({"ok": False, "gpus": [], "error": crypto.redact(str(e))}), 200
+        return _fail(crypto.redact(str(e)), 502, gpus=[])
     return jsonify(res)
 
 
@@ -2229,7 +3220,7 @@ def api_env_snapshot_create(hid):
     try:
         facts = ssh_runner.env_facts(host)
     except Exception as e:
-        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+        return _fail(crypto.redact(str(e)), 502)
     label = str(body.get("label") or "").strip()[:80] or time.strftime("%Y-%m-%d %H:%M")
     sid = db.add_env_snapshot(
         hid, u["id"], experiment_id=body.get("experiment_id"), run_id=body.get("run_id"),
@@ -2373,9 +3364,9 @@ def api_forwards_create(hid):
             local_port=body.get("local_port") or 0,
             uid=u["id"])
     except portforward.ForwardError as e:
-        return jsonify({"ok": False, "error": str(e)}), 200
+        return _fail(str(e), 502)
     except Exception as e:
-        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+        return _fail(crypto.redact(str(e)), 502)
     return jsonify({"ok": True, "item": info})
 
 
@@ -2387,9 +3378,9 @@ def api_forwards_probe(hid, fid):
     try:
         info = portforward.manager().probe(fid, uid=u["id"])
     except portforward.ForwardError as e:
-        return jsonify({"ok": False, "error": str(e)}), 200
+        return _fail(str(e), 502)
     except Exception as e:
-        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+        return _fail(crypto.redact(str(e)), 502)
     return jsonify({"ok": True, "item": info})
 
 
@@ -2400,7 +3391,7 @@ def api_forwards_stop(hid, fid):
     try:
         portforward.manager().stop(fid, u["id"])
     except portforward.ForwardError as e:
-        return jsonify({"ok": False, "error": str(e)}), 200
+        return _fail(str(e), 502)
     return jsonify({"ok": True})
 
 
@@ -2418,16 +3409,16 @@ def api_terminal_ask_command(hid):
     if len(question) > 1000:
         return jsonify({"ok": False, "error": "问题太长了，精简到 1000 字以内"}), 400
     if not term_ask.ready():
-        return jsonify({"ok": False, "need_llm": True,
-                        "error": "还没有配置模型 API Key（主模型或卡卡），先到「设置」里填一个再问"}), 200
+        return _fail("还没有配置模型 API Key（主模型或卡卡），先到「设置」里填一个再问",
+                     400, need_llm=True)
     host = db.get_host(hid, include_secrets=True)
     ctx = body.get("context") if isinstance(body.get("context"), dict) else None
     try:
         res = term_ask.ask(question, host=host, context=ctx)
     except llm.LLMError as e:
-        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+        return _fail(crypto.redact(str(e)), 502)
     except Exception as e:
-        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+        return _fail(crypto.redact(str(e)), 502)
     _record_llm_usage("terminal_ask", None)
     return jsonify({"ok": True, **res})
 
@@ -2456,7 +3447,8 @@ def api_term_recording_text(rid):
         hits = [{"line": i, "text": ln[:400]}
                 for i, ln in enumerate(text.splitlines(), 1) if q in ln.lower()]
         return jsonify({"ok": True, "q": q, "hits": hits[:200], "total": len(hits)})
-    return jsonify({"ok": True, "text": text[-400000:]})
+    _max_file, _preview, log_tail = _term_limits()
+    return jsonify({"ok": True, "text": text[-log_tail:]})
 
 
 @api_bp.get("/api/terminal/recordings/<int:rid>/download")
@@ -2494,6 +3486,9 @@ def api_terminal_upload(hid):
     """
     own_host_or_404(hid)
     host = db.get_host(hid, include_secrets=True)
+    # 终端上传放宽到单批 512MB：用 per-request 上限，不改全局配置，
+    # 避免并发请求期间其他上传也被一并放宽（原实现改全局 + finally 改回，存在竞态）
+    request.max_content_length = 512 * 1024 * 1024
     files = [f for f in request.files.getlist("file") if f and f.filename]
     if not files:
         return jsonify({"ok": False, "error": "没有选择文件"}), 400
@@ -2507,8 +3502,6 @@ def api_terminal_upload(hid):
     uploaded = []
     tmp_paths = []
     try:
-        # 终端文件上传放宽到单批 512MB
-        app.config["MAX_CONTENT_LENGTH"] = 512 * 1024 * 1024
         client = ssh_runner.get_cached_client(host)
         sftp = client.open_sftp()
         try:
@@ -2534,9 +3527,8 @@ def api_terminal_upload(hid):
             sftp.close()
         return jsonify({"ok": True, "files": uploaded, "dir": remote_dir})
     except Exception as e:
-        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+        return _fail(crypto.redact(str(e)), 502)
     finally:
-        app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024
         for p in tmp_paths:
             try:
                 os.remove(p)
@@ -2545,6 +3537,15 @@ def api_terminal_upload(hid):
 
 
 # ---------------- 终端侧边栏：文件浏览器 / 进程管理（T-01~T-03） ----------------
+def _term_write_allowed(hid):
+    """文件查看模式的「允许改文件」开关，按主机记在会话里，默认关闭。
+
+    关闭时只读：下载、上传、在终端打开所在目录都还能用；删除与改内容必须显式开启，
+    免得误点把远端代码改坏。开关状态放在服务端会话里，前端绕不过去。
+    """
+    return bool(session.get("term_file_rw_%d" % hid))
+
+
 def _term_resolve_path(client, sftp, subdir):
     """把相对子目录安全解析为 home 下的绝对路径，防止 .. / 符号链接穿越。
 
@@ -2573,6 +3574,37 @@ def _term_safe_name(name):
     return n if n and n not in (".", "..") else None
 
 
+def _term_limits():
+    """T18：终端相关阈值统一从 config 读取，改配置即可生效。"""
+    c = (config.load_config().get("terminal") or {})
+    max_file = int(c.get("max_file_bytes") or 2097152)
+    preview = int(c.get("preview_bytes") or 5242880)
+    log_tail = int(c.get("log_tail_chars") or 400000)
+    return max_file, preview, log_tail
+
+
+def _fmt_size(n):
+    """人类可读体积，用于错误提示与配置保持一致（如 2MB / 512KB）。"""
+    n = int(n or 0)
+    if n >= 1024 * 1024:
+        v = n / (1024 * 1024)
+        return f"{v:.0f}MB" if v >= 10 or v == int(v) else f"{v:.1f}MB"
+    if n >= 1024:
+        return f"{n // 1024}KB"
+    return f"{n}B"
+
+
+def _fail(error, status=400, **extra):
+    """T7：失败响应使用真实 HTTP 状态码。
+
+    `ok: False` 字段保留做兼容（老前端只看 body），新前端 `api()` 会按状态码抛错。
+    502 = 远端/SSH/LLM 调用失败；400/413/403/409 = 参数、体积、开关、状态冲突。
+    """
+    payload = {"ok": False, "error": error}
+    payload.update(extra)
+    return jsonify(payload), status
+
+
 @api_bp.get("/api/terminal/<int:hid>/files")
 def api_terminal_files(hid):
     """列目录；path 相对主目录，空为主目录。"""
@@ -2598,15 +3630,127 @@ def api_terminal_files(hid):
                 "mtime": int(attr.st_mtime or 0),
             })
         entries.sort(key=lambda x: (not x["dir"], x["name"].lower()))
-        return jsonify({"ok": True, "home": home, "path": target, "entries": entries})
+        return jsonify({"ok": True, "home": home, "path": target, "entries": entries,
+                        "allow_write": _term_write_allowed(hid)})
     except Exception as e:
-        return jsonify({"ok": False, "error": crypto.redact(str(e)), "entries": []}), 200
+        return _fail(crypto.redact(str(e)), 502, entries=[])
     finally:
         if sftp:
             try:
                 sftp.close()
             except Exception:
                 pass
+
+
+# ---------------- F23 终端智能体 ----------------
+# 状态机全在后端：前端只负责把「执行/拒绝/跳过」三个决定送上来，
+# 它拿不到任何「直接执行」的入口（没有提交命令的接口）。
+
+def _agent_fail(msg, code):
+    """_fail 返回 (Response, status) 元组；智能体这里统一成单个 Response，
+    调用方才能直接读 status_code（审计只在 200 时写）。"""
+    resp, status = _fail(msg, code)
+    resp.status_code = status
+    return resp
+
+
+def _agent_reply(fn):
+    """把 term_agent 的异常收敛成 HTTP 语义。
+
+    409 特别重要：重复点击、两个标签页同时点，都靠它给出「已经处理过」。
+    """
+    try:
+        return jsonify({"ok": True, "data": fn()})
+    except LookupError as e:
+        return _agent_fail(str(e), 404)
+    except PermissionError as e:
+        return _agent_fail(str(e), 403)
+    except term_agent.StateError as e:
+        return _agent_fail(str(e), 409)
+    except (ValueError, RuntimeError) as e:
+        return _agent_fail(crypto.redact(str(e)), 400)
+    except Exception as e:
+        return _agent_fail(crypto.redact("智能体出错：%s" % e), 502)
+
+
+@api_bp.get("/api/terminal/<int:hid>/agent/tasks")
+def api_agent_tasks(hid):
+    own_host_or_404(hid)
+    limit = min(max(request.args.get("limit", type=int) or 20, 1), 50)
+    return jsonify({
+        "ok": True,
+        "tasks": db.list_agent_tasks(hid, limit=limit),
+        "ready": term_agent.ready(),
+        "allow_write": _term_write_allowed(hid),
+    })
+
+
+@api_bp.post("/api/terminal/<int:hid>/agent/tasks")
+def api_agent_task_create(hid):
+    own_host_or_404(hid)
+    body = request.get_json(silent=True) or {}
+    uid = config.current_uid()
+    # 只读观察模式（/terminal/<hid>/observe）没有服务端会话标记，由前端 READ_ONLY
+    # 拦住「交给智能体」入口；后端真正的硬闸门是每一步都必须人工 approve。
+    return _agent_reply(lambda: term_agent.create_task(
+        uid, hid, body.get("goal"), body.get("cwd") or ""))
+
+
+@api_bp.get("/api/terminal/<int:hid>/agent/tasks/<int:tid>")
+def api_agent_task_detail(hid, tid):
+    own_host_or_404(hid)
+    uid = config.current_uid()
+
+    def load():
+        data = term_agent.detail(uid, tid)
+        if data["task"]["host_id"] != hid:      # 换个 host 前缀也查不到别人的任务
+            raise LookupError("任务不存在")
+        return data
+    return _agent_reply(load)
+
+
+@api_bp.post("/api/terminal/<int:hid>/agent/tasks/<int:tid>/cancel")
+def api_agent_task_cancel(hid, tid):
+    own_host_or_404(hid)
+    uid = config.current_uid()
+
+    def run():
+        task = db.get_agent_task(tid, uid)
+        if not task or task["host_id"] != hid:
+            raise LookupError("任务不存在")
+        return term_agent.cancel(uid, tid)
+    return _agent_reply(run)
+
+
+@api_bp.post("/api/terminal/<int:hid>/agent/steps/<int:sid>/<any(approve,reject,skip):act>")
+def api_agent_step_decide(hid, sid, act):
+    own_host_or_404(hid)
+    uid = config.current_uid()
+    body = request.get_json(silent=True) or {}
+    note = body.get("note") or ""
+
+    def decide():
+        step = db.get_agent_step(sid)
+        if not step:
+            raise LookupError("步骤不存在")
+        task = db.get_agent_task(step["task_id"], uid)
+        if not task or task["host_id"] != hid:
+            raise LookupError("步骤不存在")
+        fn = {"approve": term_agent.approve,
+              "reject": term_agent.reject,
+              "skip": term_agent.skip}[act]
+        return fn(uid, sid, note)
+
+    res = _agent_reply(decide)
+    # 三态决定都留痕：谁、对哪条命令、做了什么决定
+    if res.status_code == 200:
+        try:
+            db.add_audit(0, "agent", "agent_step_" + act,
+                         detail={"step_id": sid, "note": note[:120]},
+                         actor="web", uid=uid)
+        except Exception:
+            pass
+    return res
 
 
 @api_bp.get("/api/terminal/<int:hid>/files/preview")
@@ -2626,9 +3770,10 @@ def api_terminal_file_preview(hid):
         home, target = _term_resolve_path(client, sftp, subdir)
         st = sftp.stat(target)
         if stat_is_dir(st):
-            return jsonify({"ok": False, "error": "这是一个目录"}), 200
-        if int(st.st_size or 0) > 5 * 1024 * 1024:
-            return jsonify({"ok": False, "error": "文件超过 5MB，不预览"}), 200
+            return _fail("这是一个目录", 400)
+        _max_file, preview_bytes, _log_tail = _term_limits()
+        if int(st.st_size or 0) > preview_bytes:
+            return _fail(f"文件超过 {_fmt_size(preview_bytes)}，不预览", 413)
         lines = []
         with sftp.open(target, "rb") as fh:
             for _ in range(n):
@@ -2639,7 +3784,7 @@ def api_terminal_file_preview(hid):
         return jsonify({"ok": True, "lines": lines, "path": target,
                         "truncated": len(lines) >= n})
     except Exception as e:
-        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+        return _fail(crypto.redact(str(e)), 502)
     finally:
         if sftp:
             try:
@@ -2667,7 +3812,7 @@ def api_terminal_file_download(hid):
         home, target = _term_resolve_path(client, sftp, subdir)
         st = sftp.stat(target)
         if stat_is_dir(st):
-            return jsonify({"ok": False, "error": "不能下载目录"}), 200
+            return _fail("不能下载目录", 400)
         name = _term_safe_name(target.split("/")[-1]) or "download"
         try:
             from urllib.parse import quote as _quote
@@ -2700,18 +3845,102 @@ def api_terminal_file_download(hid):
                 sftp.close()
             except Exception:
                 pass
-        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+        return _fail(crypto.redact(str(e)), 502)
+
+
+@api_bp.post("/api/terminal/<int:hid>/file-ops")
+def api_terminal_file_ops(hid):
+    """开关文件查看模式的「允许改文件」；关闭时只能下载 / 上传 / 在终端打开目录。"""
+    own_host_or_404(hid)
+    body = request.get_json(silent=True) or {}
+    allow = bool(body.get("allow"))
+    session["term_file_rw_%d" % hid] = allow
+    return jsonify({"ok": True, "allow": allow})
+
+
+@api_bp.get("/api/terminal/<int:hid>/files/raw")
+def api_terminal_file_raw(hid):
+    """读取完整文本内容（编辑用）；上限由 config.terminal.max_file_bytes 决定。"""
+    own_host_or_404(hid)
+    host = db.get_host(hid, include_secrets=True)
+    max_file, _preview, _log_tail = _term_limits()
+    sftp = None
+    try:
+        client = ssh_runner.get_cached_client(host)
+        sftp = client.open_sftp()
+        home, target = _term_resolve_path(client, sftp, request.args.get("path", ""))
+        st = sftp.stat(target)
+        if stat_is_dir(st):
+            return _fail("这是一个目录", 400)
+        if int(st.st_size or 0) > max_file:
+            return _fail(f"文件超过 {_fmt_size(max_file)}，请在命令行里编辑", 413)
+        with sftp.open(target, "rb") as fh:
+            data = fh.read()
+        return jsonify({"ok": True, "text": data.decode("utf-8", "replace"),
+                        "path": target, "size": len(data)})
+    except Exception as e:
+        return _fail(crypto.redact(str(e)), 502)
+    finally:
+        if sftp:
+            try:
+                sftp.close()
+            except Exception:
+                pass
+
+
+@api_bp.post("/api/terminal/<int:hid>/files/write")
+def api_terminal_file_write(hid):
+    """覆盖写入远程文本文件；必须先开启「允许改文件」。保留原权限位。"""
+    own_host_or_404(hid)
+    if not _term_write_allowed(hid):
+        return _fail("文件操作已关闭，先开启再编辑", 403)
+    host = db.get_host(hid, include_secrets=True)
+    max_file, _preview, _log_tail = _term_limits()
+    body = request.get_json(silent=True) or {}
+    text = body.get("content")
+    if not isinstance(text, str):
+        return _fail("内容不合法", 400)
+    data = text.encode("utf-8")
+    if len(data) > max_file:
+        return _fail(f"内容超过 {_fmt_size(max_file)}，请在命令行里编辑", 413)
+    sftp = None
+    try:
+        client = ssh_runner.get_cached_client(host)
+        sftp = client.open_sftp()
+        home, target = _term_resolve_path(client, sftp, body.get("path", ""))
+        st = sftp.stat(target)
+        if stat_is_dir(st):
+            return _fail("这是一个目录", 400)
+        mode = int(getattr(st, "st_mode", 0) or 0) & 0o7777
+        with sftp.open(target, "wb") as fh:
+            fh.write(data)
+        if mode:
+            try:
+                sftp.chmod(target, mode)
+            except Exception:
+                pass
+        return jsonify({"ok": True, "path": target, "bytes": len(data), "mode": mode})
+    except Exception as e:
+        return _fail(crypto.redact(str(e)), 502)
+    finally:
+        if sftp:
+            try:
+                sftp.close()
+            except Exception:
+                pass
 
 
 @api_bp.post("/api/terminal/<int:hid>/files/rename")
 def api_terminal_file_rename(hid):
     """重命名文件或目录；new_name 不含路径分隔符。"""
     own_host_or_404(hid)
+    if not _term_write_allowed(hid):
+        return _fail("文件操作已关闭，先开启再重命名", 403)
     host = db.get_host(hid, include_secrets=True)
     body = request.get_json(silent=True) or {}
     new_name = _term_safe_name(body.get("new_name"))
     if not new_name:
-        return jsonify({"ok": False, "error": "新文件名不合法"}), 200
+        return _fail("新文件名不合法", 400)
     sftp = None
     try:
         client = ssh_runner.get_cached_client(host)
@@ -2724,7 +3953,7 @@ def api_terminal_file_rename(hid):
         sftp.rename(target, dest)
         return jsonify({"ok": True, "path": dest})
     except Exception as e:
-        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+        return _fail(crypto.redact(str(e)), 502)
     finally:
         if sftp:
             try:
@@ -2737,6 +3966,8 @@ def api_terminal_file_rename(hid):
 def api_terminal_file_delete(hid):
     """删除文件或空目录（目录需 recursive=true 才递归）。"""
     own_host_or_404(hid)
+    if not _term_write_allowed(hid):
+        return _fail("文件操作已关闭，先开启再删除", 403)
     host = db.get_host(hid, include_secrets=True)
     subdir = request.args.get("path", "")
     recursive = request.args.get("recursive", "0") in ("1", "true", "yes")
@@ -2746,7 +3977,7 @@ def api_terminal_file_delete(hid):
         sftp = client.open_sftp()
         home, target = _term_resolve_path(client, sftp, subdir)
         if target == home or target.rstrip("/") == home.rstrip("/"):
-            return jsonify({"ok": False, "error": "不能删除主目录本身"}), 200
+            return _fail("不能删除主目录本身", 400)
         st = sftp.stat(target)
         if stat_is_dir(st):
             if recursive:
@@ -2758,7 +3989,7 @@ def api_terminal_file_delete(hid):
             sftp.remove(target)
         return jsonify({"ok": True})
     except Exception as e:
-        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+        return _fail(crypto.redact(str(e)), 502)
     finally:
         if sftp:
             try:
@@ -2776,15 +4007,15 @@ def api_terminal_process_kill(hid):
     pid = str(body.get("pid", "")).strip()
     confirm = str(body.get("confirm", "")).strip()
     if not pid.isdigit() or confirm != pid:
-        return jsonify({"ok": False, "error": "PID 确认不一致"}), 200
+        return _fail("PID 确认不一致", 409)
     try:
         client = ssh_runner.get_cached_client(host)
         code, out, err = ssh_runner.run(client, "kill -TERM " + pid, timeout=10)
         if code != 0:
-            return jsonify({"ok": False, "error": (err or "终止失败").strip()}), 200
+            return _fail((err or "终止失败").strip(), 502)
         return jsonify({"ok": True, "pid": pid})
     except Exception as e:
-        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+        return _fail(crypto.redact(str(e)), 502)
 
 
 @api_bp.post("/api/hosts")
@@ -2797,6 +4028,12 @@ def api_add_host():
         return jsonify({"error": "使用密钥登录需要填写私钥路径"}), 400
     if d.get("auth_type") != "key" and not d.get("password"):
         return jsonify({"error": "使用密码登录需要填写密码"}), 400
+    try:
+        price = float(d.get("gpu_price_per_hour") or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "GPU 单价需为数字"}), 400
+    if price < 0:
+        return jsonify({"error": "GPU 单价不能为负"}), 400
     hid = db.add_host(d)
     return jsonify({"id": hid})
 
@@ -2808,6 +4045,16 @@ def api_del_host(hid):
     return jsonify({"ok": True})
 
 
+@api_bp.post("/api/hosts/<int:hid>/price")
+def api_host_price(hid):
+    """F14：设置单卡单价，成本核算的输入。"""
+    own_host_or_404(hid)
+    d = request.get_json(force=True) or {}
+    if not db.set_host_price(hid, d.get("price")):
+        return jsonify({"error": "单价需为不小于 0 的数字"}), 400
+    return jsonify({"ok": True, "price": float(d.get("price"))})
+
+
 @api_bp.post("/api/hosts/<int:hid>/test")
 def api_test_host(hid):
     own_host_or_404(hid)
@@ -2816,7 +4063,7 @@ def api_test_host(hid):
         info = ssh_runner.test_connection(host)
         return jsonify({"ok": True, "info": info})
     except Exception as e:
-        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+        return _fail(crypto.redact(str(e)), 502)
 
 
 # ---------------- GitHub 集成 ----------------
@@ -2888,7 +4135,7 @@ def api_github_test():
         login, repo = github.check_repo_access(token, repo)
         return jsonify({"ok": True, "login": login, "repo": repo})
     except RuntimeError as e:
-        return jsonify({"ok": False, "error": str(e)}), 200
+        return _fail(str(e), 502)
 
 
 @api_bp.delete("/api/github/configs/<int:rid>")
@@ -3062,9 +4309,15 @@ def api_share_comment(token):
         return jsonify({"error": "链接已过期"}), 410
     if share["max_views"] and share["views"] >= share["max_views"]:
         return jsonify({"error": "访问次数已用完"}), 410
-    if not auth.verify_share_password(request.args.get("p", ""),
-                                       share["salt"], share["password_hash"]):
+    pwd_state = _share_pwd_state(share, request.args.get("p", ""))
+    if pwd_state == "locked":
+        return jsonify({"error": "密码错误次数过多，锁定 10 分钟"}), 429
+    if pwd_state != "ok":
         return jsonify({"error": "访问密码错误"}), 403
+    # T5：同一 IP + 同一分享链接，1 分钟最多 10 条批注
+    wait = _rate_hit(_rate_key("share_comment", share["id"]), 10, 60)
+    if wait:
+        return _too_many(wait, "批注太频繁")
     d = request.get_json(force=True) or {}
     content = str(d.get("content") or "").strip()
     if not content or len(content) > 2000:
@@ -3080,6 +4333,32 @@ def api_share_comment(token):
 
 
 # ---------------- 设置 ----------------
+
+@api_bp.post("/api/client-error")
+def api_client_error():
+    """T26：前端未捕获错误上报；只落摘要（不存完整堆栈），按 IP 限流防风暴。"""
+    wait = _rate_hit(_rate_key("client_error"), 20, 60)
+    if wait:
+        return _too_many(wait, "上报过于频繁")
+    d = request.get_json(silent=True) or {}
+    msg = str(d.get("message") or "").strip()[:300]
+    if not msg:
+        return jsonify({"error": "message 不能为空"}), 400
+    detail = {
+        "url": str(d.get("url") or "")[:300],
+        "request_id": str(d.get("request_id") or "")[:64],
+        "stack": str(d.get("stack") or "")[:1200],
+        "kind": str(d.get("kind") or "")[:32],
+    }
+    user = auth.current_user()
+    try:
+        db.add_audit(0, "client_error", msg, detail,
+                     uid=(user or {}).get("id"))
+    except Exception:
+        # 指标性上报失败不影响前端，只留服务端日志
+        app.logger.warning("[client-error] %s %s", msg, detail.get("url"))
+    return jsonify({"ok": True})
+
 
 @api_bp.get("/api/settings")
 def api_get_settings():
@@ -3101,9 +4380,15 @@ def api_save_settings():
     if llm_d:
         cur = config.load_config()["llm"]
         patch["llm"] = {}
-        for k in ("base_url", "model"):
-            if k in llm_d and llm_d[k] is not None:
-                patch["llm"][k] = llm_d[k].strip()
+        if llm_d.get("base_url") is not None:
+            url, err = presets.normalize_base_url(llm_d.get("base_url"))
+            if err:
+                return jsonify({"error": err}), 400
+            patch["llm"]["base_url"] = url
+        if "provider" in llm_d:
+            patch["llm"]["provider"] = str(llm_d["provider"] or "").strip()[:40]
+        if llm_d.get("model") is not None:
+            patch["llm"]["model"] = str(llm_d["model"]).strip()
         if "temperature" in llm_d:
             patch["llm"]["temperature"] = float(llm_d["temperature"])
         if "timeout" in llm_d:
@@ -3131,9 +4416,15 @@ def api_save_settings():
     if kaka_d:
         cur_kaka = (config.load_config().get("kaka") or {})
         patch["kaka"] = {}
-        for k in ("model", "base_url"):
-            if k in kaka_d:
-                patch["kaka"][k] = str(kaka_d[k] or "").strip()
+        if "model" in kaka_d:
+            patch["kaka"]["model"] = str(kaka_d["model"] or "").strip()
+        if "base_url" in kaka_d:
+            kb = str(kaka_d["base_url"] or "").strip()
+            if kb:
+                kb, err = presets.normalize_base_url(kb)
+                if err:
+                    return jsonify({"error": "卡卡" + err}), 400
+            patch["kaka"]["base_url"] = kb
         if "api_key" in kaka_d:
             key = str(kaka_d["api_key"] or "").strip()
             if key and "*" not in key:
@@ -3299,19 +4590,47 @@ def api_test_notify():
         payload = notify._payload("finished", "测试通知", "这是一条来自科研实验助手的测试消息。", "")
         r = requests.post(url, json=payload, timeout=8)
         if r.status_code >= 400:
-            return jsonify({"ok": False, "error": f"Webhook 返回 HTTP {r.status_code}"}), 200
+            return _fail(f"Webhook 返回 HTTP {r.status_code}", 502)
         return jsonify({"ok": True})
     except Exception as e:
-        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+        return _fail(crypto.redact(str(e)), 502)
+
+
+def _llm_error_hint(msg):
+    """把底层网络错误翻译成「下一步该检查什么」，省得用户对着 Connection refused 猜。"""
+    low = str(msg or "").lower()
+    if "connection refused" in low or "newconnectionerror" in low or "connectionerror" in low:
+        return "（连接被拒：确认模型服务已启动，且填的地址与端口本机可达）"
+    if "timed out" in low or "timeout" in low:
+        return "（超时：多为防火墙 / 安全组未放行，或地址填到了外网但端口不通）"
+    if "401" in low or "403" in low:
+        return "（鉴权失败：检查 API Key；本地服务若未开启鉴权请留空）"
+    if "502" in low or "503" in low or "504" in low:
+        return "（上游 5xx：反向代理没连上后端；填本机地址时会自动绕过系统代理）"
+    if "404" in low:
+        return "（404：接口地址多半少写或多写了 /v1，只填到 /v1 这一层即可）"
+    return ""
+
+
+@api_bp.get("/api/llm/presets")
+def api_llm_presets():
+    """模型厂商预设：设置页下拉、地址回显、本地服务一键填入都以此为准。"""
+    cur = config.load_config().get("llm") or {}
+    current = cur.get("provider") or presets.guess_provider(cur.get("base_url"))
+    return jsonify({"providers": presets.PROVIDERS,
+                    "local_services": presets.LOCAL_SERVICES,
+                    "current": current})
 
 
 @api_bp.post("/api/llm/test")
 def api_test_llm():
     try:
-        r = llm.chat([{"role": "user", "content": "只回复两个字：可用"}], max_tokens=16, temperature=0)
+        r = llm.chat([{"role": "user", "content": "只回复两个字：可用"}], max_tokens=16,
+                     temperature=0, fast=True)
         return jsonify({"ok": True, "reply": r.strip()[:50]})
     except Exception as e:
-        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+        msg = crypto.redact(str(e))
+        return _fail(msg + _llm_error_hint(msg), 502)
 
 
 @api_bp.post("/api/kaka/ask")
@@ -3326,7 +4645,8 @@ def api_kaka_chat():
     d = request.get_json(force=True) or {}
     return jsonify(kaka.chat(g._auth_user["id"], d.get("message"), d.get("scope") or "global",
                              conversation_id=d.get("conversation_id"),
-                             skill_keys=d.get("skill_keys")))
+                             skill_keys=d.get("skill_keys"),
+                             extra_context=d.get("context")))
 
 
 @api_bp.get("/api/kaka/history")
@@ -3349,14 +4669,14 @@ def api_kaka_history_clear():
 def api_test_kaka():
     cfg = kaka._llm_cfg()
     if not cfg.get("api_key"):
-        return jsonify({"ok": False, "error": "卡卡没有可用 Key：填写卡卡专用 Key，或留空跟随主模型"})
+        return _fail("卡卡没有可用 Key：填写卡卡专用 Key，或留空跟随主模型", 400)
     try:
         r = llm.chat([{"role": "user", "content": "只回复两个字：可用"}],
                      system="你是科研助手卡卡，现在测试连通性。",
                      cfg_override=cfg, max_tokens=256, temperature=0)
         return jsonify({"ok": True, "reply": r.strip()[:50], "model": cfg["model"]})
     except Exception as e:
-        return jsonify({"ok": False, "error": crypto.redact(str(e))}), 200
+        return _fail(crypto.redact(str(e)), 502)
 
 
 # ---------------- 55 卡卡技能配置 ----------------
@@ -3420,7 +4740,9 @@ def api_kaka_skill_hub_install():
 @api_bp.get("/api/kaka/rsi/config")
 def api_rsi_config():
     from core import kaka_advanced as ka
-    return jsonify(ka.rsi_config(uid=g._auth_user["id"]))
+    out = ka.rsi_config(uid=g._auth_user["id"])
+    out["applied"] = ka.applied_rules(uid=g._auth_user["id"])
+    return jsonify(out)
 
 
 @api_bp.post("/api/kaka/rsi/config")
@@ -3468,9 +4790,10 @@ def api_kaka_message_feedback(mid):
     if not db.update_kaka_message_meta(mid, {"feedback": fb}, uid=g._auth_user["id"]):
         return jsonify({"error": "消息不存在或无权限"}), 404
     m = db.get_kaka_message(mid, uid=g._auth_user["id"])
-    ka.record_experience("answer", context=(m.get("content") or "")[:120],
-                         feedback=fb, outcome="user_feedback", uid=g._auth_user["id"])
-    return jsonify({"ok": True})
+    # 覆盖该回答已有的经验行（先 none 后 useful），避免同一回答被计两次
+    ka.record_feedback(mid, fb, context=(m.get("content") or "")[:120],
+                       uid=g._auth_user["id"])
+    return jsonify({"ok": True, "applied_count": len(ka.applied_rules(uid=g._auth_user["id"]))})
 
 
 # ---------------- 57 上下文可视化 ----------------
@@ -3658,6 +4981,41 @@ def api_project_dataset_add(pid):
     return jsonify({"ok": True, "id": did})
 
 
+@api_bp.post("/api/projects/<int:pid>/datasets/<int:did>/stats")
+def api_project_dataset_stats(pid, did):
+    """F18：登记某个数据版本的数据画像（行数 / 字段缺失率 / 类别分布）。"""
+    own_project_or_404(pid, "write")
+    row = db.q1("SELECT id FROM project_datasets WHERE id=? AND project_id=?", (did, pid))
+    if not row:
+        return jsonify({"error": "数据集不存在"}), 404
+    d = request.get_json(force=True) or {}
+    sid = db.set_dataset_stats(did, pid, rows=d.get("rows") or 0,
+                               fields=d.get("fields"), classes=d.get("classes"),
+                               source=d.get("source") or "manual",
+                               uid=g._auth_user["id"])
+    st = db.dataset_stats_latest(did)
+    return jsonify({"ok": True, "id": sid, "stats": st})
+
+
+@api_bp.get("/api/projects/<int:pid>/datasets/diff")
+def api_project_dataset_diff(pid):
+    """F18：两个数据版本的 diff + 「哪些 run 跨了版本」。"""
+    own_project_or_404(pid)
+    try:
+        a = int(request.args.get("a") or 0)
+        b = int(request.args.get("b") or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "a / b 需为数据集 id"}), 400
+    if not a or not b:
+        return jsonify({"error": "请选择两个数据集版本"}), 400
+    if a == b:
+        return jsonify({"error": "请选择两个不同的版本"}), 400
+    out = db.dataset_version_diff(a, b, project_id=pid)
+    if out.get("error"):
+        return jsonify(out), 404
+    return jsonify(out)
+
+
 @api_bp.post("/api/projects/<int:pid>/datasets/collect")
 def api_project_datasets_collect(pid):
     own_project_or_404(pid, "write")
@@ -3710,12 +5068,19 @@ def api_project_gpu_resources(pid):
 def api_project_gpu_resource_add(pid):
     own_project_or_404(pid, "write")
     d = request.get_json(silent=True) or {}
+    host_id = int(d.get("host_id") or 0)
+    gpu_index = int(d.get("gpu_index") or 0)
     rid = db.add_project_gpu_resource(
-        pid, d.get("host_id") or 0, d.get("gpu_index") or 0,
+        pid, host_id, gpu_index,
         d.get("name") or "", d.get("memory_mb") or 0, d.get("note") or "",
         uid=g._auth_user["id"])
+    if rid == -1:
+        return jsonify({"error": "先选择这张卡所在的服务器"}), 400
     if not rid:
-        return jsonify({"error": "该服务器上的这个 GPU 编号已登记"}), 400
+        owner = db.gpu_resource_owner(host_id, gpu_index)
+        name = (owner or {}).get("project_name") or "其他项目"
+        return jsonify({"error": "GPU %d 已登记在项目「%s」名下，同一张卡全组只能登记一次"
+                                 % (gpu_index, name)}), 400
     return jsonify({"ok": True, "id": rid})
 
 
@@ -3755,12 +5120,24 @@ def api_project_gpu_schedule_add(pid):
     except (TypeError, ValueError):
         return jsonify({"error": "时间格式无效"}), 400
     rid = int(d.get("resource_id") or 0)
+    # F12：近 30 天爽约 ≥2 次的成员，单次预约窗口先限制在 2 小时
+    if end - start > 2 * 3600:
+        try:
+            noshow = db.gpu_noshow_count(pid, g._auth_user["id"], days=30)
+        except Exception:
+            noshow = 0
+        if noshow >= 2:
+            return _fail("你近 30 天有 %d 次预约未使用，单次预约暂限 2 小时" % noshow,
+                         409, max_window_sec=7200)
     conflicts = db.find_gpu_conflicts(rid, start, end)
     if conflicts:
-        return jsonify({"error": "该时段已被占用", "conflicts": conflicts}), 409
+        c0 = conflicts[0]
+        msg = "该时段已被项目「%s」的实验「%s」占用" % (
+            c0.get("project_name") or "其他项目", c0.get("experiment_title") or "实验")
+        return jsonify({"error": msg, "conflicts": conflicts}), 409
     sid = db.add_project_gpu_reservation(
         pid, rid, start, end, d.get("experiment_id") or 0, d.get("note") or "",
-        uid=g._auth_user["id"])
+        uid=g._auth_user["id"], command=d.get("command") or "")
     if not sid:
         return jsonify({"error": "资源不可用或时间无效"}), 400
     return jsonify({"ok": True, "id": sid})
@@ -3777,7 +5154,7 @@ def api_project_gpu_schedule_update(pid, sid):
                 fields[k] = float(d[k])
             except (TypeError, ValueError):
                 return jsonify({"error": "时间格式无效"}), 400
-    for k in ("experiment_id", "note", "resource_id"):
+    for k in ("experiment_id", "note", "resource_id", "command"):
         if k in d:
             fields[k] = d[k]
     if not fields:
@@ -3791,7 +5168,10 @@ def api_project_gpu_schedule_update(pid, sid):
     end = fields.get("end_at", row["end_at"])
     conflicts = db.find_gpu_conflicts(rid, start, end, exclude_id=sid)
     if conflicts:
-        return jsonify({"error": "该时段已被占用", "conflicts": conflicts}), 409
+        c0 = conflicts[0]
+        msg = "该时段已被项目「%s」的实验「%s」占用" % (
+            c0.get("project_name") or "其他项目", c0.get("experiment_title") or "实验")
+        return jsonify({"error": msg, "conflicts": conflicts}), 409
     db.update_project_gpu_reservation(sid, pid, fields, uid=g._auth_user["id"])
     return jsonify({"ok": True})
 
@@ -3803,12 +5183,109 @@ def api_project_gpu_schedule_cancel(pid, sid):
     return jsonify({"ok": True})
 
 
+@api_bp.post("/api/projects/<int:pid>/reservation-settings")
+def api_project_reservation_settings(pid):
+    """F13：项目级「预约到点自动启动」开关。"""
+    own_project_or_404(pid, "write")
+    d = request.get_json(silent=True) or {}
+    on = bool(d.get("auto_start"))
+    db.set_project_auto_start(pid, on)
+    db.add_audit(pid, "gpu", "调整预约自动启动", {"auto_start": on},
+                 decision="开启" if on else "关闭")
+    return jsonify({"ok": True, "auto_start": on})
+
+
 @api_bp.post("/api/projects/<int:pid>/gpu/remind")
 def api_project_gpu_remind(pid):
     own_project_or_404(pid, "write")
     from core import kaka
     sent = kaka.notify_idle_gpu(pid, uid=g._auth_user["id"])
     return jsonify({"ok": True, "sent": sent})
+
+
+# ---------------- 62 项目级用量与成本 ----------------
+
+@api_bp.get("/api/projects/<int:pid>/usage")
+def api_project_usage(pid):
+    own_project_or_404(pid)
+    month = (request.args.get("month") or "").strip() or None
+    return jsonify(db.project_usage(pid, month))
+
+
+# ---------------- 61 全组人员目录与项目矩阵 ----------------
+
+@api_bp.get("/api/people/directory")
+def api_people_directory():
+    items = db.people_directory(uid=g._auth_user["id"])
+    if g._auth_user.get("role") != "admin":
+        for it in items:
+            it["email"] = ""
+    return jsonify({"items": items})
+
+
+@api_bp.get("/api/people/matrix")
+def api_people_matrix():
+    return jsonify(db.user_project_matrix(uid=g._auth_user["id"]))
+
+
+# ---------------- 63 邀请链接与加入申请 ----------------
+
+@api_bp.get("/api/projects/<int:pid>/invites")
+def api_project_invites(pid):
+    own_project_or_404(pid, "manage")
+    items = db.list_project_invites(pid, uid=g._auth_user["id"])
+    for it in items:
+        it["url"] = "/invite/%s" % it["token"]
+    return jsonify({"items": items,
+                    "requests": db.list_join_requests(pid, uid=g._auth_user["id"])})
+
+
+@api_bp.post("/api/projects/<int:pid>/invites")
+def api_project_invite_create(pid):
+    own_project_or_404(pid, "manage")
+    d = request.get_json(silent=True) or {}
+    inv = db.create_project_invite(pid, d.get("role") or "viewer",
+                                   d.get("hours") or 72, d.get("max_uses") or 0,
+                                   uid=g._auth_user["id"])
+    if not inv:
+        return jsonify({"error": "邀请角色只能是 viewer 或 editor"}), 400
+    db.add_audit(0, "project", "生成邀请链接",
+                 {"project_id": int(pid), "role": inv["role"],
+                  "max_uses": int(inv.get("max_uses") or 0)}, uid=g._auth_user["id"])
+    return jsonify({"ok": True, "invite": inv, "url": "/invite/%s" % inv["token"]})
+
+
+@api_bp.delete("/api/projects/<int:pid>/invites/<int:iid>")
+def api_project_invite_revoke(pid, iid):
+    own_project_or_404(pid, "manage")
+    db.revoke_project_invite(iid, pid, uid=g._auth_user["id"])
+    db.add_audit(0, "project", "撤销邀请链接",
+                 {"project_id": int(pid), "invite_id": int(iid)}, uid=g._auth_user["id"])
+    return jsonify({"ok": True})
+
+
+@api_bp.post("/api/projects/<int:pid>/join-requests/<int:rid>")
+def api_join_request_decide(pid, rid):
+    own_project_or_404(pid, "manage")
+    d = request.get_json(silent=True) or {}
+    if not db.decide_join_request(rid, pid, bool(d.get("approve")), uid=g._auth_user["id"]):
+        return jsonify({"error": "申请不存在或已处理"}), 400
+    return jsonify({"ok": True,
+                    "requests": db.list_join_requests(pid, uid=g._auth_user["id"]),
+                    "members": db.list_project_members(pid)})
+
+
+@api_bp.post("/api/invites/<token>/apply")
+def api_invite_apply(token):
+    d = request.get_json(silent=True) or {}
+    res = db.apply_project_join(token, d.get("message") or "", uid=g._auth_user["id"])
+    if not res:
+        return jsonify({"error": "链接已失效或项目已归档"}), 404
+    if res.get("status") == "wrong_invitee":
+        return jsonify({"error": "这份邀请不是发给你的，请让受邀人本人打开"}), 403
+    db.add_audit(0, "project", "提交加入申请",
+                 {"project_id": res["project_id"], "via": "invite"}, uid=g._auth_user["id"])
+    return jsonify({"ok": True, **res})
 
 
 # ---------------- 用户管理（管理员） ----------------
@@ -3850,16 +5327,138 @@ def api_del_user(uid):
     return jsonify({"ok": True})
 
 
+def _admin_overview_with_budget(days=14):
+    """运营看板数据 + E7 月度预算。
+
+    页面首屏与 JSON 接口共用同一份结构：前端 `renderAlerts()` 首屏就靠
+    `window.__ADMIN__.budget` 画警示带，只在接口里拼 budget 会导致
+    「打开页面看不到、点一次刷新才出现」。
+    """
+    data = db.admin_overview(days)
+    try:
+        limit = float((config.load_config().get("limits") or {}).get("monthly_cost") or 0)
+    except (TypeError, ValueError):
+        limit = 0.0
+    usage = db.platform_usage()
+    cost = float(usage.get("cost") or 0)
+    data["budget"] = {
+        "month": usage.get("month") or "",
+        "limit": round(limit, 4),
+        "cost": round(cost, 4),
+        "llm_cost": float(usage.get("llm_cost") or 0),
+        "gpu_cost": float(usage.get("gpu_cost") or 0),
+        "pct": round(cost * 100 / limit, 1) if limit > 0 else 0,
+        "over": bool(limit > 0 and cost >= limit),
+        "warn": bool(limit > 0 and cost >= limit * 0.8),
+    }
+    return data
+
+
+@api_bp.get("/api/admin/overview")
+def api_admin_overview():
+    """运营看板数据：全平台用量统计（仅管理员）。"""
+    if not _require_admin():
+        return jsonify({"error": "仅管理员可查看运营数据"}), 403
+    days = request.args.get("days", default=14, type=int)
+    return jsonify(_admin_overview_with_budget(days))
+
+
+def _audit_ts(text):
+    """把 YYYY-MM-DD 解析成当天 0 点的本地时间戳；非法返回 0。"""
+    try:
+        return time.mktime(time.strptime(str(text), "%Y-%m-%d"))
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def _audit_filters():
+    """页面与 CSV 共用的筛选参数。"""
+    from_s = (request.args.get("from") or "").strip()
+    to_s = (request.args.get("to") or "").strip()
+    from_ts = _audit_ts(from_s) if from_s else 0.0
+    to_ts = (_audit_ts(to_s) + 86400) if to_s else 0.0
+    out = {
+        "user_id": request.args.get("user_id", type=int) or 0,
+        "experiment_id": request.args.get("experiment_id", type=int) or 0,
+        "action": (request.args.get("action") or "").strip()[:120],
+        "stage": (request.args.get("stage") or "").strip()[:40],
+        "keyword": (request.args.get("q") or "").strip()[:80],
+        "from_ts": from_ts,
+        "to_ts": to_ts,
+    }
+    if not from_ts and not to_ts:
+        days = request.args.get("days", default=7, type=int)
+        if days and days > 0:
+            out["from_ts"] = time.time() - days * 86400
+    return out
+
+
+def _audit_csv(items):
+    """导出用 CSV（UTF-8 BOM + CRLF），并防单元格公式注入。"""
+    def cell(v):
+        s = "" if v is None else str(v)
+        if s[:1] in ("=", "+", "-", "@", "\t", "\r"):
+            s = "'" + s
+        return '"' + s.replace('"', '""') + '"'
+
+    head = ["时间", "账号", "用户ID", "阶段", "动作", "判定", "操作者",
+            "实验", "实验ID", "运行ID", "详情"]
+    rows = [head]
+    for it in items:
+        rows.append([
+            time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(it.get("ts") or 0)),
+            it.get("username") or "", it.get("user_id") or "",
+            it.get("stage") or "", it.get("action") or "", it.get("decision") or "",
+            it.get("actor") or "", it.get("experiment_title") or "",
+            it.get("experiment_id") or "", it.get("run_id") or "",
+            json.dumps(it.get("detail") or {}, ensure_ascii=False),
+        ])
+    body = "\r\n".join(",".join(cell(c) for c in row) for row in rows)
+    return ("\ufeff" + body + "\r\n").encode("utf-8")
+
+
+@api_bp.get("/api/admin/audit")
+def api_admin_audit():
+    """E2：审计日志检索（仅管理员）。format=csv 时最多导出 2 万条。"""
+    if not _require_admin():
+        return jsonify({"error": "仅管理员可查看审计日志"}), 403
+    cond = _audit_filters()
+    if request.args.get("format") == "csv":
+        items, page = [], 1
+        while page <= 40:                 # 40 页 × 500 = 2 万条上限
+            chunk = db.list_audit(page=page, size=500, **cond)
+            items.extend(chunk["items"])
+            if page >= chunk["pages"]:
+                break
+            page += 1
+        resp = Response(_audit_csv(items), mimetype="text/csv")
+        resp.headers["Content-Disposition"] = (
+            'attachment; filename="audit-%s.csv"'
+            % time.strftime("%Y%m%d-%H%M%S"))
+        return resp
+    data = db.list_audit(page=request.args.get("page", type=int) or 1,
+                         size=request.args.get("size", type=int) or 50, **cond)
+    data["generated_at"] = time.time()
+    return jsonify(data)
+
+
 @api_bp.post("/api/users/<int:uid>/password")
 def api_user_password(uid):
     u = auth.current_user()
     if not u or (u["role"] != "admin" and u["id"] != uid):
         return jsonify({"error": "无权修改该账号密码"}), 403
+    if not db.get_user(uid):
+        return jsonify({"error": "用户不存在"}), 404
     d = request.get_json(force=True) or {}
     new_pw = d.get("password") or ""
-    if len(new_pw) < 6:
-        return jsonify({"error": "密码至少 6 位"}), 400
+    if not 6 <= len(new_pw) <= 128:
+        return jsonify({"error": "密码长度需为 6-128 位"}), 400
     db.update_user(uid, password_hash=auth.hash_password(new_pw))
+    # 管理员代办改密要留痕：谁在什么时候改了谁的密码
+    if u["id"] != uid:
+        target = db.get_user(uid) or {}
+        db.add_audit(0, "admin", "重置用户密码",
+                     {"target_uid": uid, "target": target.get("username", "")}, uid=u["id"])
     return jsonify({"ok": True})
 
 
@@ -3901,9 +5500,18 @@ def api_save_profile():
     """保存当前用户的科研档案；只接受白名单字段，防止写入敏感列。"""
     u = auth.current_user()
     d = request.get_json(force=True) or {}
-    profile = {}
+    # 合并写：只覆盖白名单字段，保留 avatar / 日历共享 / 好友备注等其它键，
+    # 否则保存一次资料会把头像标记和社交设置一起冲掉。
+    profile = dict(db.get_profile(u["id"]) or {})
     for key in _PROFILE_FIELDS:
         value = d.get(key)
+        if key == "skills":
+            # R4：技能标签允许数组或逗号串，统一规范成 ≤8 个、每个 ≤16 字
+            tags, err = social_skills.normalize(value)
+            if err:
+                return jsonify({"error": err}), 400
+            profile[key] = tags
+            continue
         if isinstance(value, (dict, list)):
             return jsonify({"error": f"{key} 字段格式不正确"}), 400
         value = str(value or "").strip()
@@ -4005,8 +5613,829 @@ def api_delete_avatar():
 
 
 # ---------------- 注册 Blueprint ----------------
-app.register_blueprint(api_bp)
+# ---------------- 功能层 F1–F12 API ----------------
 
+# F2：复现包（代码快照 + 环境 + 数据版本 + 启动命令）
+@api_bp.get("/api/runs/<int:rid>/repro")
+def api_run_repro(rid):
+    run = db.q1("SELECT * FROM runs WHERE id=?", (int(rid),))
+    if not run:
+        return _fail("运行记录不存在", 404)
+    exp = own_exp_or_404(run["experiment_id"], "read")
+    from core.integration import repro
+    env_text = run["env_json"] or ""
+    try:
+        env = json.loads(run["env_json"] or "{}")
+        if isinstance(env, dict):
+            env_text = "\n".join(f"{k}: {v}" for k, v in env.items())
+    except Exception:
+        pass
+    blob = repro.build_zip(run, exp, env_text=env_text)
+    limit = int((config.load_config().get("repro") or {}).get("max_bytes") or 20 * 1024 * 1024)
+    if len(blob) > limit:
+        return _fail("复现包过大（%s），请先清理工作区大文件" % _fmt_size(len(blob)), 413)
+    db.add_audit(exp["id"], "repro", "导出复现包",
+                 {"run_id": rid, "bytes": len(blob)}, decision="已导出", run_id=rid)
+    return Response(blob, mimetype="application/zip", headers={
+        "Content-Disposition": 'attachment; filename="%s"' % repro.bundle_name(run, exp)})
+
+
+# F15：复现包反向导入校验（绿/黄/红报告 + 重建环境脚本）
+@api_bp.post("/api/repro/inspect")
+def api_repro_inspect():
+    f = request.files.get("file")
+    if not f:
+        return _fail("请选择要校验的复现包（zip）", 400)
+    blob = f.read()
+    limit = int((config.load_config().get("repro") or {}).get("max_bytes")
+                or 20 * 1024 * 1024)
+    if len(blob) > limit:
+        return _fail("复现包过大（%s）" % _fmt_size(len(blob)), 413)
+    pid = _ids_arg(request.form.get("project_id") or request.args.get("project_id"))
+    project_datasets = None
+    if pid:
+        own_project_or_404(pid[0], "read")
+        project_datasets = {
+            (d.get("name") or "").strip().lower(): d
+            for d in db.list_project_datasets(pid[0]) if d.get("name")}
+    from core.integration import repro_check
+    try:
+        report = repro_check.inspect_zip(blob, project_datasets)
+    except ValueError as e:
+        return _fail(str(e), 400)
+    if pid:
+        db.add_audit(0, "repro", "校验复现包",
+                     {"project_id": pid[0], "level": report.get("level"),
+                      "bytes": len(blob), "filename": f.filename or ""},
+                     decision=report.get("level"))
+    return jsonify(report)
+
+
+# F3：把扫描矩阵结论写进项目群
+@api_bp.post("/api/batch/share")
+def api_batch_share():
+    d = request.get_json(force=True) or {}
+    ids = _ids_arg(d.get("ids"))
+    if not ids:
+        return _fail("请提供实验 id", 400)
+    metric = str(d.get("metric") or "").strip()
+    direction = "min" if d.get("direction") == "min" else "max"
+    if not metric:
+        return _fail("请指定对比指标", 400)
+    rows = []
+    for eid in ids:
+        exp = own_exp_or_404(eid, "read")
+        s = (stats_mod.experiment_stats(eid).get("metrics") or {}).get(metric) or {}
+        val = s.get("mean")
+        if val is None:
+            continue
+        params = json.loads(exp.get("plan_json") or "{}").get("parameter_grid") or {}
+        rows.append({"id": eid, "title": exp["title"], "value": float(val),
+                     "n": s.get("n"), "params": params})
+    if not rows:
+        return _fail("所选实验还没有 %s 的可用结果" % metric, 400)
+    rows.sort(key=lambda r: r["value"], reverse=(direction == "max"))
+    best = rows[0]
+    param_text = "，".join(f"{k}={v}" for k, v in (best["params"] or {}).items()) or "无显式参数"
+    text = ("扫描完成：%d 组，按 %s 取%s最优 → 「%s」%s = %.4g（n=%s）。%s" % (
+        len(rows), metric, "最大" if direction == "max" else "最小",
+        best["title"], metric, best["value"], best["n"] or "?", param_text))
+    try:
+        kaka._broadcast_for_exp(ids[0], "batch_result", text, uid=g._auth_user["id"])
+    except Exception:
+        pass
+    db.add_audit(ids[0], "batch", "播报扫描结果",
+                 {"best": best, "metric": metric, "rows": len(rows)}, decision="已播报")
+    return jsonify({"ok": True, "best": best, "text": text, "rows": rows})
+
+
+# F4：指标护栏 + 自动处置开关
+@api_bp.get("/api/experiments/<int:eid>/guard")
+def api_guard_get(eid):
+    own_exp_or_404(eid, "read")
+    return jsonify(db.list_guard_config(eid))
+
+
+@api_bp.post("/api/experiments/<int:eid>/guard")
+def api_guard_set(eid):
+    own_exp_or_404(eid, "write")
+    d = request.get_json(force=True) or {}
+    raw = d.get("rules")
+    if not isinstance(raw, list):
+        return _fail("rules 必须是数组", 400)
+    rules = []
+    for r in raw[:10]:
+        if not isinstance(r, dict):
+            continue
+        kind = r.get("type")
+        metric = str(r.get("metric") or "").strip()[:60]
+        if kind not in ("no_improve", "threshold", "nan") or not metric:
+            continue
+        row = {"type": kind, "metric": metric}
+        if kind == "threshold":
+            try:
+                row["value"] = float(r.get("value"))
+            except (TypeError, ValueError):
+                continue
+            row["cmp"] = r.get("cmp") if r.get("cmp") in (
+                ">", ">=", "<", "<=", "==", "!=") else ">="
+            try:
+                row["steps"] = max(1, min(50, int(r.get("steps") or 1)))
+            except (TypeError, ValueError):
+                row["steps"] = 1
+        else:
+            try:
+                row["steps"] = max(2, min(200, int(r.get("steps") or (
+                    10 if kind == "no_improve" else 5))))
+            except (TypeError, ValueError):
+                row["steps"] = 10 if kind == "no_improve" else 5
+            if kind == "no_improve":
+                row["direction"] = "min" if r.get("direction") == "min" else "max"
+                try:
+                    row["tol"] = abs(float(r.get("tol") or 0))
+                except (TypeError, ValueError):
+                    row["tol"] = 0
+        rules.append(row)
+    auto = d.get("auto_heal")
+    db.set_guard_config(eid, rules, None if auto is None else bool(auto))
+    db.add_audit(eid, "guard", "更新指标护栏",
+                 {"rules": rules, "auto_heal": None if auto is None else bool(auto)},
+                 decision="已保存")
+    return jsonify({"ok": True, "guard": db.list_guard_config(eid)})
+
+
+# F5：组间统计对比 → 写入报告（含 Holm/Bonferroni 校正）
+@api_bp.post("/api/experiments/<int:eid>/stats")
+def api_exp_stats_save(eid):
+    own_exp_or_404(eid, "read")
+    d = request.get_json(force=True) or {}
+    metric = str(d.get("metric") or "").strip()
+    groups = d.get("groups")
+    if not metric or not isinstance(groups, dict) or len(groups) < 2:
+        return _fail("需要指标名与至少两组 run", 400)
+    runs = {r["id"]: r for r in db.list_runs(eid)}
+    resolved = {}
+    for label, ids in list(groups.items())[:8]:
+        picked = [runs[i] for i in _ids_arg(ids, limit=200) if i in runs]
+        if picked:
+            resolved[str(label)[:40]] = picked
+    if len(resolved) < 2:
+        return _fail("有效分组不足两组", 400)
+    res = stats_mod.compare_many(metric, resolved,
+                                 aggregate=d.get("aggregate", "last"),
+                                 method=d.get("method") or "holm")
+    # F18：组间数据集版本不一致时，指标对比不可直接采信
+    res["data_versions"] = db.dataset_version_conflicts(resolved)
+    res["captured_at"] = db.now()
+    latest = db.latest_run(eid)
+    if latest:
+        db.update_run(latest["id"], uid=g._auth_user["id"],
+                      stats_json=json.dumps(res, ensure_ascii=False))
+        db.add_audit(eid, "stats", "统计对比写入报告",
+                     {"metric": metric, "method": res.get("method"),
+                      "groups": list(resolved)}, decision="已写入")
+        db.add_event(eid, latest["id"], "统计对比已写入报告", kind="stage")
+    return jsonify(res)
+
+
+# F6：项目看板（最近 run + 待办）
+@api_bp.get("/api/projects/<int:pid>/board")
+def api_project_board(pid):
+    own_project_or_404(pid, "read")
+    return jsonify(db.project_board(pid))
+
+
+# F7：结论知识库
+@api_bp.get("/api/projects/<int:pid>/conclusions")
+def api_conclusions(pid):
+    own_project_or_404(pid, "read")
+    return jsonify({"items": db.list_conclusions(
+        pid, search=(request.args.get("q") or "").strip(),
+        limit=int(request.args.get("limit") or 100))})
+
+
+@api_bp.post("/api/projects/<int:pid>/conclusions")
+def api_conclusion_add(pid):
+    own_project_or_404(pid, "write")
+    d = request.get_json(force=True) or {}
+    title = str(d.get("title") or "").strip()
+    if len(title) < 4:
+        return _fail("结论标题至少 4 个字", 400)
+    evidence = d.get("evidence")
+    if not isinstance(evidence, list):
+        evidence = []
+    cid = db.add_conclusion(
+        pid, title, body=d.get("body") or "", conditions=d.get("conditions") or "",
+        counterexamples=d.get("counterexamples") or "", tags=d.get("tags") or "",
+        evidence=evidence[:20],
+        source_experiment_id=int(d.get("source_experiment_id") or 0),
+        source_run_id=int(d.get("source_run_id") or 0),
+        uid=g._auth_user["id"])
+    if not cid:
+        return _fail("创建失败", 400)
+    db.add_audit(d.get("source_experiment_id") or 0, "conclusion", "沉淀结论卡",
+                 {"conclusion_id": cid, "title": title}, decision="已创建")
+    return jsonify({"ok": True, "id": cid})
+
+
+@api_bp.put("/api/projects/<int:pid>/conclusions/<int:cid>")
+def api_conclusion_update(pid, cid):
+    own_project_or_404(pid, "write")
+    d = request.get_json(force=True) or {}
+    db.update_conclusion(cid, pid, d, uid=g._auth_user["id"])
+    return jsonify({"ok": True, "item": db.get_conclusion(cid, pid)})
+
+
+@api_bp.delete("/api/projects/<int:pid>/conclusions/<int:cid>")
+def api_conclusion_delete(pid, cid):
+    own_project_or_404(pid, "write")
+    db.delete_conclusion(cid, pid, uid=g._auth_user["id"])
+    return jsonify({"ok": True})
+
+
+@api_bp.get("/api/runs/<int:rid>/conclusions")
+def api_run_conclusions(rid):
+    run = db.q1("SELECT id, experiment_id FROM runs WHERE id=?", (int(rid),))
+    if not run:
+        return _fail("运行记录不存在", 404)
+    own_exp_or_404(run["experiment_id"], "read")
+    return jsonify({"count": db.conclusion_ref_count(rid),
+                    "items": db.conclusions_referencing_run(rid)})
+
+
+# F8：项目血缘 + 下游影响
+@api_bp.get("/api/projects/<int:pid>/lineage")
+def api_project_lineage(pid):
+    own_project_or_404(pid, "read")
+    return jsonify(db.project_lineage(pid))
+
+
+# F10：通知订阅（邮件 + 个人 Webhook）
+@api_bp.get("/api/profile/notify")
+def api_notify_get():
+    return jsonify(db.get_notify_subscription())
+
+
+@api_bp.post("/api/profile/notify")
+def api_notify_set():
+    d = request.get_json(force=True) or {}
+    hook = str(d.get("webhook") or "").strip()
+    if hook and not _safe_url(hook):
+        return _fail("Webhook 必须是 http(s) 地址", 400)
+    sub = db.save_notify_subscription(d, uid=g._auth_user["id"])
+    return jsonify({"ok": True, "notify": sub})
+
+
+# F11：项目自定义模板
+@api_bp.get("/api/projects/<int:pid>/templates")
+def api_project_templates(pid):
+    own_project_or_404(pid, "read")
+    return jsonify({"items": db.list_project_templates(pid)})
+
+
+@api_bp.post("/api/projects/<int:pid>/templates")
+def api_project_template_add(pid):
+    own_project_or_404(pid, "write")
+    d = request.get_json(force=True) or {}
+    name = str(d.get("name") or "").strip()
+    if not name:
+        return _fail("请填写模板名", 400)
+    if d.get("experiment_id"):
+        exp = db.get_experiment(int(d["experiment_id"]), uid=g._auth_user["id"])
+        if not exp or int(exp.get("project_id") or 0) != int(pid):
+            return _fail("来源实验不属于该项目", 400)
+        tid = db.add_project_template(
+            pid, name, innovation=exp.get("innovation") or "",
+            plan=json.loads(exp.get("plan_json") or "{}"),
+            code=json.loads(exp.get("code_json") or "{}"),
+            criteria=json.loads(exp.get("criteria_json") or "{}"),
+            command=d.get("command") or "",
+            monthly_budget=float(exp.get("monthly_budget") or 0),
+            uid=g._auth_user["id"])
+    else:
+        tid = db.add_project_template(
+            pid, name, innovation=d.get("innovation") or "",
+            plan=d.get("plan") or {}, code=d.get("code") or {},
+            criteria=d.get("criteria") or {},
+            host_id=int(d.get("host_id") or 0), command=d.get("command") or "",
+            monthly_budget=float(d.get("monthly_budget") or 0),
+            uid=g._auth_user["id"])
+    if not tid:
+        return _fail("保存模板失败", 400)
+    return jsonify({"ok": True, "id": tid})
+
+
+@api_bp.delete("/api/projects/<int:pid>/templates/<int:tid>")
+def api_project_template_delete(pid, tid):
+    own_project_or_404(pid, "write")
+    db.delete_project_template(tid, pid, uid=g._auth_user["id"])
+    return jsonify({"ok": True})
+
+
+# F12：GPU 预约 vs 实跑对账
+@api_bp.get("/api/projects/<int:pid>/gpu/reconcile")
+def api_gpu_reconcile(pid):
+    own_project_or_404(pid, "read")
+    days = max(1, min(90, int(request.args.get("days") or 14)))
+    return jsonify(db.gpu_reconcile(pid, days=days))
+
+
+# ---- 好友 ----
+
+@api_bp.get("/api/friends")
+def api_friends_list():
+    uid = int(g._auth_user["id"])
+    return jsonify({"friends": social_friends.list_friends(uid),
+                    "pending": social_friends.pending_in(uid),
+                    "sent": social_friends.pending_out(uid),
+                    "suggested": social_friends.suggested(uid)})
+
+
+@api_bp.get("/api/friends/search")
+def api_friends_search():
+    return jsonify({"items": social_friends.search(
+        int(g._auth_user["id"]), (request.args.get("q") or "").strip(),
+        skill=(request.args.get("skill") or "").strip())})
+
+
+@api_bp.get("/api/friends/resources/<int:uid>")
+def api_friend_resources(uid):
+    """R5：好友的资源空档。默认关闭，只有对方主动开了「共享给好友」才给看。"""
+    me = int(g._auth_user["id"])
+    if me == int(uid):
+        return jsonify(social_resources.slots(me))
+    if not social_friends.are_friends(me, int(uid)):
+        return jsonify({"error": "只有好友之间才能查看资源空档"}), 403
+    if social_resources.scope_of(int(uid)) != "friends":
+        return jsonify({"error": "对方没有开放资源空档"}), 403
+    data = social_resources.slots(int(uid))
+    return jsonify(data)
+
+
+@api_bp.get("/api/profile/resource-share")
+def api_resource_share_get():
+    uid = int(g._auth_user["id"])
+    return jsonify({"scope": social_resources.scope_of(uid),
+                    "summary": social_resources.slots(uid)})
+
+
+@api_bp.put("/api/profile/resource-share")
+def api_resource_share_put():
+    uid = int(g._auth_user["id"])
+    d = request.get_json(silent=True) or {}
+    ok, err = social_resources.set_scope(uid, str(d.get("scope") or "off"))
+    if not ok:
+        return jsonify({"error": err}), 400
+    return jsonify({"ok": True, "scope": social_resources.scope_of(uid),
+                    "summary": social_resources.slots(uid)})
+
+
+@api_bp.post("/api/friends/request")
+def api_friends_request():
+    uid = int(g._auth_user["id"])
+    wait = _rate_hit("friend:req:%s" % uid, 10, 3600)
+    if wait:
+        return _too_many(wait, "好友申请太频繁")
+    d = request.get_json(silent=True) or {}
+    username = d.get("username") or ""
+    ok, payload = social_friends.request(uid, username)
+    if not ok:
+        return jsonify(payload), 400
+    peer = db.get_user_by_name(str(username).strip())
+    db.add_audit(0, "social", "好友申请",
+                 {"peer": int(peer["id"]) if peer else 0,
+                  "peer_name": (peer["username"] if peer else str(username).strip()),
+                  "result": payload.get("status") or ""}, uid=uid)
+    return jsonify(dict(payload, ok=True))
+
+
+@api_bp.post("/api/friends/<int:fid>/accept")
+@api_bp.post("/api/friends/<int:fid>/decline")
+@api_bp.post("/api/friends/<int:fid>/block")
+def api_friend_answer(fid):
+    action = request.path.rstrip("/").rsplit("/", 1)[-1]
+    uid = int(g._auth_user["id"])
+    row = db.q1("SELECT * FROM friendships WHERE id=?", (int(fid),))
+    peer = int(row["requester_id"]) if row else 0
+    ok, payload = social_friends.answer(uid, fid, action)
+    if not ok:
+        return jsonify(payload), 400
+    label = {"accept": "接受好友申请", "decline": "拒绝好友申请",
+             "block": "拉黑好友"}.get(action, "处理好友申请")
+    db.add_audit(0, "social", label, {"peer": peer, "fid": int(fid)}, uid=uid)
+    return jsonify(dict(payload, ok=True))
+
+
+@api_bp.delete("/api/friends/<int:fid>")
+def api_friend_remove(fid):
+    uid = int(g._auth_user["id"])
+    row = db.q1("SELECT * FROM friendships WHERE id=?", (int(fid),))
+    peer = 0
+    if row:
+        peer = int(row["addressee_id"]) if int(row["requester_id"]) == uid else int(row["requester_id"])
+    ok, payload = social_friends.unfriend(uid, fid)
+    if not ok:
+        return jsonify(payload), 404
+    db.add_audit(0, "social", "删除好友", {"peer": peer, "fid": int(fid)}, uid=uid)
+    return jsonify(dict(payload, ok=True))
+
+
+@api_bp.put("/api/social/settings")
+def api_social_settings():
+    """社交隐私开关：隐藏导航入口 / 允许被搜索。"""
+    uid = int(g._auth_user["id"])
+    d = request.get_json(silent=True) or {}
+    profile = dict(db.get_profile(uid) or {})
+    if "hide_friends" in d:
+        profile["hide_friends"] = bool(d.get("hide_friends"))
+    if "discoverable" in d:
+        profile["discoverable"] = "1" if d.get("discoverable") else "0"
+    db.save_profile(uid, profile)
+    return jsonify({"ok": True,
+                    "hide_friends": bool(profile.get("hide_friends")),
+                    "discoverable": str(profile.get("discoverable", "1")) != "0"})
+
+
+@api_bp.put("/api/friends/alias")
+def api_friend_alias():
+    """单向备注名：只改我自己的视图，不影响对方。"""
+    d = request.get_json(silent=True) or {}
+    other = int(d.get("uid") or 0)
+    uid = int(g._auth_user["id"])
+    if not other or not social_friends.are_friends(uid, other):
+        return jsonify({"error": "对方不是你的好友"}), 400
+    social_friends.set_alias(uid, other, d.get("alias") or "")
+    return jsonify({"ok": True})
+
+
+# ---- 私信 ----
+
+@api_bp.get("/api/dm/conversations")
+def api_dm_conversations():
+    uid = int(g._auth_user["id"])
+    return jsonify({"items": social_dm.conversations(uid),
+                    "unread": social_dm.unread_total(uid)})
+
+
+@api_bp.get("/api/dm/unread")
+def api_dm_unread():
+    return jsonify({"unread": social_dm.unread_total(int(g._auth_user["id"]))})
+
+
+@api_bp.get("/api/pod/summary")
+def api_pod_summary():
+    """底部卡片的提示汇总：未读私信 + 待处理的好友申请。"""
+    uid = int(g._auth_user["id"])
+    return jsonify({
+        "unread": social_dm.unread_total(uid),
+        "requests": len(social_friends.pending_in(uid)),
+    })
+
+
+@api_bp.get("/api/dm/messages")
+def api_dm_messages():
+    uid = int(g._auth_user["id"])
+    peer = int(request.args.get("with") or 0)
+    if not peer:
+        return jsonify({"error": "缺少会话对象"}), 400
+    data = social_dm.list_messages(uid, peer,
+                                   before=int(request.args.get("before") or 0),
+                                   limit=int(request.args.get("limit") or 30))
+    if data is None:
+        return jsonify({"error": "只有好友之间才能查看会话"}), 403
+    return jsonify(data)
+
+
+@api_bp.post("/api/dm/messages")
+def api_dm_send():
+    uid = int(g._auth_user["id"])
+    wait = _rate_hit("dm:%s" % uid, 60, 60)
+    if wait:
+        return _too_many(wait, "发得太快了")
+    # multipart = 发图片 / 文件；JSON = 文本或卡片
+    upload = request.files.get("file") if request.files else None
+    if upload is not None:
+        msg, err = social_dm.send_attachment(uid,
+                                             int(request.form.get("with") or 0),
+                                             upload)
+    else:
+        d = request.get_json(silent=True) or {}
+        msg, err = social_dm.send(uid, int(d.get("with") or 0),
+                                  d.get("kind") or "text",
+                                  d.get("content") or "",
+                                  d.get("payload") or {})
+    if err:
+        return jsonify({"error": err}), (403 if "好友" in err else 400)
+    return jsonify({"ok": True, "message": msg})
+
+
+@api_bp.get("/api/dm/attachment/<int:mid>")
+def api_dm_attachment(mid):
+    """会话双方才能取附件；图片可 inline 预览，其它强制下载。"""
+    uid = int(g._auth_user["id"])
+    found = social_dm.attachment_of(mid, uid)
+    if not found:
+        return jsonify({"error": "文件不存在或无权访问"}), 404
+    path, meta = found
+    inline = request.args.get("inline") == "1" and str(meta.get("ext") or "").lower() in (
+        "png", "jpg", "jpeg", "gif", "webp", "bmp")
+    resp = send_file(str(path),
+                     mimetype=(meta.get("mime") or None),
+                     as_attachment=not inline,
+                     download_name=meta.get("name") or path.name,
+                     conditional=True)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    if inline:
+        resp.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    return resp
+
+
+@api_bp.post("/api/dm/read")
+def api_dm_read():
+    uid = int(g._auth_user["id"])
+    d = request.get_json(silent=True) or {}
+    count = social_dm.mark_read(uid, int(d.get("with") or 0))
+    return jsonify({"ok": True, "read": count, "unread": social_dm.unread_total(uid)})
+
+
+@api_bp.post("/api/dm/messages/<int:mid>/recall")
+def api_dm_recall(mid):
+    if not social_dm.recall(int(g._auth_user["id"]), mid):
+        return jsonify({"error": "只能撤回 2 分钟内自己发的消息"}), 400
+    return jsonify({"ok": True})
+
+
+# ---- R2 多选转发（「想拉群」的廉价替代：扇出，而不是群） ----
+
+@api_bp.post("/api/dm/broadcast")
+def api_dm_broadcast():
+    uid = int(g._auth_user["id"])
+    wait = _rate_hit("dm:%s" % uid, 60, 60)
+    if wait:
+        return _too_many(wait, "发得太快了")
+    d = request.get_json(silent=True) or {}
+    ids = d.get("friend_ids") or d.get("with") or []
+    payload, err = social_dm.broadcast(uid, ids, d.get("kind") or "text",
+                                       d.get("content") or "", d.get("payload") or {})
+    if err:
+        return jsonify({"error": err}), (403 if "不是好友" in err else 400)
+    return jsonify(dict(payload, ok=True))
+
+
+@api_bp.get("/api/dm/broadcast/<bid>")
+def api_dm_broadcast_receipts(bid):
+    data = social_dm.broadcast_receipts(int(g._auth_user["id"]), bid)
+    if not data:
+        return jsonify({"error": "没有这条群发记录"}), 404
+    return jsonify(data)
+
+
+# ---- R1 同行复核 / R3 复现回填 ----
+
+@api_bp.post("/api/review/requests")
+def api_review_request():
+    uid = int(g._auth_user["id"])
+    wait = _rate_hit("review:%s" % uid, 20, 3600)
+    if wait:
+        return _too_many(wait, "复核请求发得太频繁")
+    d = request.get_json(silent=True) or {}
+    data, err = social_review.request(
+        uid, int(d.get("experiment_id") or 0), int(d.get("reviewer_id") or 0),
+        d.get("scope") or "criteria", int(d.get("run_id") or 0),
+        d.get("message") or "")
+    if err:
+        return jsonify({"error": err}), (403 if "只有好友" in err else 400)
+    return jsonify({"ok": True, "request": data})
+
+
+@api_bp.get("/api/review/requests")
+def api_review_list():
+    box = request.args.get("box") or "in"
+    return jsonify({"items": social_review.list_for(int(g._auth_user["id"]), box)})
+
+
+@api_bp.get("/api/review/requests/<int:rid>")
+def api_review_get(rid):
+    data, err = social_review.brief(int(g._auth_user["id"]), rid)
+    if err:
+        return jsonify({"error": err}), (404 if "不存在" in err or "已删除" in err else 403)
+    return jsonify(data)
+
+
+@api_bp.post("/api/review/requests/<int:rid>/accept")
+@api_bp.post("/api/review/requests/<int:rid>/decline")
+@api_bp.post("/api/review/requests/<int:rid>/cancel")
+def api_review_answer(rid):
+    action = request.path.rstrip("/").rsplit("/", 1)[-1]
+    data, err = social_review.answer(int(g._auth_user["id"]), rid, action)
+    if err:
+        return jsonify({"error": err}), 400
+    return jsonify({"ok": True, "request": data})
+
+
+@api_bp.post("/api/review/requests/<int:rid>/submit")
+def api_review_submit(rid):
+    d = request.get_json(silent=True) or {}
+    data, err = social_review.submit(int(g._auth_user["id"]), rid,
+                                     d.get("verdict") or "", d.get("note") or "",
+                                     d.get("answers") or [])
+    if err:
+        return jsonify({"error": err}), 400
+    return jsonify({"ok": True, "request": data})
+
+
+@api_bp.post("/api/review/requests/<int:rid>/repro")
+def api_review_repro(rid):
+    d = request.get_json(silent=True) or {}
+    data, err = social_review.submit_repro(
+        int(g._auth_user["id"]), rid, d.get("status") or "",
+        d.get("metric_delta") or [], d.get("env_note") or "", d.get("log_tail") or "")
+    if err:
+        return jsonify({"error": err}), 400
+    return jsonify(data)
+
+
+@api_bp.get("/api/review/requests/<int:rid>/bundle")
+def api_review_bundle(rid):
+    """scope='repro' 的复核人下载复现包；授权每次实时判定。"""
+    uid = int(g._auth_user["id"])
+    row = db.q1("SELECT * FROM review_requests WHERE id=?", (int(rid),))
+    if not row or int(row["reviewer_id"]) != uid:
+        return _fail("没有这条复核", 404)
+    if social_review.can_view_for_review(uid, int(row["experiment_id"]),
+                                        int(row["run_id"] or 0)) != "repro":
+        return _fail("复核授权已失效或不含复现权限", 403)
+    exp = db.get_experiment(int(row["experiment_id"]))
+    run = db.q1("SELECT * FROM runs WHERE experiment_id=? ORDER BY id DESC LIMIT 1",
+                (int(row["experiment_id"]),)) if exp else None
+    if not exp or not run:
+        return _fail("还没有可复现的运行记录", 404)
+    from core.integration import repro
+    env = json.loads(run["env_json"] or "{}") if isinstance(run["env_json"], str) else {}
+    env_text = "\n".join(f"{k}: {v}" for k, v in env.items()) if isinstance(env, dict) else ""
+    blob = repro.build_zip(dict(run), exp, env_text=env_text)
+    db.add_audit(int(row["experiment_id"]), "review", "复核人下载复现包",
+                 {"review_id": int(rid)}, uid=uid)
+    return Response(blob, mimetype="application/zip", headers={
+        "Content-Disposition": 'attachment; filename="%s"' % repro.bundle_name(dict(run), exp)})
+
+
+@api_bp.get("/api/review/experiment/<int:eid>")
+def api_review_experiment(eid):
+    """实验页徽标：已签署的复核 + 复现汇总（只有实验发起人能看）。"""
+    own_exp_or_404(eid, "read")
+    return jsonify({"review": social_review.summary_for(eid),
+                    "repro": social_review.repro_summary(eid)})
+
+
+# ---- R7 本周进展摘要 ----
+
+@api_bp.get("/api/dm/digest")
+def api_dm_digest():
+    """生成摘要文本；只预览，不落库。确认发送走 /api/dm/messages(kind=digest_card)。"""
+    return jsonify(social_digest.build(int(g._auth_user["id"]),
+                                       request.args.get("days") or 7))
+
+
+# ---- R6 结论附议 ----
+
+@api_bp.post("/api/conclusions/<int:cid>/cards")
+def api_conclusion_send_card(cid):
+    """把结论卡发给好友（≤10 位）。只有结论所有者 / 项目成员能发。"""
+    uid = int(g._auth_user["id"])
+    d = request.get_json(silent=True) or {}
+    ids = d.get("friend_ids") or []
+    if not isinstance(ids, list) or not ids:
+        return jsonify({"error": "请选择至少一位好友"}), 400
+    result, err = social_endorse.send_card(uid, int(cid), ids)
+    if err:
+        return jsonify({"error": err}), 400
+    return jsonify(result)
+
+
+@api_bp.get("/api/conclusions/<int:cid>/endorsements")
+def api_conclusion_endorsements(cid):
+    return jsonify(social_endorse.summary(int(cid), int(g._auth_user["id"])))
+
+
+@api_bp.post("/api/conclusions/<int:cid>/endorsements")
+def api_conclusion_endorse(cid):
+    uid = int(g._auth_user["id"])
+    d = request.get_json(silent=True) or {}
+    data, err = social_endorse.endorse(uid, int(cid), d.get("verdict"),
+                                       d.get("note"))
+    if err:
+        status = 403 if "只有收到" in err else 400
+        return jsonify({"error": err}), status
+    return jsonify({"ok": True, **data,
+                    "summary": social_endorse.summary(int(cid), uid)})
+
+
+@api_bp.get("/api/conclusion-cards")
+def api_conclusion_cards():
+    """我收到的结论卡（已合并到结论维度，带附议计数）。"""
+    return jsonify({"items": social_endorse.my_cards(int(g._auth_user["id"]))})
+
+
+# ---- 日历共享 ----
+
+@api_bp.get("/api/calendar/share")
+def api_calendar_share_get():
+    uid = int(g._auth_user["id"])
+    row = db.q1("SELECT COUNT(*) AS c FROM exp_plans WHERE user_id=? AND shared=0", (uid,))
+    return jsonify({"scope": calendar_share.scope_of(uid),
+                    "links": calendar_share.list_links(uid),
+                    "private_count": int(row["c"]) if row else 0})
+
+
+@api_bp.put("/api/calendar/share")
+def api_calendar_share_set():
+    d = request.get_json(silent=True) or {}
+    if not calendar_share.set_scope(int(g._auth_user["id"]), d.get("scope") or ""):
+        return jsonify({"error": "共享范围只能是 off 或 friends"}), 400
+    return jsonify({"ok": True, "scope": calendar_share.scope_of(int(g._auth_user["id"]))})
+
+
+@api_bp.post("/api/calendar/share/link")
+def api_calendar_share_link():
+    d = request.get_json(silent=True) or {}
+    link = calendar_share.create_link(int(g._auth_user["id"]), d.get("days") or 14)
+    db.add_audit(0, "calendar", "生成日历只读链接",
+                 {"days": link.get("days")}, uid=int(g._auth_user["id"]))
+    return jsonify({"ok": True, "link": link})
+
+
+@api_bp.delete("/api/calendar/share/link/<int:sid>")
+def api_calendar_share_link_revoke(sid):
+    ok = calendar_share.revoke(int(g._auth_user["id"]), sid)
+    if not ok:
+        return jsonify({"error": "链接不存在或已撤销"}), 404
+    db.add_audit(0, "calendar", "撤销日历只读链接", {"share_id": int(sid)},
+                 uid=int(g._auth_user["id"]))
+    return jsonify({"ok": True})
+
+
+@api_bp.get("/api/calendar/friend/<int:uid>")
+def api_calendar_friend(uid):
+    """好友日历（只读，仅日期/标题/状态）。"""
+    start, end, _month = _month_range(request.args.get("month"))
+    data = calendar_share.friend_calendar(int(g._auth_user["id"]), uid, start, end)
+    if not data:
+        return jsonify({"error": "对方没有共享日历，或你们还不是好友"}), 403
+    return jsonify(data)
+
+
+# ---- 好友拉进项目 ----
+
+@api_bp.get("/api/projects/<int:pid>/friends-candidates")
+def api_project_friend_candidates(pid):
+    own_project_or_404(pid, "manage")
+    uid = int(g._auth_user["id"])
+    items = []
+    for f in social_friends.list_friends(uid):
+        if not db.get_project_role(pid, f["id"]):
+            items.append(f)
+    return jsonify({"items": items})
+
+
+@api_bp.post("/api/projects/<int:pid>/invites/friends")
+def api_project_invite_friends(pid):
+    own_project_or_404(pid, "manage")
+    uid = int(g._auth_user["id"])
+    d = request.get_json(silent=True) or {}
+    role = "editor" if d.get("role") == "editor" else "viewer"
+    ids = [int(x) for x in (d.get("friend_ids") or [])][:20]
+    if not ids:
+        return jsonify({"error": "先选至少一位好友"}), 400
+    project = db.get_project(pid) or {}
+    invited = []
+    for other in ids:
+        if not social_friends.are_friends(uid, other):
+            continue
+        if db.get_project_role(pid, other):
+            continue
+        inv = db.create_project_invite(pid, role, 72, 1, uid=uid, invitee_id=other)
+        if not inv:
+            continue
+        social_dm.send(uid, other, "project_invite", "", {
+            "project_id": int(pid),
+            "project_name": project.get("name") or "",
+            "role": role,
+            "token": inv["token"],
+        })
+        invited.append({"uid": other,
+                        "username": (db.get_user(other) or {}).get("username") or "",
+                        "token": inv["token"],
+                        "url": "/invite/%s" % inv["token"], "role": role})
+    if invited:
+        db.add_audit(0, "project", "邀请好友加入项目",
+                     {"project_id": int(pid), "count": len(invited), "role": role},
+                     uid=uid)
+    return jsonify({"ok": True, "invited": invited})
+
+
+# 注：api 蓝图在文件末尾统一注册，确保后面定义的接口（导出 / 搜索 / 回收站 /
+# 通知 / 账号安全）都已挂上，避免 "blueprint already registered" 报错。
 
 # ---------------- 启动 ----------------
 
@@ -4046,19 +6475,19 @@ def bootstrap():
                     monitor.watch(r["id"], r["experiment_id"], r["host_id"],
                                   r["remote_dir"], uid=uid)
                     db.touch_run(r["id"])
-                    print(f"[bootstrap] 恢复监控 run={r['id']}")
+                    app.logger.info("[bootstrap] 恢复监控 run=%s", r["id"])
                 else:
                     db.update_run(r["id"], status="lost", finished_at=db.now())
                     db.update_experiment(r["experiment_id"], status="failed")
             except Exception as e:
-                print(f"[bootstrap] run={r['id']} 恢复失败: {e}")
+                app.logger.warning("[bootstrap] run=%s 恢复失败: %s", r["id"], e)
                 db.update_run(r["id"], status="lost", finished_at=db.now())
 
 
 def _reap_stale_runs(loop=True):
     """周期性检查心跳超时的运行任务：线程还活着就跳过，否则重新挂载或判失联。
 
-    单进程内 monitor._running 是真相，心跳只是跨重启的补充信号。
+    单进程内 monitor._runs 是真相，心跳只是跨重启的补充信号。
     """
     interval = 30
     timeout = 120
@@ -4093,7 +6522,7 @@ def _reap_stale_runs(loop=True):
                                     monitor.watch(r["id"], r["experiment_id"], r["host_id"],
                                                   r["remote_dir"], uid=uid)
                                     db.touch_run(r["id"])
-                                    print(f"[reaper] 重新挂载监控 run={r['id']}")
+                                    app.logger.info("[reaper] 重新挂载监控 run=%s", r["id"])
                                     continue
                         except Exception:
                             pass
@@ -4103,17 +6532,792 @@ def _reap_stale_runs(loop=True):
                     bus.note(r["experiment_id"], "监控线程失联且无法恢复，任务标记为失联",
                              "error", r["id"])
         except Exception as e:
-            print(f"[reaper] 巡检异常: {e}", flush=True)
+            app.logger.warning("[reaper] 巡检异常: %s", e)
         if not loop:
             break
 
 
+def _budget_patrol_once():
+    """T20：扫描设了月度预算的项目，超限就今天播报一次（不依赖有人打开页面）。"""
+    from core.agent import kaka
+    from core import notify
+    nc = (config.load_config().get("notify") or {})
+    if notify._quiet_now(nc.get("quiet_hours", "")):
+        return 0
+    sent = 0
+    for p in db.projects_with_budget():
+        try:
+            if db.budget_alert_sent_today(p["id"]):
+                continue
+            data = db.project_usage(p["id"])
+            if not data.get("over_budget"):
+                continue
+            kaka.broadcast(p["id"], "budget_alert", "本月预算已超限",
+                           f"已花费 {float(data.get('cost') or 0):.2f}，"
+                           f"预算 {float(data.get('budget') or 0):.2f}"
+                           f"（{int(float(data.get('ratio') or 0) * 100)}%），"
+                           f"建议暂停非必要批量任务",
+                           extra={"project_id": p["id"],
+                                  "cost": data.get("cost"),
+                                  "budget": data.get("budget")})
+            sent += 1
+        except Exception:
+            app.logger.exception("[budget] 项目 #%s 巡检失败", p.get("id"))
+    try:
+        sent += _platform_budget_patrol()
+    except Exception:
+        app.logger.exception("[budget] 平台级预算巡检失败")
+    return sent
+
+
+def _platform_budget_patrol():
+    """E7：平台月度总花费超过 limits.monthly_cost 时，给管理员发站内通知。
+
+    同一自然月只提醒一次（靠 notifications 里 kind=platform_budget 的当月记录去重）。
+    """
+    cfg = config.load_config()
+    try:
+        limit = float((cfg.get("limits") or {}).get("monthly_cost") or 0)
+    except (TypeError, ValueError):
+        limit = 0.0
+    if limit <= 0:
+        return 0
+    usage = db.platform_usage()
+    cost = float(usage.get("cost") or 0)
+    if cost < limit:
+        return 0
+    month = usage.get("month") or time.strftime("%Y-%m")
+    try:
+        month_start = time.mktime(time.strptime(month + "-01", "%Y-%m-%d"))
+    except ValueError:
+        month_start = 0
+    seen = db.q1("""SELECT COUNT(*) AS n FROM notifications
+                    WHERE kind='platform_budget' AND COALESCE(ts,0)>=?""", (month_start,))
+    if seen and int(seen["n"] or 0):
+        return 0
+    pct = int(cost * 100 / limit)
+    body = ("本月已花费 %.2f，阈值 %.2f（%d%%）。LLM %.2f · GPU %.2f，"
+            "建议暂停非必要批量任务或提高 limits.monthly_cost。"
+            % (cost, limit, pct, float(usage.get("llm_cost") or 0),
+               float(usage.get("gpu_cost") or 0)))
+    n = 0
+    if (cfg.get("limits") or {}).get("notify_admins", True):
+        for u in db.list_users():
+            if (u.get("role") or "") == "admin":
+                n += 1 if db.add_notification(u["id"], "平台本月花费已超阈值",
+                                               kind="platform_budget", body=body,
+                                               link="/admin") else 0
+    return n
+
+
+# ---------------- F22：全局并发上限与运行队列 ----------------
+
+def _max_active_runs():
+    """同时允许跑几个 run（默认 2，避免多个实验一起抢 GPU/LLM）。"""
+    try:
+        return max(1, int(os.environ.get("REKIT_MAX_ACTIVE_RUNS", "2")))
+    except (TypeError, ValueError):
+        return 2
+
+
+def _launch_run(eid, host_id, ds_ids=None, tag="自动"):
+    """装配并启动一次 run（不依赖 request），供排队执行 / 预约自动启动复用。
+
+    与 api_run 用同一套 db / gitlineage / bus / bg 原语；没有合并成一个函数，
+    是因为 api_run 还要做权限校验和响应组装，拆开反而更容易改坏。
+    """
+    eid = int(eid)
+    exp = db.get_experiment(eid)
+    if not exp:
+        raise RuntimeError("实验不存在")
+    if not exp.get("code_json"):
+        raise RuntimeError("实验还没有代码")
+    if not int(host_id or 0):
+        raise RuntimeError("没有指定运行主机")
+    code = json.loads(exp["code_json"])
+    for f in code.get("files", []):
+        try:
+            f["content"] = workspace.read_file(eid, f["path"])
+        except Exception:
+            pass
+    snapshot = []
+    with db.transaction():
+        run_id = db.create_run(eid, int(host_id), remote_dir="",
+                               local_dir=workspace.exp_dir(eid))
+        seed = int(os.environ.get("REKIT_SEED")
+                   or random.SystemRandom().randint(1, 2147483647))
+        db.update_run(run_id, env_json=json.dumps({"seed": seed}))
+        sha = gitlineage.commit_snapshot(eid, code, run_id, message=exp["title"])
+        db.update_run(run_id, git_sha=sha)
+        if ds_ids:
+            snapshot = db.dataset_snapshot(exp.get("project_id") or 0, ds_ids)
+            if snapshot:
+                db.update_run(run_id, dataset_json=json.dumps(snapshot, ensure_ascii=False))
+        db.add_audit(eid, "run", f"{tag}启动",
+                     {"run_id": run_id, "sha": sha, "host_id": int(host_id)},
+                     decision="开始运行", run_id=run_id)
+        db.add_event(eid, run_id, f"{tag}启动运行（快照 {sha[:8]}）", kind="stage")
+        db.update_experiment(eid, status="running")
+    bus.status(eid, "running", run_id)
+    bg(eid, "run", lambda _eid, _rid=run_id, _hid=int(host_id), _code=code, _seed=seed:
+       _job_run(_eid, _rid, _hid, _code, _seed))
+    return run_id
+
+
+def _run_queue_loop():
+    """F22：有并发空位就从队列取最早的 run 启动。"""
+    try:
+        interval = max(5, int(os.environ.get("REKIT_QUEUE_PATROL_SEC", "10")))
+    except (TypeError, ValueError):
+        interval = 10
+    time.sleep(min(interval, 10))
+    while True:
+        try:
+            while db.active_run_count() < _max_active_runs():
+                entry = db.queue_head()
+                if not entry:
+                    break
+                qid = int(entry["id"])
+                uid = int(entry.get("user_id") or 0)
+                try:
+                    with config.as_user(uid or None):
+                        try:
+                            ds_ids = json.loads(entry.get("dataset_ids") or "[]")
+                        except Exception:
+                            ds_ids = []
+                        run_id = _launch_run(entry["experiment_id"], entry["host_id"],
+                                             ds_ids, tag="排队")
+                        db.set_queue_state(qid, "running", run_id=run_id)
+                        kaka.broadcast(int(entry.get("project_id") or 0), "run_started",
+                                       f"排队任务已启动（run #{run_id}）",
+                                       f"实验「{entry.get('exp_title') or entry['experiment_id']}」",
+                                       exp_id=int(entry["experiment_id"]), uid=uid or None)
+                except Exception as e:
+                    msg = crypto.redact(str(e))
+                    db.set_queue_state(qid, "failed", error=msg)
+                    app.logger.warning("[queue] 排队任务 %s 启动失败：%s", qid, msg)
+        except Exception:
+            app.logger.exception("[queue] 队列巡检异常")
+        time.sleep(interval)
+
+
+# ---------------- F13：GPU 预约到点闭环 ----------------
+
+def _reservation_notify(r, kind, run_id=None):
+    """站内群聊 + 预约人邮箱 + 用户 webhook；三个渠道各自失败互不影响。"""
+    from core import notify
+    pid = int(r.get("project_id") or 0)
+    uid = int(r.get("user_id") or 0)
+    start = time.strftime("%m-%d %H:%M", time.localtime(float(r.get("start_at") or 0)))
+    res_name = r.get("resource_name") or f"GPU #{r.get('resource_id')}"
+    # broadcast 会自动加「【预约即将开始】」这类标签，这里只放具体内容，免得标题重复
+    title = {"remind": "10 分钟后开始", "started": "已自动启动",
+             "noshow": "超时未启动"}.get(kind, "提醒")
+    text = {
+        "remind": f"你预约的 {res_name} 将于 {start} 开始，请在到点后启动运行"
+                  f"（项目开启「到点自动启动」且预约填了命令时会自动起跑）。",
+        "started": f"预约到点，已自动启动运行 #{run_id}（{res_name}）。",
+        "noshow": f"预约 {start} 开始、{res_name} 超过 15 分钟没有关联运行，已标记爽约；"
+                  f"爽约会影响之后的可预约窗口。",
+    }.get(kind, "")
+    if not text:
+        return
+    try:
+        kaka.broadcast(pid, f"gpu_reservation_{kind}", title, text, uid=uid or None)
+    except Exception:
+        app.logger.exception("[reservation] 群聊通知失败")
+    email = (r.get("email") or "").strip()
+    if email:
+        try:
+            mail.send_mail(email, f"[ReKit] GPU 预约：{title}", text)
+        except Exception as e:
+            app.logger.info("[reservation] 邮件通知跳过：%s", crypto.redact(str(e)))
+    try:
+        notify.send_to_user(uid, "reservation", text, title=title, url_path=f"/projects/{pid}")
+    except Exception:
+        app.logger.info("[reservation] webhook 通知跳过")
+
+
+def _autostart_reservation(r):
+    """F13：预约到点自动起跑（装配逻辑复用 _launch_run）。"""
+    if not int(r.get("experiment_id") or 0):
+        raise RuntimeError("预约没有关联有效实验")
+    run_id = _launch_run(r["experiment_id"], r.get("host_id"), None, tag="预约到点自动")
+    db.set_reservation_patrol_state(r["id"], status="active", run_id=run_id)
+    return run_id
+
+
+def _reservation_patrol_loop():
+    """F13：每 60 秒扫一遍预约：10 分钟提醒 → 到点自动启动 → 超时判爽约。"""
+    try:
+        interval = max(15, int(os.environ.get("REKIT_RESERVATION_PATROL_SEC", "60")))
+    except (TypeError, ValueError):
+        interval = 60
+    time.sleep(min(interval, 20))          # 启动后错开一点，别和别的线程抢
+    while True:
+        try:
+            handled = 0
+            for r in db.gpu_patrol_candidates():
+                phase = r.get("phase")
+                uid = int(r.get("user_id") or 0)
+                try:
+                    with config.as_user(uid or None):
+                        if phase == "remind":
+                            _reservation_notify(r, "remind")
+                            db.set_reservation_patrol_state(r["id"], remind_now=True)
+                        elif phase == "start":
+                            run_id = _autostart_reservation(r)
+                            _reservation_notify(r, "started", run_id=run_id)
+                        elif phase == "noshow":
+                            db.set_reservation_patrol_state(r["id"], status="no_show")
+                            _reservation_notify(r, "noshow")
+                        handled += 1
+                except Exception as e:
+                    app.logger.warning("[reservation] 预约 %s（%s）处理失败：%s",
+                                       r.get("id"), phase, crypto.redact(str(e)))
+                    # 自动启动失败也标爽约：否则每分钟都会重试同一单，日志会被刷爆
+                    if phase == "start":
+                        try:
+                            db.set_reservation_patrol_state(r["id"], status="no_show")
+                        except Exception:
+                            pass
+            if handled:
+                app.logger.info("[reservation] 处理了 %d 条预约", handled)
+        except Exception:
+            app.logger.exception("[reservation] 巡检异常")
+        time.sleep(interval)
+
+
+def _budget_patrol_loop():
+    """T20：每 30 分钟巡检一次；每天每项目最多播报一次（靠群聊消息去重）。"""
+    while True:
+        time.sleep(1800)
+        try:
+            n = _budget_patrol_once()
+            if n:
+                app.logger.info("[budget] 已播报 %d 个超预算项目", n)
+        except Exception:
+            app.logger.exception("[budget] 巡检异常")
+
+
+def _admin_stats_loop():
+    """O8：每天 0 点写一行累计快照，供看板 KPI 卡显示「较昨日」。
+
+    页面访问时 admin_overview() 也会兜底补写当天这一行，所以这里睡过头最多
+    是「今天的快照晚几分钟」，不会缺数据；反过来线程先写了也不会重复。
+    """
+    from datetime import datetime, timedelta
+    time.sleep(60)                    # 启动后先等一分钟，避开 bootstrap 高峰
+    while True:
+        try:
+            db.admin_stats_write()
+        except Exception as e:
+            app.logger.warning("[admin-stats] 写快照失败: %s", e)
+        try:
+            # E1：每天一份自动备份（文件名按日期，重复调用直接跳过）
+            p = data_backup.daily_backup()
+            if p:
+                app.logger.info("[backup] 已生成每日备份 %s", os.path.basename(p))
+        except Exception as e:
+            app.logger.warning("[backup] 自动备份失败: %s", e)
+        now_dt = datetime.now()
+        nxt = (now_dt + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        time.sleep(max(60, (nxt - now_dt).total_seconds()))
+
+
+def _retention_loop():
+    """T24：每天清一次 —— 归档过期指标明细、清理过期审计日志。
+
+    阈值用环境变量覆盖（REKIT_METRICS_KEEP_DAYS / REKIT_AUDIT_KEEP_DAYS），
+    设为 0 表示不清理。只动已结束的 run，正在跑的指标一条不删。
+    """
+    time.sleep(1800)                  # 启动后先等 30 分钟，避开启动高峰
+    while True:
+        try:
+            metrics_days = int(os.environ.get("REKIT_METRICS_KEEP_DAYS", "180"))
+            audit_days = int(os.environ.get("REKIT_AUDIT_KEEP_DAYS", "365"))
+            if metrics_days > 0:
+                r = db.archive_metrics_before(metrics_days)
+                if r["rows"]:
+                    app.logger.info("[retention] 归档 %d 条指标（%d 个 run）→ data/archive/",
+                                    r["rows"], r["runs"])
+            if audit_days > 0:
+                n = db.prune_audit_log(audit_days)
+                if n:
+                    app.logger.info("[retention] 清理 %d 条过期审计日志", n)
+            # T24：用量明细与普通事件同样按保留期归档清理（成本统计看月度，一年足够）
+            if metrics_days > 0:
+                u = db.prune_usage_log(metrics_days)
+                if u:
+                    app.logger.info("[retention] 清理 %d 条过期用量记录", u)
+                ev = db.prune_events(metrics_days)
+                if ev:
+                    app.logger.info("[retention] 清理 %d 条过期事件", ev)
+            # E5/E6/E9：回收站到期物理删除、通知与登录设备过期清理
+            try:
+                keep = _trash_keep_days()
+                purged = db.purge_expired_trash(days=keep)
+                if purged:
+                    app.logger.info("[retention] 回收站清理 %d 个过期实验", purged)
+                db.prune_notifications(days=90)
+                db.prune_user_sessions(days=90)
+            except Exception:
+                app.logger.exception("[retention] 回收站/通知清理异常")
+        except Exception:
+            app.logger.exception("[retention] 清理异常")
+        time.sleep(23.5 * 3600)       # 之后约每天一次
+
+
+# ======================== H1–H5 好友与协作 ========================
+
+@app.route("/friends")
+@auth.login_required
+def friends_page():
+    """H1/H2/H3：好友、私信、实验卡片 —— 一个页面装下（QQ 式两栏）。"""
+    _set_active("friends")
+    uid = int(g._auth_user["id"])
+    profile = db.get_profile(uid) or {}
+    boot = {
+        "me": {"id": uid, "username": g._auth_user["username"]},
+        "conversations": social_dm.conversations(uid),
+        "friends": social_friends.list_friends(uid),
+        "pending": social_friends.pending_in(uid),
+        "suggested": social_friends.suggested(uid),
+        "unread": social_dm.unread_total(uid),
+        "with": int(request.args.get("with") or 0),
+        "experiments": [{"id": e["id"], "title": e["title"], "status": e["status"]}
+                        for e in db.list_experiments(limit=60)],
+        "hide_nav": bool(profile.get("hide_friends")),
+    }
+    return render_template("workspace/friends.html", boot=boot, active="friends",
+                           embed=bool(request.args.get("embed")))
+
+
+@app.route("/review/<int:rid>")
+@auth.login_required
+def review_page(rid):
+    """R1 复核视图：独立页面，不嵌进实验页，避免误操作到实验本身。"""
+    _set_active("friends")
+    uid = int(g._auth_user["id"])
+    data, err = social_review.brief(uid, rid)
+    if err:
+        return render_template("workspace/review.html", boot=None, error=err,
+                               active="friends"), 403
+    return render_template("workspace/review.html", boot=data, error=None,
+                           active="friends")
+
+
+@app.route("/review/new")
+@auth.login_required
+def review_new_page():
+    """发起复核：从实验页「更多 → 请好友复核」进来，选人 + 选 scope + 一句话。"""
+    uid = int(g._auth_user["id"])
+    eid = int(request.args.get("exp") or 0)
+    exp = db.get_experiment(eid, uid=uid) if eid else None
+    if not exp:
+        abort(404)
+    runs = db.list_runs(eid)[:8]
+    return render_template("workspace/review_new.html",
+                           exp=dict(exp), runs=[{"id": int(r["id"]),
+                                                 "status": r.get("status") or ""}
+                                                for r in runs],
+                           friends=social_friends.list_friends(uid),
+                           active="friends")
+
+
+@app.route("/cal/<token>")
+def calendar_share_page(token):
+    """H5：日历只读快照页，不需要登录（token 本身就是凭证）。
+
+    失效分两种：过期给 410（Gone，语义是「曾经有、现在没了」），撤销 / 不存在给 404。
+    """
+    state, _row = calendar_share.resolve_state(token)
+    if state == "expired":
+        return render_template("public/calendar_share.html", view=None,
+                               reason="expired"), 410
+    view = calendar_share.public_view(token) if state == "ok" else None
+    if not view:
+        return render_template("public/calendar_share.html", view=None,
+                               reason="gone"), 404
+    return render_template("public/calendar_share.html", view=view)
+
+
+
+# 注：服务启动块放在文件最末尾（所有路由与蓝图注册之后），
+# 否则 app.run() 会阻塞，后面定义的路由永远不会注册。
+
+# ==================== E3 指标导出（CSV） ====================
+def _csv_response(header, rows, filename):
+    """Excel 友好的 CSV：BOM 防中文乱码，CRLF 换行；None 写成空串。"""
+    import csv
+    import io
+    buf = io.StringIO()
+    buf.write("\ufeff")
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(header)
+    for row in rows:
+        writer.writerow(["" if v is None else v for v in row])
+    resp = Response(buf.getvalue(), mimetype="text/csv")
+    resp.headers["Content-Disposition"] = 'attachment; filename="%s"' % filename
+    return resp
+
+
+def _csv_text(header, rows):
+    import csv
+    import io
+    buf = io.StringIO()
+    buf.write("\ufeff")
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(header)
+    for row in rows:
+        writer.writerow(["" if v is None else v for v in row])
+    return buf.getvalue()
+
+
+@api_bp.get("/api/runs/<int:rid>/metrics.csv")
+def api_run_metrics_csv(rid):
+    """单个 run 的指标长表（一行一个指标点）。"""
+    run = own_run_or_404(rid)
+    rows = db.metrics_long(int(run["experiment_id"]), run_id=int(rid))
+    body = [[r["run_id"], r["metric"], r["step"], r["value"], r["ts"]] for r in rows]
+    return _csv_response(["run_id", "metric", "step", "value", "ts"], body,
+                         "run-%d-metrics.csv" % int(rid))
+
+
+@api_bp.get("/api/experiments/<int:eid>/metrics-wide.csv")
+def api_exp_metrics_wide_csv(eid):
+    """宽表：每个 step 一行，指标名做列；metrics=a,b 可只导出指定指标。"""
+    own_exp_or_404(eid, "read")
+    names = [x.strip() for x in (request.args.get("metrics") or "").split(",") if x.strip()]
+    run_id = request.args.get("run_id", type=int)
+    if run_id and run_id not in [int(r["id"]) for r in db.experiment_runs(eid)]:
+        abort(404)
+    header, body = db.metrics_wide(eid, metrics=names, run_id=run_id)
+    return _csv_response(header, body, "exp-%d-metrics-wide.csv" % int(eid))
+
+
+@api_bp.get("/api/experiments/<int:eid>/metrics.zip")
+def api_exp_metrics_zip(eid):
+    """全实验打包：每个 run 一份长表 CSV + 一份汇总宽表 + README。"""
+    import io
+    import zipfile
+    own_exp_or_404(eid, "read")
+    buf = io.BytesIO()
+    header = ["run_id", "metric", "step", "value", "ts"]
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for run in db.experiment_runs(eid):
+            rows = db.metrics_long(eid, run_id=int(run["id"]))
+            if not rows:
+                continue
+            body = [[r["run_id"], r["metric"], r["step"], r["value"], r["ts"]] for r in rows]
+            zf.writestr("run-%d.csv" % int(run["id"]), _csv_text(header, body))
+        wide_header, wide_body = db.metrics_wide(eid)
+        if wide_body:
+            zf.writestr("all-runs-wide.csv", _csv_text(wide_header, wide_body))
+        zf.writestr("README.txt",
+                    "rekit 指标导出\n实验 #%d\n导出时间：%s\n"
+                    "run-*.csv 为长表（一行一个指标点），all-runs-wide.csv 为宽表"
+                    "（每 step 一行，多 run 时列名带 #runid）。\n"
+                    % (int(eid), time.strftime("%Y-%m-%d %H:%M:%S")))
+    resp = Response(buf.getvalue(), mimetype="application/zip")
+    resp.headers["Content-Disposition"] = 'attachment; filename="exp-%d-metrics.zip"' % int(eid)
+    return resp
+
+
+# ==================== E4 全局搜索（⌘K） ====================
+@api_bp.get("/api/search")
+def api_global_search():
+    """一次查实验 / 项目 / 结论 / run，前端按 ⌘K 浮层展示。"""
+    user = auth.current_user()
+    if not user:
+        return jsonify({"q": "", "items": [], "counts": {}})
+    keyword = (request.args.get("q") or "").strip()
+    try:
+        limit = max(1, min(20, int(request.args.get("limit") or 6)))
+    except (TypeError, ValueError):
+        limit = 6
+    if not keyword:
+        # 空串不报错，给最近的实验，方便直接回车进入
+        recent = db.list_experiments(uid=user["id"], limit=limit)
+        items = [{"type": "experiment", "icon": "🧪", "id": r["id"], "title": r["title"],
+                  "sub": r["project_name"] or ("状态 " + str(r["status"])),
+                  "href": "/exp/%d" % r["id"]} for r in recent]
+        return jsonify({"q": "", "items": items, "counts": {"experiments": len(items)}})
+    data = db.search_all(uid=user["id"], keyword=keyword, limit=limit)
+    items = []
+    for x in data["experiments"]:
+        items.append({"type": "experiment", "icon": "🧪", "id": x["id"],
+                      "title": x["title"],
+                      "sub": x["project_name"] or ("状态 " + str(x["status"])),
+                      "href": "/exp/%d" % x["id"]})
+    for x in data["projects"]:
+        items.append({"type": "project", "icon": "📁", "id": x["id"],
+                      "title": x["name"], "sub": (x["description"] or "")[:60],
+                      "href": "/project/%d" % x["id"]})
+    for x in data["conclusions"]:
+        items.append({"type": "conclusion", "icon": "💡", "id": x["id"],
+                      "title": x["title"], "sub": x["exp_title"],
+                      "href": "/exp/%d" % x["experiment_id"]})
+    for x in data["runs"]:
+        items.append({"type": "run", "icon": "▶", "id": x["id"],
+                      "title": "run #%d" % x["id"], "sub": x["exp_title"] or "",
+                      "href": "/exp/%d" % x["experiment_id"]})
+    return jsonify({"q": keyword, "items": items,
+                    "counts": {k: len(v) for k, v in data.items()}})
+
+
+# ==================== E5 回收站 ====================
+def _trash_keep_days():
+    try:
+        return max(1, int((config.load_config().get("trash") or {}).get("keep_days") or 30))
+    except Exception:
+        return 30
+
+
+def _trash_exp_or_404(eid):
+    """回收站里的实验（get_experiment 默认看不到已删的，这里显式放开）。"""
+    exp = db.get_experiment(eid, include_deleted=True)
+    if not exp or not float(exp.get("deleted_at") or 0):
+        abort(404)
+    if not db.role_allows(db.experiment_role(exp), "delete"):
+        abort(404)
+    return exp
+
+
+@app.route("/trash")
+@auth.login_required
+def trash_page():
+    """回收站：近 keep_days 天软删的自己的实验，可恢复或彻底删除。"""
+    _set_active("trash")
+    days = _trash_keep_days()
+    rows = db.list_trash(uid=g._auth_user["id"], days=days)
+    return render_template("workspace/trash.html", rows=rows, keep_days=days)
+
+
+@api_bp.post("/api/trash/<int:eid>/restore")
+def api_trash_restore(eid):
+    _trash_exp_or_404(eid)
+    ok = db.restore_experiment(eid)
+    if not ok:
+        return jsonify({"ok": False, "error": "恢复失败：没有删除权限"}), 403
+    return jsonify({"ok": True, "id": eid})
+
+
+@api_bp.delete("/api/trash/<int:eid>")
+def api_trash_purge(eid):
+    """彻底删除（跳过 30 天等待），二次确认由前端负责。"""
+    _trash_exp_or_404(eid)
+    db.purge_experiment(eid)
+    return jsonify({"ok": True, "id": eid})
+
+
+@api_bp.post("/api/trash/empty")
+def api_trash_empty():
+    """清空自己的回收站。"""
+    uid = g._auth_user["id"]
+    n = 0
+    for row in db.list_trash(uid=uid, days=_trash_keep_days()):
+        exp = db.get_experiment(row["id"], include_deleted=True)
+        if exp and db.role_allows(db.experiment_role(exp), "delete"):
+            db.purge_experiment(row["id"])
+            n += 1
+    return jsonify({"ok": True, "deleted": n})
+
+
+# ==================== E6 站内通知中心 ====================
+@api_bp.get("/api/notifications")
+def api_notifications():
+    """铃铛下拉：未读数 + 最近若干条。"""
+    uid = g._auth_user["id"]
+    try:
+        limit = max(1, min(50, int(request.args.get("limit") or 20)))
+    except (TypeError, ValueError):
+        limit = 20
+    rows = db.list_notifications(uid=uid, limit=limit,
+                                 unread_only=request.args.get("unread") == "1")
+    return jsonify({"unread": db.unread_notification_count(uid=uid), "items": rows})
+
+
+@api_bp.get("/api/notifications/count")
+def api_notifications_count():
+    return jsonify({"unread": db.unread_notification_count(uid=g._auth_user["id"])})
+
+
+@api_bp.post("/api/notifications/read")
+def api_notifications_read():
+    """单条或全部标记已读：{ids:[1,2]} 或空 body 表示全部。"""
+    uid = g._auth_user["id"]
+    payload = request.get_json(silent=True) or {}
+    ids = payload.get("ids")
+    if ids:
+        try:
+            ids = [int(x) for x in ids][:200]
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "ids 不合法"}), 400
+    db.mark_notifications_read(uid=uid, ids=ids or None)
+    return jsonify({"ok": True, "unread": db.unread_notification_count(uid=uid)})
+
+
+# ==================== E9 账号安全（2FA / 设备 / token 作用域） ====================
+@app.route("/security")
+@auth.login_required
+def security_page():
+    """账号安全：两步验证、登录设备、API token 策略。"""
+    _set_active("settings")
+    uid = g._auth_user["id"]
+    return render_template("account/security.html",
+                           info=db.user_security(uid=uid),
+                           sessions=db.list_user_sessions(uid=uid),
+                           current_sid=session.get("sid", ""),
+                           totp_on=auth.totp_enabled(g._auth_user))
+
+
+@api_bp.post("/api/security/totp/setup")
+def api_totp_setup():
+    """生成待确认的密钥（只放 session，确认验证码后才真正落库）。"""
+    secret = auth.new_totp_secret()
+    session["totp_pending"] = secret
+    return jsonify({"secret": secret,
+                    "uri": auth.provisioning_uri(g._auth_user, secret)})
+
+
+@api_bp.post("/api/security/totp/enable")
+def api_totp_enable():
+    d = request.get_json(silent=True) or {}
+    secret = session.get("totp_pending") or ""
+    if not secret:
+        return jsonify({"ok": False, "error": "设置已过期，请重新点击「开始设置」"}), 400
+    if not auth.totp_verify(secret, d.get("code")):
+        return jsonify({"ok": False, "error": "验证码不正确"}), 400
+    auth.enable_totp(g._auth_user, secret)
+    session.pop("totp_pending", None)
+    return jsonify({"ok": True})
+
+
+@api_bp.post("/api/security/totp/disable")
+def api_totp_disable():
+    """关闭两步验证需要当前动态码，避免被拿到 session 的人直接关掉。"""
+    d = request.get_json(silent=True) or {}
+    if not auth.totp_verify(auth.totp_secret_of(g._auth_user), d.get("code")):
+        return jsonify({"ok": False, "error": "验证码不正确"}), 400
+    auth.disable_totp(g._auth_user)
+    return jsonify({"ok": True})
+
+
+@api_bp.post("/api/security/sessions/revoke")
+def api_session_revoke():
+    d = request.get_json(silent=True) or {}
+    sid = str(d.get("sid") or "").strip()
+    if not sid:
+        return jsonify({"ok": False, "error": "缺少 sid"}), 400
+    n = db.revoke_user_session(sid, uid=g._auth_user["id"])
+    return jsonify({"ok": bool(n)})
+
+
+@api_bp.post("/api/security/sessions/revoke-others")
+def api_session_revoke_others():
+    n = db.revoke_other_sessions(uid=g._auth_user["id"], keep_sid=session.get("sid", ""))
+    return jsonify({"ok": True, "revoked": n})
+
+
+@api_bp.post("/api/security/token/policy")
+def api_token_policy():
+    """设置 token 作用域与有效期；勾了「重新生成」才换新 token。"""
+    d = request.get_json(silent=True) or {}
+    scope = "read" if str(d.get("scope") or "").lower() == "read" else "write"
+    try:
+        days = max(0, min(3650, int(d.get("days") or 0)))
+    except (TypeError, ValueError):
+        days = 0
+    db.set_token_policy(uid=g._auth_user["id"], scope=scope, days=days)
+    out = {"ok": True, "scope": scope, "days": days}
+    if d.get("rotate"):
+        out["token"] = auth.issue_token(g._auth_user["id"], scope=scope, days=days)
+    return jsonify(out)
+
+
+# ==================== E8 跨实验对比 ====================
+def _compare_ids(raw):
+    """`1,2,3` / `1 2 3` → [1,2,3]，去重保序，容忍脏输入。"""
+    out = []
+    for x in str(raw or "").replace(" ", "").split(","):
+        if x.isdigit() and int(x) > 0 and int(x) not in out:
+            out.append(int(x))
+    return out
+
+
+def _compare_csv(cmp):
+    """页面表格的同一份数据：一行一个实验，每个指标拆成 均值 / 标准差 / run 数。"""
+    header = ["实验", "实验ID", "状态", "项目", "已结束 run", "seed", "Python", "GPU",
+              "数据集", "代码快照"]
+    for n in cmp["metric_names"]:
+        header += ["%s 均值" % n, "%s 标准差" % n, "%s run 数" % n]
+    rows = []
+    for it in cmp["experiments"]:
+        ds = "；".join("%s=%s" % (d.get("name") or d.get("id") or "?", d.get("version") or "-")
+                       for d in it["datasets"]) or ""
+        row = [it["title"], it["id"], it["status"], it["project_name"],
+               it["finished_count"], it["seed"], it["python"], it["gpu"],
+               ds, (it["git_sha"] or "")[:8]]
+        for n in cmp["metric_names"]:
+            m = it["metrics"].get(n) or {}
+            row += [m.get("mean", ""), m.get("std", ""), m.get("n", "")]
+        rows.append(row)
+    return header, rows
+
+
+@app.get("/compare")
+@auth.login_required
+def compare_page():
+    """E8：跨实验对比视图（?ids=1,2,3）。没有合法 ids 时退化成选择页。"""
+    _set_active("exp")
+    ids = _compare_ids(request.args.get("ids"))
+    cmp = db.compare_experiments(ids, uid=g._auth_user["id"]) if len(ids) >= 2 else None
+    if cmp is None and len(ids) >= 2:
+        # 给了 ids 但取不到：权限不足或已删除，不区分两种情况
+        return render_template("workspace/compare.html", cmp=None, ids=ids,
+                               candidates=db.list_experiments(uid=g._auth_user["id"]),
+                               reason="这些实验不存在、已删除，或你没有访问权限"), 404
+    return render_template("workspace/compare.html", cmp=cmp, ids=ids,
+                           candidates=db.list_experiments(uid=g._auth_user["id"]))
+
+
+@api_bp.get("/api/experiments/compare")
+def api_exp_compare():
+    ids = _compare_ids(request.args.get("ids"))
+    cmp = db.compare_experiments(ids, uid=g._auth_user["id"])
+    if not cmp:
+        return jsonify({"error": "请选择 2–5 个有权限的实验"}), 400
+    return jsonify(cmp)
+
+
+@api_bp.get("/api/experiments/compare.csv")
+def api_exp_compare_csv():
+    ids = _compare_ids(request.args.get("ids"))
+    cmp = db.compare_experiments(ids, uid=g._auth_user["id"])
+    if not cmp:
+        return jsonify({"error": "请选择 2–5 个有权限的实验"}), 400
+    header, rows = _compare_csv(cmp)
+    return _csv_response(header, rows,
+                         "compare-%s.csv" % "-".join(str(i) for i in cmp["ids"]))
+
+
+# ---------------- 蓝图注册（必须放在所有 @api_bp 路由定义之后）----------------
+app.register_blueprint(api_bp)
+
+# ---------------- 进程入口（必须最后）----------------
 if __name__ == "__main__":
     cfg = config.load_config()["server"]
     port = int(os.environ.get("PORT", cfg["port"]))
     scheme = os.environ.get("REKIT_SCHEME", cfg.get("scheme", "https")).lower()
     bootstrap()
     threading.Thread(target=_reap_stale_runs, daemon=True, name="stale-reaper").start()
+    threading.Thread(target=_budget_patrol_loop, daemon=True, name="budget-patrol").start()
+    threading.Thread(target=_retention_loop, daemon=True, name="data-retention").start()
+    threading.Thread(target=_reservation_patrol_loop, daemon=True,
+                     name="reservation-patrol").start()
+    threading.Thread(target=_run_queue_loop, daemon=True, name="run-queue").start()
+    threading.Thread(target=_admin_stats_loop, daemon=True, name="admin-stats").start()
     ssl_context = None
     if scheme == "https":
         cert, key = crypto.ensure_tls_cert(

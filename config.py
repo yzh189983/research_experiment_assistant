@@ -26,7 +26,8 @@ SECRET_KEY_FILE = os.path.join(DATA_DIR, "secret.key")
 
 DEFAULTS = {
     "llm": {
-        # 任何 OpenAI 兼容接口都能用：智谱 / DeepSeek / Qwen / OpenAI
+        # 任何 OpenAI 兼容接口都能用：智谱 / DeepSeek / Qwen / OpenAI / 本地 Ollama
+        "provider": "",                 # 厂商预设 id（仅用于回显，不改变调用路径）
         "base_url": "https://open.bigmodel.cn/api/paas/v4",
         "api_key": "",
         "model": "glm-4-plus",
@@ -82,10 +83,18 @@ DEFAULTS = {
         "idle_timeout_sec": 900,        # 15 分钟无消息自动断开
         "max_seconds": 14400,           # 4 小时硬上限
         "ping_interval_sec": 15,
+        # T18：以下阈值外提，改配置即可生效（提示文案里的数字也跟着变）
+        "max_file_bytes": 2097152,      # 终端内编辑 / 写入单个文件的上限（2MB）
+        "preview_bytes": 5242880,       # 终端内文件预览上限（5MB）
+        "log_tail_chars": 400000,       # 运行日志回传时保留的尾部字符数
     },
     "codegen": {
         # 生成代码时必须遵守的指标上报协议，监控端靠它解析曲线
         "metric_protocol": "@@METRIC name=<指标名> value=<数值> [step=<步数>]",
+    },
+    "repro": {
+        # F2：复现包上限（超过则提示先清理工作区大文件）
+        "max_bytes": 20971520,          # 20MB
     },
     "auth": {
         "enabled": True,            # 登录鉴权总开关；关掉即回到单用户免登录模式
@@ -94,15 +103,15 @@ DEFAULTS = {
         "password_reset_ttl_sec": 1800,  # 密码重置链接有效期（默认 30 分钟）
     },
     "mail": {
-        # SMTP 邮件：用于「忘记密码」发送重置链接。默认开启，使用系统邮箱发信。
-        # 密码不写在此处（源码会进版本库），由 data/config.json 加密保存。
+        # SMTP 邮件：用于「忘记密码」发送重置链接。默认关闭，开启后由用户在设置页填写。
+        # 账号密码一律不写进源码（源码会进版本库），由 data/config.json 加密保存。
         # 163 邮箱需在网页端开启 SMTP 并使用「授权码」登录（非网页登录密码）。
-        "enabled": True,
-        "host": "smtp.163.com",
+        "enabled": False,
+        "host": "",
         "port": 465,                # 163 推荐 465 + SSL/TLS
-        "username": "yzh189983@163.com",
+        "username": "",
         "password": "",             # 由 data/config.json 提供（加密落盘）
-        "from_addr": "yzh189983@163.com",
+        "from_addr": "",
         "use_ssl": True,            # True=SSL/TLS(465)，False=STARTTLS
         "timeout": 10,
     },
@@ -123,6 +132,16 @@ DEFAULTS = {
         "user": "",
         "password": "",             # 明文填写即可，落盘会自动加密
         "sslmode": "disable",       # PostgreSQL 的 sslmode；MySQL 忽略
+    },
+    "limits": {
+        # E7：平台级月度费用阈值（LLM + GPU 合计）。0 = 不告警。
+        # 超限后给所有管理员发站内通知，同一自然月只提醒一次。
+        "monthly_cost": 0,
+        "notify_admins": True,
+    },
+    "trash": {
+        # E5：回收站保留天数，到期由后台线程物理清理。
+        "keep_days": 30,
     },
 }
 

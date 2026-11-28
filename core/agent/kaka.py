@@ -11,6 +11,7 @@ import time
 
 import config
 from core import ai_trust, db, dataset_search, llm
+from core.ai import presets
 
 KAKA_SYSTEM = """你是科研实验助手里的智能体「卡卡」，绑定在某个项目和实验上。
 回答规则：
@@ -43,6 +44,12 @@ BROADCAST_EVENTS = {
     "share_revoked": "分享链接撤销",
     "member_changed": "成员变更",
     "gpu_idle": "GPU 空闲",
+    "budget_alert": "预算提醒",     # T20：预算超限后台巡检播报
+    "run_healed": "失败已自动处置",  # F9：按诊断自动换卡 / 重试
+    "batch_result": "扫描结果",     # F3：参数扫描矩阵结论播报
+    "gpu_reservation_remind": "预约即将开始",   # F13：到点前 10 分钟提醒
+    "gpu_reservation_started": "预约已自动启动",  # F13：到点自动起跑
+    "gpu_reservation_noshow": "预约爽约",       # F13：超时未启动
 }
 
 # 54.4 本地数据集目录：只收官方来源，未核实许可一律标注需人工确认
@@ -112,7 +119,11 @@ def _llm_cfg():
 
 def _llm_ready():
     k = config.load_config().get("kaka") or {}
-    return k.get("enabled", True) and bool(_llm_cfg().get("api_key"))
+    if not k.get("enabled", True):
+        return False
+    c = _llm_cfg()
+    # 本地 / 内网服务通常不校验 Key，不能只看 api_key
+    return bool(c.get("api_key") or (c.get("model") and presets.is_local_endpoint(c.get("base_url"))))
 
 
 def _llm_chat(messages, system=None, json_mode=False):
@@ -449,10 +460,13 @@ def _scope_parts(scope):
     return "global", 0, 0
 
 
-def chat(uid, question, scope="global", conversation_id=None, skill_keys=None):
+def chat(uid, question, scope="global", conversation_id=None, skill_keys=None,
+         extra_context=None):
     """多轮对话：带最近历史向模型提问，回答与问题都落库；失败退回规则。
     58：话题路由选会话（可指定 conversation_id）；55：注入本次选择的技能；
-    57：记录上下文快照；56：采集经验。"""
+    57：记录上下文快照；56：采集经验。
+    extra_context：本次提问附带的实时现场（终端文件模式里的主机与当前文件），
+    只进 system 侧的上下文，不当作用户原话落库。"""
     question = str(question or "").strip()
     if not question:
         return {"error": "消息不能为空"}
@@ -493,6 +507,24 @@ def chat(uid, question, scope="global", conversation_id=None, skill_keys=None):
         used_skills = [s for s in used_skills if s["key"] in wanted]
     if skill_block:
         system = (system or "") + "\n\n" + skill_block
+    # 56 RSI：把用户批准并已生效的改进注入 system，让「越用越贴合」真的发生
+    rsi_block = ka.rsi_prompt(uid=uid)
+    if rsi_block:
+        system = (system or "") + "\n\n" + rsi_block
+
+    # 终端文件模式：把「当前主机 / 当前文件」作为实时现场补进上下文（限长，避免撑爆窗口）
+    extra = str(extra_context or "").strip()[:8000]
+    if extra:
+        context = (context or "") + "\n\n【当前正在浏览的服务器与文件】\n" + extra + (
+            "\n\n（以上是用户此刻在文件查看模式里打开的实时现场。用户说「这个文件 / 这段代码 / 这里」"
+            "就是指它，请直接依据上面的路径与文件内容作答；若内容为空或标注未打开，如实说明是空文件"
+            "或还没点开文件，不要要求用户重新粘贴。）")
+        # 同一份内容在 system 里再点一次名：模型偶尔会把长用户消息中段的材料当成「用户没给」，
+        # system 侧的提示能显著减少这类否认回答（只加一句，不重复文件正文，省 token）。
+        system = (system or "") + (
+            "\n\n【本轮已附带实时现场】用户此刻在「文件查看模式」打开了一个文件，"
+            "它的路径与内容就在本轮用户消息的【当前正在浏览的服务器与文件】段里。"
+            "回答必须以那段内容为依据；严禁回答「没收到文件 / 请粘贴代码 / 请给路径」。")
 
     from core import context_usage as cu
     messages = [{"role": h["role"], "content": h["content"]} for h in history]
@@ -504,7 +536,13 @@ def chat(uid, question, scope="global", conversation_id=None, skill_keys=None):
         raw = _llm_chat(messages, system=system)
         if raw:
             answer = raw.strip()[:1200]
-            source, model = "llm", _llm_cfg()["model"]
+            source = "llm"
+            # 卡卡模型没单独配 model 时会回落到主模型，此时按实际模型名展示，
+            # 否则前端标签只能显示笼统的「LLM」。
+            model = _llm_cfg().get("model") or ""
+            if not model:
+                _used = llm.last_usage()
+                model = str((_used or {}).get("model") or "") if isinstance(_used, dict) else ""
             tier = ai_trust.classify(answer)
             usage_info = cu.from_api(llm.last_usage(), model=model)
     if not answer:
@@ -528,8 +566,10 @@ def chat(uid, question, scope="global", conversation_id=None, skill_keys=None):
     assistant_mid = db.add_kaka_message(conv_id, "assistant", answer, meta, uid=uid,
                                         context=snapshot, topic_hint=topic_hint)
     # 56 经验采集（RSI 关闭时也只轻量记录，供后续开启时分析）
+    # 带上 message_id：用户随后点「有用 / 需纠正」时覆盖这条，而不是再计一次
     ka.record_experience("answer", context=(question[:120]), feedback="none",
-                         outcome=f"source={source};tier={tier}", uid=uid)
+                         outcome=f"source={source};tier={tier}",
+                         message_id=assistant_mid, uid=uid)
     return {"answer": answer, "tier": tier, "source": source, "model": model,
             "conversation_id": conv_id, "topic": topic_hint,
             "routed": topic_info.get("routed"), "context": snapshot,
@@ -589,9 +629,18 @@ def notify_idle_gpu(pid, uid=None):
     sent = 0
     for r in db.gpu_idle_candidates(pid):
         label = r["name"] or ("GPU %d" % (r["gpu_index"] or 0))
-        if broadcast(pid, "gpu_idle", f"{label} 已空闲",
-                     "当前没有排队任务，可以安排下一位使用。",
-                     extra={"resource_id": r["id"]}, uid=uid):
+        # 60：空闲按全组视角判定，播报里附上其他项目正在排队的人，避免"整组以为没人用"
+        holders = db.gpu_card_holders(r["host_id"], r["gpu_index"], exclude_project_id=pid)
+        if holders:
+            queue = "；".join(
+                "项目「%s」%s 排队中" % (h.get("project_name") or "其他项目",
+                                        h.get("user_name") or "成员")
+                for h in holders[:3])
+            detail = f"本项目没有排队任务；{queue}，排程前先在日程里确认时段。"
+        else:
+            detail = "全组视角当前没有排队任务，可以安排下一位使用。"
+        if broadcast(pid, "gpu_idle", f"{label} 已空闲", detail,
+                     extra={"resource_id": r["id"], "holders": holders[:5]}, uid=uid):
             sent += 1
     return sent
 

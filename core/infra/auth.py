@@ -2,14 +2,13 @@
 
 依赖 werkzeug 的密码哈希（Flask 自带，无需额外装包）。
 """
-import functools
-import hashlib
-import hmac
 import base64
+import functools
 import hashlib
 import hmac
 import os
 import secrets
+import struct
 import time
 
 from flask import g, jsonify, redirect, request, session, url_for
@@ -28,15 +27,74 @@ def token_path():
 
 
 # ---------------- 密码 ----------------
+# T28：首选 argon2id（argon2-cffi，内存硬、抗 GPU 爆破，参数取 OWASP 推荐
+# m=19MiB, t=2, p=1）；没装依赖时退回 werkzeug 的 scrypt，功能不受影响。
+# 老哈希（pbkdf2 / scrypt / 旧参数 argon2）在下次登录成功时就地重写，用户无感。
+try:
+    from argon2 import PasswordHasher
+    from argon2.exceptions import InvalidHash, VerificationError, VerifyMismatchError
+
+    _ARGON2 = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1)
+    PASSWORD_METHOD = "argon2id"
+except Exception:                       # pragma: no cover - 缺依赖时的回退路径
+    _ARGON2 = None
+    PASSWORD_METHOD = "scrypt"
+
+
 def hash_password(pw):
-    return generate_password_hash(pw, method="pbkdf2:sha256:260000")
+    if _ARGON2 is not None:
+        return _ARGON2.hash(str(pw))
+    return generate_password_hash(pw, method=PASSWORD_METHOD)
+
+
+def _argon2_ok(stored, pw):
+    if _ARGON2 is None:
+        return False
+    try:
+        _ARGON2.verify(stored, str(pw))
+        return True
+    except (VerifyMismatchError, VerificationError, InvalidHash):
+        return False
+    except Exception:
+        return False
+
+
+def need_rehash(stored):
+    """当前哈希是否落后于首选算法/参数（用于登录后透明升级）。"""
+    stored = str(stored or "")
+    if not stored:
+        return False
+    if _ARGON2 is not None:
+        if not stored.startswith("$argon2"):
+            return True
+        try:
+            return _ARGON2.check_needs_rehash(stored)
+        except Exception:
+            return True
+    return not stored.startswith(PASSWORD_METHOD + ":")
 
 
 def verify_password(user, pw):
     try:
-        return check_password_hash(user["password_hash"], pw)
+        stored = user["password_hash"] or ""
     except Exception:
         return False
+    if not stored:
+        return False
+    if stored.startswith("$argon2"):
+        ok = _argon2_ok(stored, pw)
+    else:
+        try:
+            ok = check_password_hash(stored, pw)
+        except Exception:
+            return False
+    if ok and need_rehash(stored):
+        # 透明升级：老 pbkdf2/scrypt 哈希在本次登录后换成 argon2id
+        try:
+            db.update_user(user["id"], password_hash=hash_password(pw))
+        except Exception:
+            pass
+    return ok
 
 
 # ---------------- API token ----------------
@@ -44,11 +102,24 @@ def _token_digest(token, salt):
     return hashlib.sha256(f"{salt}:{token}".encode()).hexdigest()
 
 
-def issue_token(uid, save_local=False):
-    """生成新 token，只把摘要存库，明文返回给调用方。"""
+def _token_lookup(token):
+    """T6：不可逆的定位哈希，配合 users.token_lookup 唯一索引，避免逐个用户比较。"""
+    return hashlib.sha256(f"lookup:{token}".encode()).hexdigest()
+
+
+def issue_token(uid, save_local=False, scope="write", days=0):
+    """生成新 token，只把摘要存库，明文返回给调用方。
+
+    E9：scope=read 时该 token 只能读（GET/HEAD），days>0 时到期自动失效。
+    """
     token = secrets.token_urlsafe(32)
     salt = secrets.token_hex(16)
-    db.update_user(uid, api_token_hash=_token_digest(token, salt), token_salt=salt)
+    db.update_user(uid, api_token_hash=_token_digest(token, salt), token_salt=salt,
+                   token_lookup=_token_lookup(token))
+    try:
+        db.set_token_policy(uid, scope=scope, days=days)
+    except Exception:
+        pass          # 老库还没迁移到 v12 时不影响签发
     if save_local:
         import os
         config.ensure_dirs()
@@ -63,7 +134,7 @@ def issue_token(uid, save_local=False):
 
 
 def revoke_token(uid):
-    db.update_user(uid, api_token_hash="", token_salt="")
+    db.update_user(uid, api_token_hash="", token_salt="", token_lookup="")
     try:
         import os
         os.remove(token_path())
@@ -97,15 +168,34 @@ def migrate_local_token():
         pass
 
 
+def _token_expired(u):
+    """E9：token 是否过期（0 表示长期有效）。"""
+    exp = float(u.get("token_expires_at") or 0)
+    return bool(exp and time.time() > exp)
+
+
 def user_by_token(token):
     if not token:
+        return None
+    # T6：先按不可逆定位哈希走唯一索引；老库没有该值时退化为一次全表扫描并回填。
+    hit = db.q1("SELECT id FROM users WHERE token_lookup=? AND api_token_hash!=''",
+                (_token_lookup(token),))
+    if hit:
+        u = db.get_user(hit["id"])
+        if u and hmac.compare_digest(_token_digest(token, u.get("token_salt") or ""),
+                                     u.get("api_token_hash") or ""):
+            return None if _token_expired(u) else u
         return None
     rows = db.q("SELECT * FROM users WHERE api_token_hash!=''")
     for r in rows:
         u = dict(r)
         if hmac.compare_digest(_token_digest(token, u.get("token_salt") or ""),
                                u["api_token_hash"]):
-            return u
+            try:
+                db.update_user(u["id"], token_lookup=_token_lookup(token))
+            except Exception:
+                pass
+            return None if _token_expired(u) else u
     return None
 
 
@@ -124,13 +214,20 @@ def current_user():
     user = None
     uid = session.get(SESSION_KEY)
     if uid:
-        user = db.get_user(uid)
+        # E9：登录设备被踢下线后，旧 session 立即失效
+        sid = session.get("sid")
+        if sid and not db.session_alive(sid, uid):
+            session.clear()
+            uid = None
+        if uid:
+            user = db.get_user(uid)
     if not user:
         token = _bearer_token() or request.args.get("token", "")
         if token:
             user = user_by_token(token)
     if user:
         g._auth_user = user
+        g._auth_via_token = bool(_bearer_token() or request.args.get("token", ""))
         # 同步到 config 上下文，db 层据此自动过滤
         config.set_current_uid(user["id"])
     return user
@@ -140,6 +237,12 @@ def login_user(uid, remember=False):
     session.clear()
     session[SESSION_KEY] = int(uid)
     session.permanent = bool(remember)
+    # E9：一个会话 = 一台设备，可在「账号安全」页单独踢下线
+    try:
+        session["sid"] = db.create_user_session(
+            uid, ip=request.remote_addr or "", ua=request.headers.get("User-Agent", ""))
+    except Exception:
+        pass
     db.update_user(uid, last_login=db.now())
     g._auth_user = db.get_user(uid)
     config.set_current_uid(int(uid))
@@ -262,11 +365,114 @@ def make_share_token():
     return "s_" + secrets.token_urlsafe(18)
 
 
+SHARE_KDF_ROUNDS = 120_000          # 无 argon2 依赖时 PBKDF2-HMAC-SHA256 轮数
+
+
 def hash_share_password(password, salt):
-    return hashlib.sha256((salt + str(password)).encode("utf-8")).hexdigest()
+    """分享链接密码：argon2id 优先（盐由 PH 随机生成，salt 混入待哈希串），
+    无依赖时退回 PBKDF2-HMAC-SHA256，格式 pbkdf2:<轮数>:<hex>。"""
+    secret = "%s:%s" % (salt, password)
+    if _ARGON2 is not None:
+        return _ARGON2.hash(secret)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", str(password).encode("utf-8"), str(salt).encode("utf-8"), SHARE_KDF_ROUNDS)
+    return "pbkdf2:%d:%s" % (SHARE_KDF_ROUNDS, digest.hex())
+
+
+def share_hash_needs_rehash(password_hash):
+    """分享密码哈希是否需要升级（老裸 sha256 / pbkdf2 / 旧 argon2 参数）。"""
+    stored = str(password_hash or "")
+    if not stored:
+        return False
+    if _ARGON2 is None:
+        return not stored.startswith("pbkdf2:")
+    if not stored.startswith("$argon2"):
+        return True
+    try:
+        return _ARGON2.check_needs_rehash(stored)
+    except Exception:
+        return True
 
 
 def verify_share_password(password, salt, password_hash):
+    """兼容三种格式：argon2id、pbkdf2:<rounds>:<hex>、老 salt+sha256 的裸 hex。"""
     if not password_hash:
         return True
-    return hmac.compare_digest(hash_share_password(password or "", salt), password_hash)
+    pw = str(password or "")
+    stored = str(password_hash)
+    if stored.startswith("$argon2"):
+        return _argon2_ok(stored, "%s:%s" % (salt, pw))
+    if stored.startswith("pbkdf2:"):
+        try:
+            _, rounds_s, hexd = stored.split(":", 2)
+            expect = hashlib.pbkdf2_hmac(
+                "sha256", pw.encode("utf-8"), str(salt).encode("utf-8"), int(rounds_s)).hex()
+        except Exception:
+            return False
+        return hmac.compare_digest(expect, hexd)
+    legacy = hashlib.sha256((str(salt) + pw).encode("utf-8")).hexdigest()
+    return hmac.compare_digest(legacy, stored)
+
+# ---------------- E9 两步验证（TOTP，RFC 6238，纯标准库） ----------------
+def new_totp_secret():
+    """生成 20 字节随机密钥（base32，去掉补位符，Google Authenticator 可直接扫）。"""
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def totp_code(secret, ts=None, digits=6, step=30):
+    """按时间片算 6 位验证码。密钥非法时返回空串。"""
+    secret = str(secret or "").strip().upper().replace(" ", "")
+    if not secret:
+        return ""
+    pad = "=" * (-len(secret) % 8)
+    try:
+        key = base64.b32decode(secret + pad)
+    except Exception:
+        return ""
+    counter = int((ts if ts is not None else time.time()) // step)
+    digest = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    off = digest[-1] & 0x0F
+    num = (struct.unpack(">I", digest[off:off + 4])[0] & 0x7FFFFFFF) % (10 ** digits)
+    return str(num).zfill(digits)
+
+
+def totp_verify(secret, code, window=1):
+    """校验验证码，允许前后各 window 个时间片（容忍手机时钟漂移）。"""
+    code = str(code or "").strip().replace(" ", "")
+    if not secret or len(code) != 6 or not code.isdigit():
+        return False
+    t = time.time()
+    return any(hmac.compare_digest(totp_code(secret, t + i * 30), code)
+               for i in range(-window, window + 1))
+
+
+def totp_secret_of(user):
+    """取用户密钥（落库时用 crypto 加密，这里解密；旧明文也能读）。"""
+    raw = str((user or {}).get("totp_secret") or "")
+    if not raw:
+        return ""
+    try:
+        return crypto.decrypt(raw) if raw.startswith(crypto.PREFIX) else raw
+    except Exception:
+        return ""
+
+
+def provisioning_uri(user, secret, issuer="Rekit"):
+    """otpauth:// 链接，前端画成二维码。"""
+    from urllib.parse import quote
+    name = str((user or {}).get("username") or "user")
+    return ("otpauth://totp/%s:%s?secret=%s&issuer=%s&digits=6&period=30"
+            % (quote(issuer), quote(name), secret, quote(issuer)))
+
+
+def enable_totp(user, secret):
+    """开启两步验证：密钥加密后落库。"""
+    db.save_totp_secret(user["id"], crypto.encrypt(secret), enabled=True)
+
+
+def disable_totp(user):
+    db.save_totp_secret(user["id"], "", enabled=False)
+
+
+def totp_enabled(user):
+    return bool(int((user or {}).get("totp_enabled") or 0))

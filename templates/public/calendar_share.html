@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>{% if view %}{{ view.owner.username }} 的日历{% else %}链接已失效{% endif %} · 科研实验助手</title>
+<link rel="stylesheet" href="{{ asset('css/app.css') }}">
+<link rel="stylesheet" href="{{ asset('css/pages.css') }}">
+</head>
+<body class="page-pub-cal">
+<main class="pub-cal">
+{% if not view %}
+  <div class="pub-cal-card dead">
+    <span class="pub-cal-glyph">🗓</span>
+    <b>{% if reason == 'expired' %}这个链接已经过期{% else %}这个链接已经失效{% endif %}</b>
+    <p class="tiny faint">{% if reason == 'expired' %}超过有效期了，让对方重新发一个就行。{% else %}可能被分享者关掉了，也可能链接本身就不对。让对方重新发一个就行。{% endif %}</p>
+  </div>
+{% else %}
+  {% set status_text = {'planned': '计划中', 'done': '已完成', 'skipped': '已跳过'} %}
+  <header class="pub-cal-head">
+    <span class="pub-cal-glyph sm">🗓</span>
+    <div class="pub-cal-head-main">
+      <b>{{ view.owner.username }} 的日历</b>
+      <span class="tiny faint">
+        {{ view.start }} → {{ view.end }} · 共 {{ view.days }} 天 · 只读快照
+      </span>
+    </div>
+  </header>
+
+  <p class="pub-cal-note tiny faint">
+    只显示对方愿意共享的安排（日期 / 标题 / 状态），不含完成结果、项目与实验细节。
+  </p>
+
+  {% if view['items'] %}
+    {% set ns = namespace(last='') %}
+    <div class="pub-cal-list">
+    {% for it in view['items'] %}
+      {% if it.plan_date != ns.last %}
+        {% set ns.last = it.plan_date %}
+        <div class="pub-cal-day">{{ it.plan_date }}</div>
+      {% endif %}
+      <div class="pub-cal-row st-{{ it.status or 'planned' }}">
+        <i class="pub-cal-dot"></i>
+        <span class="pub-cal-title">{{ it.title }}</span>
+        {% if it.est_hours %}<span class="pub-cal-hours">{{ '%.1f'|format(it.est_hours) }}h</span>{% endif %}
+        <span class="pub-cal-st">{{ status_text.get(it.status or 'planned', it.status) }}</span>
+      </div>
+    {% endfor %}
+    </div>
+  {% else %}
+    <div class="pub-cal-card">
+      <b>这段时间是空的</b>
+      <p class="tiny faint">对方暂时没有可共享的安排。</p>
+    </div>
+  {% endif %}
+
+  <footer class="pub-cal-foot tiny faint">
+    科研实验助手 · rekit · 内容随对方更新而变化，刷新即可看到最新快照
+  </footer>
+{% endif %}
+</main>
+</body>
+</html>

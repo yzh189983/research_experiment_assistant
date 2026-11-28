@@ -90,14 +90,19 @@ function kakaBody() {
     context_window: Number(document.getElementById('k-context-window')?.value || 0),
   };
 }
+function llmBody() {
+  const sel = document.getElementById('s-provider');
+  return {
+    provider: sel ? sel.value : '',
+    base_url: document.getElementById('s-url').value.trim(),
+    model: document.getElementById('s-model').value.trim(),
+    api_key: document.getElementById('s-key').value.trim(),
+    temperature: Number(document.getElementById('s-temp').value),
+  };
+}
 document.getElementById('btn-save').onclick = async () => {
   const body = {
-    llm: {
-      base_url: document.getElementById('s-url').value.trim(),
-      model: document.getElementById('s-model').value.trim(),
-      api_key: document.getElementById('s-key').value.trim(),
-      temperature: Number(document.getElementById('s-temp').value),
-    },
+    llm: llmBody(),
     monitor: {
       interval_sec: Number(document.getElementById('s-interval').value),
       stall_warn_sec: Number(document.getElementById('s-stall').value),
@@ -146,11 +151,43 @@ document.getElementById('btn-test').onclick = async () => {
   const el = document.getElementById('test-result');
   el.textContent = '测试中…'; el.style.color = 'var(--muted)';
   try {
+    // 先落盘再测，否则测的是磁盘上的旧配置
+    await api('/api/settings', { method: 'POST', body: { llm: llmBody() } });
     const r = await api('/api/llm/test', { method: 'POST' });
     if (r.ok) { el.textContent = '✓ 可用：' + r.reply; el.style.color = 'var(--accent)'; }
     else { el.textContent = '✕ ' + r.error; el.style.color = 'var(--err)'; }
   } catch (e) { el.textContent = '✕ ' + e.message; el.style.color = 'var(--err)'; }
 };
+
+// 厂商预设：选厂商带出地址与模型建议，本地框架给一键填入
+(async () => {
+  const sel = document.getElementById('s-provider');
+  if (!sel) return;
+  const urlEl = document.getElementById('s-url');
+  const modelEl = document.getElementById('s-model');
+  const modelList = document.getElementById('s-model-list');
+  const esc = s => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  let providers = [];
+  try {
+    const r = await api('/api/llm/presets');
+    providers = r.providers || [];
+    sel.innerHTML = providers.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+    sel.value = r.current || 'custom';
+  } catch (e) { return; }
+  const byId = id => providers.find(p => p.id === id) || {};
+  const syncModels = p => {
+    if (modelList) modelList.innerHTML = (p.models || []).map(m => `<option value="${esc(m)}"></option>`).join('');
+  };
+  syncModels(byId(sel.value));
+  sel.onchange = () => {
+    const p = byId(sel.value);
+    if (p.base_url) urlEl.value = p.base_url;
+    if (p.default_model) modelEl.value = p.default_model;
+    syncModels(p);
+  };
+})();
 
 const btnToken = document.getElementById('btn-token');
 if (btnToken) btnToken.onclick = async () => {
@@ -273,6 +310,27 @@ if (btnNtTest) btnNtTest.onclick = async () => {
     const r = await api('/api/notify/test', { method: 'POST', body: { webhook_url: notifyBody().webhook_url } });
     if (r.ok) { el.textContent = '✓ 测试消息已发送'; el.style.color = 'var(--accent)'; }
     else { el.textContent = '✕ ' + (r.error || '发送失败'); el.style.color = 'var(--err)'; }
+  } catch (e) { el.textContent = '✕ ' + e.message; el.style.color = 'var(--err)'; }
+};
+
+// 个人订阅（运行事件）
+const btnSubSave = document.getElementById('btn-sub-save');
+if (btnSubSave) btnSubSave.onclick = async () => {
+  const el = document.getElementById('sub-result');
+  el.textContent = '保存中…'; el.style.color = 'var(--muted)';
+  try {
+    await api('/api/profile/notify', {
+      method: 'POST',
+      body: {
+        on_finish: document.getElementById('sub-finish').checked,
+        on_fail: document.getElementById('sub-fail').checked,
+        on_guard: document.getElementById('sub-guard').checked,
+        email: document.getElementById('sub-email').checked,
+        webhook: document.getElementById('sub-webhook').value.trim()
+      }
+    });
+    el.textContent = '✓ 已保存'; el.style.color = 'var(--accent)';
+    toast('订阅已保存');
   } catch (e) { el.textContent = '✕ ' + e.message; el.style.color = 'var(--err)'; }
 };
 
@@ -448,9 +506,23 @@ async function loadRsi() {
     document.getElementById('rsi-min').value = cfg.min_samples;
     document.getElementById('rsi-window').value = cfg.window;
     const pv = document.getElementById('rsi-preview');
-    if (pv) pv.innerHTML = `<span data-i18n="${cfg.enabled ? 'common.enabled' : 'common.defaultOff'}">${cfg.enabled ? '已启用' : '默认关闭'}</span> · <span data-i18n="common.proposals">提案</span> ${(props.items || []).filter(p => p.status === 'pending').length} <span data-i18n="common.pendingReview">待审</span>`;
+    if (pv) pv.innerHTML = `<span data-i18n="${cfg.enabled ? 'common.enabled' : 'common.defaultOff'}">${cfg.enabled ? '已启用' : '默认关闭'}</span> · <span data-i18n="common.proposals">提案</span> ${(props.items || []).filter(p => p.status === 'pending').length} <span data-i18n="common.pendingReview">待审</span> · 生效 ${(cfg.applied || []).length}`;
     renderRsiProposals(props.items || []);
+    renderRsiApplied(cfg.applied || []);
   } catch (e) { toast(e.message, true); }
+}
+
+function bindRsiDecide(box) {
+  box.querySelectorAll('.rsi-decide').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try {
+      const r = await api('/api/kaka/rsi/decide', { method: 'POST', body: { id: Number(b.dataset.id), decision: b.dataset.decision } });
+      toast(b.dataset.decision === 'approved'
+        ? `已批准并生效${r && r.applied_count ? `（当前生效 ${r.applied_count} 条）` : ''}`
+        : '已' + ({ rejected: '拒绝', rolled_back: '回滚' }[b.dataset.decision] || b.dataset.decision));
+      loadRsi();
+    } catch (e) { toast(e.message, true); b.disabled = false; }
+  });
 }
 
 function renderRsiProposals(items) {
@@ -459,23 +531,65 @@ function renderRsiProposals(items) {
   const stat = document.getElementById('rsi-stat');
   if (stat) stat.textContent = items.length ? `共 ${items.length} 条提案（含历史）` : '还没有提案，回答被纠正后可点「生成提案」。';
   if (!items.length) { box.innerHTML = ''; return; }
-  box.innerHTML = '<div class="tiny faint" style="margin-bottom:6px">最近提案</div>' + items.slice(0, 8).map(p => `
-    <div class="rsi-prop" data-pid="${p.id}">
-      <div class="rsi-prop-head"><b>${esc(p.title)}</b><span class="rsi-badge ${esc(p.status)}">${esc(p.status)}</span></div>
-      <div class="rsi-prop-body">${esc(p.rationale)}</div>
-      <div class="rsi-prop-change"><code>${esc(p.old_value)}</code> → <code>${esc(p.new_value)}</code></div>
-      ${p.status === 'pending' ? `<div class="rsi-prop-actions">
-        <button class="btn sm rsi-decide" data-id="${p.id}" data-decision="approved">批准</button>
-        <button class="btn ghost sm rsi-decide" data-id="${p.id}" data-decision="rejected">拒绝</button>
-      </div>` : (p.status === 'approved' ? `<div class="rsi-prop-actions"><button class="btn ghost sm rsi-decide" data-id="${p.id}" data-decision="rolled_back">回滚</button></div>` : '')}
-    </div>`).join('');
-  box.querySelectorAll('.rsi-decide').forEach(b => b.onclick = async () => {
-    try {
-      await api('/api/kaka/rsi/decide', { method: 'POST', body: { id: Number(b.dataset.id), decision: b.dataset.decision } });
-      toast('已' + ({ approved: '批准', rejected: '拒绝', rolled_back: '回滚' }[b.dataset.decision]));
-      loadRsi();
-    } catch (e) { toast(e.message, true); }
+  // T13：标题固定，提案按 id 复用节点，批准/回滚后只有涉及的那条重渲染
+  let head = box.querySelector('[data-role="rsi-head"]');
+  let listEl = box.querySelector('[data-role="rsi-list"]');
+  if (!head || !listEl) {
+    box.innerHTML = '';
+    head = document.createElement('div');
+    head.className = 'tiny faint';
+    head.style.marginBottom = '6px';
+    head.dataset.role = 'rsi-head';
+    head.textContent = '最近提案';
+    listEl = document.createElement('div');
+    listEl.dataset.role = 'rsi-list';
+    box.appendChild(head);
+    box.appendChild(listEl);
+  }
+  renderList(listEl, items.slice(0, 8), p => p.id, (p, node) => {
+    if (!node) {
+      node = document.createElement('div');
+      node.className = 'rsi-prop';
+      node.innerHTML = '<div class="rsi-prop-head"><b></b><span class="rsi-badge"></span></div>' +
+        '<div class="rsi-prop-body"></div>' +
+        '<div class="rsi-prop-change"><code></code> → <code></code></div>' +
+        '<div class="rsi-prop-actions"></div>';
+    }
+    node.dataset.pid = p.id;
+    node.querySelector('.rsi-prop-head b').textContent = p.title || '';
+    const badge = node.querySelector('.rsi-badge');
+    badge.className = 'rsi-badge ' + (p.status || '');
+    badge.textContent = p.status || '';
+    node.querySelector('.rsi-prop-body').textContent = p.rationale || '';
+    const codes = node.querySelectorAll('.rsi-prop-change code');
+    codes[0].textContent = p.old_value == null ? '' : p.old_value;
+    codes[1].textContent = p.new_value == null ? '' : p.new_value;
+    node.querySelector('.rsi-prop-actions').innerHTML =
+      p.status === 'pending'
+        ? `<button class="btn sm rsi-decide" data-id="${p.id}" data-decision="approved">批准并生效</button>
+        <button class="btn ghost sm rsi-decide" data-id="${p.id}" data-decision="rejected">拒绝</button>`
+        : (p.status === 'approved'
+          ? `<button class="btn ghost sm rsi-decide" data-id="${p.id}" data-decision="rolled_back">回滚</button>`
+          : '');
+    return node;
   });
+  bindRsiDecide(listEl);
+}
+
+function renderRsiApplied(items) {
+  const box = document.getElementById('rsi-applied');
+  const stat = document.getElementById('rsi-applied-stat');
+  if (!box) return;
+  if (stat) stat.textContent = items.length
+    ? `当前生效 ${items.length} 条：已注入卡卡提示词 / 技能参数，可随时停用回滚。`
+    : '当前没有生效的改进：批准提案后会立刻改变卡卡的回答方式。';
+  box.innerHTML = items.map(a => `
+    <div class="rsi-prop">
+      <div class="rsi-prop-head"><b>${esc(a.text)}</b><span class="rsi-badge approved">生效中</span></div>
+      <div class="rsi-prop-body">${esc(a.target_key)}${a.category === 'skill_param' ? ' · 技能参数' : ' · 回答偏好'}</div>
+      <div class="rsi-prop-actions"><button class="btn ghost sm rsi-decide" data-id="${a.proposal_id}" data-decision="rolled_back">停用</button></div>
+    </div>`).join('');
+  bindRsiDecide(box);
 }
 
 const btnRsiSave = document.getElementById('btn-rsi-save');
@@ -494,7 +608,9 @@ if (btnRsiGen) btnRsiGen.onclick = async () => {
   btnRsiGen.disabled = true;
   try {
     const r = await api('/api/kaka/rsi/generate', { method: 'POST', body: {} });
-    if (r.error) toast(r.error, true); else toast(`生成 ${r.count} 条提案`);
+    if (r.error) toast(r.error, true);
+    else if (r.count) toast(`生成 ${r.count} 条新提案${r.llm ? '（含模型提炼）' : ''}`);
+    else toast('没有新的可改进点：同类提案已在待审或已生效');
     loadRsi();
   } catch (e) { toast(e.message, true); }
   finally { btnRsiGen.disabled = false; }

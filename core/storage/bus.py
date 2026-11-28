@@ -4,16 +4,20 @@
 断线后按 id 补发）。内存 buffer 只作为热缓存，不再是唯一真相。
 """
 import json
+import logging
 import queue
 import threading
 
 from core import db
+
+logger = logging.getLogger(__name__)
 
 _lock = threading.Lock()
 _subscribers = {}          # exp_id -> set(queue)
 _buffer = {}               # exp_id -> list[item]  最近事件，用于新连接即时补齐
 BUF_MAX = 300
 _last_id = 0               # 最近一次发布事件的全局 id（用于内存事件的 id 字段）
+_drop_count = 0            # T8：事件落库失败累计次数
 
 
 def subscribe(exp_id):
@@ -27,6 +31,12 @@ def subscribe(exp_id):
         except queue.Full:
             break
     return q
+
+
+def subscriber_count():
+    """T14：给 /healthz 用的订阅总数（只暴露计数，不暴露内容）。"""
+    with _lock:
+        return sum(len(s) for s in _subscribers.values())
 
 
 def unsubscribe(exp_id, q):
@@ -51,10 +61,11 @@ def publish(exp_id, item):
     except Exception as e:
         wire = dict(item)
         wire["_id"] = _last_id
-        try:
-            print(f"[bus] 事件落库失败: {e}", flush=True)
-        except Exception:
-            pass
+        # T8：落库失败按条数统计，每 50 次提示一次，避免刷屏掩盖其它错误
+        global _drop_count
+        _drop_count += 1
+        if _drop_count == 1 or _drop_count % 50 == 0:
+            logger.warning("事件落库失败（累计 %d 次）: %s", _drop_count, e)
     with _lock:
         buf = _buffer.setdefault(exp_id, [])
         buf.append(wire)

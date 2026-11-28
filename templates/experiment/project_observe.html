@@ -21,8 +21,11 @@
 {% if not pwd_ok %}
 <section class="card card-pad">
   <div class="sec-title">此链接需要访问密码</div>
+  {% if pwd_locked %}
+  <p class="hint" style="color:var(--danger)">密码错误次数过多，链接已锁定 10 分钟，请稍后再试。</p>
+  {% endif %}
   <form method="get" style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
-    <input type="password" name="p" placeholder="访问密码" autocomplete="off" required>
+    <input type="password" name="p" aria-label="访问密码" placeholder="访问密码" autocomplete="off" required>
     <button class="btn primary" type="submit">查看项目</button>
   </form>
 </section>

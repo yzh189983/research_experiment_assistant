@@ -1,0 +1,301 @@
+{% extends "layouts/base.html" %}
+{% block title %}跨实验对比 · 科研实验助手{% endblock %}
+{% block body_class %}page-compare{% endblock %}
+{% block body %}
+<div class="cmp-page">
+  {% if not cmp %}
+  <header class="cmp-head">
+    <div>
+      <h1>跨实验对比</h1>
+      <p class="faint">勾选 2–5 个实验，比「A 方法 vs B 方法」或「上个月的版本 vs 这个月的版本」。顺手做可比性检查：数据版本、seed、环境、代码快照。</p>
+    </div>
+  </header>
+  {% if reason %}<div class="cmp-alert bad"><b>无法对比</b><span>{{ reason }}</span></div>{% endif %}
+  {% if candidates %}
+  <form class="cmp-pick-form card" id="cmp-pick-form">
+    <div class="card-pad">
+      <div class="cmp-pick-bar">
+        <span class="faint tiny">已选 <b id="cmp-pick-count">0</b> / 5</span>
+        <button class="btn sm" type="submit" id="cmp-pick-go" disabled>开始对比</button>
+      </div>
+      <div class="cmp-pick-list">
+        {% for e in candidates %}
+        <label class="cmp-pick-item">
+          <input type="checkbox" class="cmp-pick-box" value="{{ e.id }}">
+          <span class="cmp-pick-main">
+            <b>{{ e.title }}</b>
+            <small>{{ e.project_name or '个人项目' }} · {{ e.run_count }} 次运行 · No. {{ '%03d' % e.id }}</small>
+          </span>
+          {{ statusBadge(e.status) | safe }}
+        </label>
+        {% endfor %}
+      </div>
+    </div>
+  </form>
+  {% else %}
+  <div class="empty">还没有实验，先在<a href="/home">工作台</a>建一个。</div>
+  {% endif %}
+
+  {% else %}
+  <header class="cmp-head">
+    <div>
+      <h1>跨实验对比</h1>
+      <p class="faint">
+        {{ cmp.experiments|length }} 个实验 · {{ cmp.metric_names|length }} 个可比指标 ·
+        每个实验取「已结束 run 的最后一次指标值」算均值 / 中位数 / 标准差，曲线取最新一次已结束 run
+      </p>
+    </div>
+    <div class="cmp-head-ops">
+      <a class="btn ghost sm" href="/compare">换一组</a>
+      <a class="btn sm" href="/api/experiments/compare.csv?ids={{ cmp.ids|join(',') }}">导出 CSV</a>
+    </div>
+  </header>
+
+  <section class="cmp-alert {{ 'ok' if cmp.comparable else 'bad' }}">
+    <b>{{ '可以直接比较' if cmp.comparable else '不可直接比较' }}</b>
+    <span>
+      {% if cmp.comparable %}
+        数据版本、seed、环境都一致，指标差异可以归因到方法 / 超参。
+      {% else %}
+        {% for w in cmp.warnings %}{{ w }}{% if not loop.last %}；{% endif %}{% endfor %}
+      {% endif %}
+    </span>
+  </section>
+
+  <div class="cmp-checks">
+    {% for c in cmp.checks %}
+    <div class="cmp-check {{ 'unknown' if c.unchecked else ('ok' if c.ok else ('bad' if c.severity == 'block' else 'warn')) }}">
+      <div class="cmp-check-head">
+        <b>{{ c.label }}</b>
+        <span class="cmp-check-tag">{{ '未记录' if c.unchecked else ('一致' if c.ok else ('不可比' if c.severity == 'block' else ('注意' if c.severity == 'warn' else '不同'))) }}</span>
+      </div>
+      <div class="cmp-check-vals">
+        {% for k, v in c.detail.items() %}
+        <span><em>{{ ('#' ~ k) if k.isdigit() else k }}</em> {{ v or '—' }}</span>
+        {% endfor %}
+      </div>
+      {% if c.note %}<p class="cmp-check-note">{{ c.note }}</p>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+
+  {% if cmp.metric_names %}
+  <section class="card cmp-chart-card">
+    <div class="card-pad">
+      <div class="cmp-chart-head">
+        <select id="cmp-metric" class="log-tool" aria-label="选择指标">
+          {% for n in cmp.metric_names %}<option value="{{ n }}">{{ n }}</option>{% endfor %}
+        </select>
+        <label class="tiny faint"><input type="checkbox" id="cmp-norm" style="width:auto"> 归一化（只看曲线形状）</label>
+        <span class="tiny faint" id="cmp-chart-hint"></span>
+      </div>
+      <canvas id="cmp-canvas" height="320" aria-label="指标曲线叠加对比"></canvas>
+      <div class="cmp-legend" id="cmp-legend"></div>
+    </div>
+  </section>
+
+  <section class="card cmp-table-card">
+    <div class="card-pad">
+      <table class="mt cmp-table" id="cmp-table">
+        <thead>
+          <tr>
+            <th>实验</th>
+            <th>项目</th>
+            <th>run</th>
+            {% for n in cmp.metric_names %}<th>{{ n }}</th>{% endfor %}
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <p class="tiny faint cmp-note">
+        单元格是「均值 ± 标准差（run 数）」；绿色为该指标最优，灰色「—」表示这个实验没有该指标（不会被静默丢弃）。
+      </p>
+    </div>
+  </section>
+  {% else %}
+  <div class="empty">这些实验还没有指标数据，先各跑一次再回来对比。</div>
+  {% endif %}
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+{% if cmp %}
+<script id="cmp-boot" type="application/json">{{ cmp|tojson }}</script>
+<script>
+(function () {
+  'use strict';
+  var CMP = JSON.parse(document.getElementById('cmp-boot').textContent);
+  var COLORS = ['#15803D', '#B45309', '#1D4ED8', '#9A2A1E', '#6D28D9'];
+  var HIGHER = /acc|f1|auc|bleu|rouge|em|score|reward|precision|recall/i;
+
+  function higherBetter(n) { return HIGHER.test(String(n)); }
+  function fmt(v) {
+    if (v == null || !isFinite(v)) return '—';
+    var a = Math.abs(v);
+    if (a >= 1000) return v.toFixed(0);
+    if (a >= 1) return v.toFixed(3);
+    return v.toFixed(4);
+  }
+  function short(it) { return 'No.' + it.id + ' ' + it.title; }
+
+  // ---------- 表格 ----------
+  function renderTable() {
+    var body = document.querySelector('#cmp-table tbody');
+    if (!body) return;
+    var names = CMP.metric_names;
+    body.innerHTML = CMP.experiments.map(function (it, i) {
+      var cells = names.map(function (n) {
+        var m = it.metrics[n];
+        if (!m) return '<td class="cmp-gap" title="该实验没有这个指标">—</td>';
+        return '<td class="mono" data-eid="' + it.id + '" data-metric="' + n + '" data-v="' + m.mean + '">'
+          + fmt(m.mean) + ' ± ' + fmt(m.std) + ' <em class="faint">(' + m.n + ')</em></td>';
+      }).join('');
+      return '<tr>'
+        + '<td><span class="cmp-dot" style="background:' + COLORS[i % COLORS.length] + '"></span>'
+        + '<a href="/exp/' + it.id + '">' + esc(it.title) + '</a>'
+        + (it.rep_run_id ? ' <span class="tiny faint">代表 run #' + it.rep_run_id + '</span>' : '')
+        + '</td>'
+        + '<td class="tiny">' + esc(it.project_name || '个人项目') + '</td>'
+        + '<td class="tiny">' + it.finished_count + '/' + it.run_count + '</td>'
+        + cells + '</tr>';
+    }).join('');
+    // 每列标出最优（越高越好 / 越低越好的规则按指标名猜）
+    names.forEach(function (n) {
+      var cells = Array.prototype.slice.call(
+        body.querySelectorAll('td[data-metric="' + CSS.escape(n) + '"]'));
+      var filled = cells.filter(function (c) { return c.dataset.v !== ''; });
+      if (filled.length < 2) return;
+      var up = higherBetter(n);
+      var bestVal = filled.reduce(function (acc, c) {
+        var v = Number(c.dataset.v);
+        return acc == null ? v : (up ? Math.max(acc, v) : Math.min(acc, v));
+      }, null);
+      filled.forEach(function (c) {
+        var v = Number(c.dataset.v);
+        // 并列最优都标绿；所有值都一样时不标，避免整行发绿
+        if (v === bestVal && filled.some(function (o) { return Number(o.dataset.v) !== bestVal; })) {
+          c.classList.add('cmp-best');
+        }
+      });
+    });
+  }
+
+  // ---------- 曲线 ----------
+  var canvas = document.getElementById('cmp-canvas');
+  var metricSel = document.getElementById('cmp-metric');
+  var normBox = document.getElementById('cmp-norm');
+  var legend = document.getElementById('cmp-legend');
+  var hint = document.getElementById('cmp-chart-hint');
+
+  function draw() {
+    if (!canvas) return;
+    var metric = metricSel.value;
+    var norm = normBox.checked;
+    var lines = CMP.experiments.map(function (it, i) {
+      var pts = (it.series || {})[metric] || [];
+      return { it: it, color: COLORS[i % COLORS.length], pts: pts };
+    });
+    var dpr = window.devicePixelRatio || 1;
+    var w = canvas.clientWidth || 640, h = 320;
+    canvas.width = w * dpr; canvas.height = h * dpr;
+    var g = canvas.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+
+    var padL = 52, padR = 14, padT = 14, padB = 28;
+    var live = lines.filter(function (l) { return l.pts.length > 1; });
+    if (!live.length) {
+      g.fillStyle = '#8A8578'; g.font = '13px system-ui, sans-serif';
+      g.fillText('这个指标只有汇总值，没有可叠加的曲线', padL, h / 2);
+      hint.textContent = '';
+      return;
+    }
+    var xs = [], ys = [];
+    live.forEach(function (l) {
+      var vv = l.pts.map(function (p) { return Number(p[1]); }).filter(isFinite);
+      var lo = Math.min.apply(null, vv), hi = Math.max.apply(null, vv);
+      l.lo = lo; l.hi = hi;
+      l.pts.forEach(function (p) { xs.push(Number(p[0]) || 0); ys.push(Number(p[1]) || 0); });
+    });
+    var xmin = Math.min.apply(null, xs), xmax = Math.max.apply(null, xs);
+    var ymin = norm ? 0 : Math.min.apply(null, ys), ymax = norm ? 1 : Math.max.apply(null, ys);
+    if (xmax === xmin) xmax = xmin + 1;
+    if (ymax === ymin) ymax = ymin + 1;
+
+    function px(x) { return padL + (x - xmin) / (xmax - xmin) * (w - padL - padR); }
+    function py(y, l) {
+      if (norm) {
+        var span = (l.hi - l.lo) || 1;
+        y = (y - l.lo) / span;
+      }
+      return padT + (1 - (y - ymin) / (ymax - ymin)) * (h - padT - padB);
+    }
+
+    g.strokeStyle = 'rgba(20,35,60,.10)'; g.lineWidth = 1;
+    g.fillStyle = '#8A8578'; g.font = '11px ui-monospace, monospace';
+    for (var i = 0; i <= 4; i++) {
+      var y = padT + i * (h - padT - padB) / 4;
+      g.beginPath(); g.moveTo(padL, y); g.lineTo(w - padR, y); g.stroke();
+      var label = norm ? (1 - i / 4).toFixed(2) : fmt(ymax - i * (ymax - ymin) / 4);
+      g.fillText(label, 8, y + 4);
+    }
+    g.fillText('step ' + Math.round(xmin), padL, h - 8);
+    g.fillText('step ' + Math.round(xmax), w - padR - 58, h - 8);
+
+    live.forEach(function (l) {
+      g.strokeStyle = l.color; g.lineWidth = 1.8; g.beginPath();
+      l.pts.forEach(function (p, idx) {
+        var X = px(Number(p[0]) || 0), Y = py(Number(p[1]), l);
+        if (idx === 0) g.moveTo(X, Y); else g.lineTo(X, Y);
+      });
+      g.stroke();
+    });
+    hint.textContent = norm ? '已归一化：每条曲线按自身 min/max 拉伸' : '';
+    legend.innerHTML = live.map(function (l) {
+      return '<span class="cmp-legend-item"><i style="background:' + l.color + '"></i>'
+        + esc(short(l.it)) + ' <em class="faint">' + l.pts.length + ' 点</em></span>';
+    }).join('');
+  }
+
+  if (metricSel) {
+    metricSel.addEventListener('change', draw);
+    normBox.addEventListener('change', draw);
+    var t = null;
+    window.addEventListener('resize', function () {
+      clearTimeout(t); t = setTimeout(draw, 120);
+    });
+    renderTable();
+    draw();
+  }
+})();
+</script>
+{% else %}
+<script>
+(function () {
+  'use strict';
+  var form = document.getElementById('cmp-pick-form');
+  if (!form) return;
+  var boxes = Array.prototype.slice.call(form.querySelectorAll('.cmp-pick-box'));
+  var count = document.getElementById('cmp-pick-count');
+  var go = document.getElementById('cmp-pick-go');
+  function sync() {
+    var n = boxes.filter(function (b) { return b.checked; }).length;
+    count.textContent = n;
+    go.disabled = n < 2 || n > 5;
+    boxes.forEach(function (b) {
+      b.disabled = !b.checked && n >= 5;   // 最多 5 个，满了就灰掉没选的
+    });
+  }
+  boxes.forEach(function (b) { b.addEventListener('change', sync); });
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var ids = boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.value; });
+    if (ids.length < 2) return;
+    location.href = '/compare?ids=' + ids.join(',');
+  });
+  sync();
+})();
+</script>
+{% endif %}
+{% endblock %}

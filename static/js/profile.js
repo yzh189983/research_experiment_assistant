@@ -114,6 +114,22 @@ document.getElementById('btn-save-profile').onclick = async () => {
   } catch (e) { toast(e.message, true); }
 };
 
+const resourceShare = document.getElementById('pf-resource-share');
+if (resourceShare) {
+  resourceShare.onchange = async () => {
+    try {
+      await api('/api/profile/resource-share', {
+        method: 'PUT',
+        body: { scope: resourceShare.checked ? 'friends' : 'off' },
+      });
+      toast(resourceShare.checked ? '已向好友开放资源空档' : '已关闭资源空档共享');
+    } catch (e) {
+      resourceShare.checked = !resourceShare.checked;
+      toast(e.message, true);
+    }
+  };
+}
+
 document.getElementById('btn-change-password').onclick = async () => {
   const oldPassword = document.getElementById('pw-old').value;
   const newPassword = document.getElementById('pw-new').value;

@@ -289,7 +289,7 @@ body{padding-left:var(--nav-w)}
     <p>这是一个把科研想法<strong>落地为可复现实验并自动收尾</strong>的本地工作台。它不替你做科研判断，而是把「写代码、连服务器、盯日志、汇总结果、管理账号与查看运行态」这些重复劳动接管掉。</p>
     <ul>
       <li>全链路自动化：创新点 → 方案 → 代码 → SSH 部署 → 监控 → 总结</li>
-      <li>本地可控：数据、代码、密钥都留在自己机器上，自带网页终端工作台（九标签侧栏）</li>
+      <li>本地可控：数据、代码、密钥都留在自己机器上，自带网页终端工作台（七标签侧栏）</li>
       <li>多账号协作：自助注册、登录改密、个人主页保存科研工作者档案</li>
       <li>运行态可视：服务器任务 step 进度 + SSH 扫描手动 Python 脚本</li>
       <li>人机协作：每个阶段都能介入修改，方案与代码均可编辑</li>
@@ -325,7 +325,7 @@ body{padding-left:var(--nav-w)}
       <div class="step"><div class="n">03</div><h3>生成代码</h3><p>可编辑的多文件实验代码，遵循上报协议</p><div class="en">CODE</div></div>
       <div class="step"><div class="n">04</div><h3>部署运行</h3><p>SSH 传文件、建环境、后台无人值守执行</p><div class="en">DEPLOY</div></div>
       <div class="step"><div class="n">05</div><h3>实时监控</h3><p>日志、指标曲线、GPU、进程状态实时推送</p><div class="en">MONITOR</div></div>
-      <div class="step"><div class="n">06</div><h3>自动总结与核验</h3><p>结论 + 数字回查，一键导出 Word / PDF</p><div class="en">SUMMARY</div></div>
+      <div class="step"><div class="n">06</div><h3>自动总结与核验</h3><p>结论 + 数字回查，导出 Word / PDF 与复现包</p><div class="en">SUMMARY</div></div>
     </div>
   </section>
 
@@ -334,7 +334,7 @@ body{padding-left:var(--nav-w)}
     <div class="grid">
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 4v16"/></svg></div>
-        <h3>Web 实验台</h3><p>六页式管理界面：实验、服务器、终端、个人主页、设置与登录注册。期刊排版风格，可打印成论文式报告。</p>
+        <h3>Web 实验台</h3><p>多页式管理界面：工作台、实验、日历、项目、知识库、服务器、终端、好友、个人主页、设置与登录注册。期刊排版风格，可打印成论文式报告。</p>
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 17l6-6-6-6M12 19h8"/></svg></div>
@@ -342,7 +342,7 @@ body{padding-left:var(--nav-w)}
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg></div>
-        <h3>网页终端工作台</h3><p>xterm.js + WebSocket + paramiko 真 PTY，自动注入 UTF-8 locale，中文不乱码。右侧九个标签把远程主机变成工作台：文件浏览与下载、进程与显存归属、日志尾随、环境快照与 diff、端口转发、会话录制与检索，外加自然语言转命令。</p>
+        <h3>网页终端工作台</h3><p>xterm.js + WebSocket + paramiko 真 PTY，自动注入 UTF-8 locale，中文不乱码。右侧七个标签把远程主机变成工作台：文件浏览、预览与就地编辑、SFTP 上传与下载、删除（默认上锁，开启后可用，目录递归删除需确认两次）、进程与显存归属、日志尾随、环境快照与 diff、端口转发、会话录制与检索，外加自然语言转命令。</p>
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg></div>
@@ -374,7 +374,7 @@ body{padding-left:var(--nav-w)}
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18z"/></svg></div>
-        <h3>可访问性与国际化</h3><p>右上角一键切换中英文（按钮随语言显示「文」/「EN」，112 个 i18n key + 千余条整句映射，动态内容自动翻译，用户创建内容保持原文）；skip link、焦点描边、Esc 关弹窗、图标 aria-label 让键盘与读屏用户可用；配色对比度全部达到 WCAG AA。</p>
+        <h3>可访问性与国际化</h3><p>右上角一键切换中英文（按钮随语言显示「文」/「EN」，534 个 i18n key（模板里用到 300+ 处），动态串走千余条整句映射且只在英文界面按需下载，用户创建内容保持原文）；后端错误统一带 <code>E_*</code> 错误码再按语言翻译，英文界面不会弹中文报错。skip link、焦点描边、Esc 关弹窗与 Tab 焦点陷阱、表单 label 与图标 aria-label 让键盘与读屏用户可用；配色对比度全部达到 WCAG AA，列表加载用骨架屏避免跳动。</p>
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18M7 15l4-4 3 3 5-6"/></svg></div>
@@ -386,7 +386,7 @@ body{padding-left:var(--nav-w)}
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg></div>
-        <h3>缩略卡片工作台</h3><p>首页、项目、实验、设置与个人主页都收成缩略卡片：默认只显示摘要，点开看详情，支持展开全部/收起全部，信息密度更低。</p>
+        <h3>缩略卡片工作台</h3><p>首页、项目、设置与个人主页都收成缩略卡片：默认只显示摘要，点开看详情，信息密度更低。实验页更克制：只留创新点、实验方案、代码、实验结论四张主线卡，AI 可信、预注册判据、过程审计、成本与复现改成按钮弹出查看——主线四步先看完，需要证据时再点开。</p>
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="8" width="16" height="12" rx="4"/><path d="M12 4v4M9 14h.01M15 14h.01M9 17h6"/></svg></div>
@@ -395,6 +395,10 @@ body{padding-left:var(--nav-w)}
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 5h16v14H4zM4 10h16M10 10v9"/></svg></div>
         <h3>项目群聊与数据集资产</h3><p>项目详情页新增「讨论 / 数据集」页：成员可发消息，输入 <code>@</code> 自动弹出可提及对象（卡卡 + 成员，支持筛选与键盘选择），<code>@卡卡</code> 查失败原因与进展；输入研究方向即可优先检索 CCF-A / 中科院一区论文，提取数据集并给出文件级下载链接。</p>
+      </div>
+      <div class="card">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-5.2 6-5.2s6 1.9 6 5.2"/><path d="M16 5.6a3 3 0 010 5.4M18.6 20c0-2.6-1.1-4.3-3-5.1"/></svg></div>
+        <h3>好友与协作空间</h3><p>按科研方向搜索并加好友，一对一私信里直接发实验卡片、日历卡片、截图与文件；能把好友一键拉进项目并指定角色。日历可按「好友可见」共享，在月视图叠加对方的安排并标出同一天撞车，也能生成可撤销的只读链接（过期 410 / 撤销 404）。默认不可被搜索、黑名单双方互斥，加好友、拉黑、拉人进项目、生成日历链接四类动作都写审计留痕。</p>
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="6" rx="1"/><rect x="3" y="14" width="18" height="6" rx="1"/><path d="M7 7h.01M7 17h.01"/></svg></div>
@@ -420,6 +424,34 @@ body{padding-left:var(--nav-w)}
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg></div>
         <h3>协作与通知</h3><p>带密码/有效期/脱敏的分享链接与访客批注；实验标签、归档、搜索与全局时间线；完成/失败/判据未通过时 Webhook 推送到企业微信或钉钉。</p>
       </div>
+      <div class="card">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7l3-4h12l3 4v13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M3 7h18M9 7V3m6 4V3"/></svg></div>
+        <h3>数据版本与一键复现包</h3><p>项目数据集按内容指纹自动升版本（v1 → v2），运行时锁定勾选的数据版本，报告写「数据与代码快照」表；版本或指纹变动会提示「数据已更新」。任意 run 可一键导出 zip：代码快照、<code>pip freeze</code>、数据版本、<code>SEED</code> 与可直接执行的 <code>launch.sh</code>、<code>run.json</code>、README，解压后一条命令复跑。</p>
+      </div>
+      <div class="card">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 4h18v16H3z"/><path d="M3 9h18M9 9v11M3 14h18"/></svg></div>
+        <h3>扫描矩阵与最优组合</h3><p>批量实验对比新增目标指标与优化方向工具条：结果矩阵按好坏着色、自动标出 Top-3、只看前 3；每行可「复用组合」按该组参数一键建新实验，也能一键生成扫描摘要播报到项目群。</p>
+      </div>
+      <div class="card">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l8 4v5c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V7l8-4z"/><path d="M8 12l3 3 5-6"/></svg></div>
+        <h3>指标护栏与失败自动处置</h3><p>实验页可为「N 步无提升 / 阈值越界 / 出现 NaN」设护栏，命中即停并记录事件；失败时再按诊断类型自动处置——显存类换同项目更大显存卡、瞬时错误原地重试、其余只发建议，同一实验 10 分钟冷却，全程可追溯。</p>
+      </div>
+      <div class="card">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18"/><path d="M7 16l4-5 3 3 5-7"/><circle cx="7" cy="16" r="1.4"/><circle cx="19" cy="7" r="1.4"/></svg></div>
+        <h3>统计对比与效应量</h3><p>实验页选指标、校正方法与基线组做组间比较：输出样本量、均值±SD、Mann-Whitney U 的 p 值、Holm / Bonferroni 校正后的 p 值与 Cohen's d，并标出是否显著；结果同时写进 Markdown / Word 报告的「统计对比」表，避免只报均值不报不确定性。</p>
+      </div>
+      <div class="card">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 8.5v7M8.5 6H13a3 3 0 0 1 3 3v.5M8.5 18H13a3 3 0 0 0 3-3v-.5"/></svg></div>
+        <h3>结论知识库与实验血缘</h3><p>把跑通的结论沉淀成卡片（标题、正文、成立条件、反例、标签、证据 run），支持关键词检索与引用计数；实验可从总结一键「存为结论卡」。项目血缘把 fork 关系串成 DAG，上游快照变化时下游标「依据已过期」，并列出引用它的结论卡。</p>
+      </div>
+      <div class="card">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/></svg></div>
+        <h3>项目看板与团队模板</h3><p>项目概览把「待补判据 / 待总结 / 失败待处置 / 待审批加入」列成待办队列，并能看到每个实验的最近运行与迷你趋势。任一实验可「另存为团队模板」，首页新建或批量参数实验时选中项目模板，方案、代码与判据直接带出。</p>
+      </div>
+      <div class="card">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 0 0-12 0c0 7-2 8-2 8h16s-2-1-2-8"/><path d="M10 21h4"/></svg></div>
+        <h3>通知订阅与 GPU 预约对账</h3><p>实验完成、失败、护栏触发与失败自动处置都可按用户订阅邮件 + Webhook，同一 run 只发一次。GPU 预约新增对账：按「窗口内是否真有 run 在跑」算实际使用率，未使用记爽约、跑过窗口记超时占用；近 30 天爽约 ≥2 次时，下次预约单窗口自动限制为 2 小时。</p>
+      </div>
     </div>
   </section>
 
@@ -440,7 +472,9 @@ body{padding-left:var(--nav-w)}
             <p>登录页可直接注册成员账号，登录后随时改密码；管理员仍可在设置页创建不同角色的账号。</p>
             <ul class="feature-list">
               <li>自助注册与重复用户名校验</li>
+              <li>Argon2id 哈希，老账号登录时自动升级</li>
               <li>当前密码校验后才允许修改</li>
+              <li>分享链接密码同 KDF，错 10 次锁 10 分钟</li>
               <li>CLI token 摘要存储，可随时轮换</li>
               <li>所有业务数据按用户隔离</li>
               <li>业务数据进一步归属项目 / 工作区，支持成员角色协作</li>
@@ -449,7 +483,7 @@ body{padding-left:var(--nav-w)}
           <div class="mock">
             <div class="mock-title">AUTH FLOW</div>
             <div class="mock-row"><span>注册账号</span><b>member</b></div>
-            <div class="mock-row"><span>密码存储</span><b>PBKDF2 哈希</b></div>
+            <div class="mock-row"><span>密码存储</span><b>Argon2id 哈希</b></div>
             <div class="mock-row"><span>网页会话</span><b>签名 Session</b></div>
             <div class="mock-row"><span>命令行</span><b>Bearer Token</b></div>
             <div class="bar" style="--w:88%"><i></i></div>
@@ -511,9 +545,9 @@ body{padding-left:var(--nav-w)}
     <p class="lead">四层结构。事件总线既进内存队列（低延迟推送）也落库（断线 / 重启按游标补发），监控线程带心跳、僵尸任务自动巡检恢复；所有数据落在本地 SQLite 与文件系统。</p>
     <div class="layers">
       <div class="layer"><div class="lh">表现层</div><div class="chips"><span class="chip">Jinja 模板 · 期刊风 CSS</span><span class="chip">个人主页 / 服务器运行态</span><span class="chip">xterm.js（本地副本）</span><span class="chip">SSE 实时推送 · Last-Event-ID 断线补发</span><span class="chip">canvas 折线图</span><span class="chip">rekit CLI（doctor --fix）</span></div></div>
-      <div class="layer"><div class="lh">应用层</div><div class="chips"><span class="chip">app.py · 页面路由 / 全局钩子 / WebSocket</span><span class="chip">web.api_bp · 54 个 API 路由（Blueprint）</span><span class="chip">实验 / 判据 / 审计 / 用量 API</span><span class="chip">报告导出 API + 打印页</span><span class="chip">后台任务调度 · 僵尸任务巡检</span><span class="chip">bootstrap 重启恢复</span></div></div>
-      <div class="layer"><div class="lh">核心层</div><div class="chips"><span class="chip">auth 鉴权</span><span class="chip">crypto 加密 / 脱敏</span><span class="chip">planner 方案生成</span><span class="chip">coder 代码生成</span><span class="chip">ssh_runner 部署 / 环境快照</span><span class="chip">monitor 监控 · 心跳</span><span class="chip">bus 事件日志</span><span class="chip">summarizer 总结</span><span class="chip">verify 结果核验</span><span class="chip">report 报告导出</span><span class="chip">gitlineage 快照谱系</span><span class="chip">terminal 会话</span></div></div>
-      <div class="layer"><div class="lh">数据层</div><div class="chips"><span class="chip">SQLite：users / hosts / experiments / runs / metrics / events / stream_events / audit_log / usage_log</span><span class="chip">runs.heartbeat_at / env_json / git_sha</span><span class="chip">stream_events 事件日志（重启可补发）</span><span class="chip">experiments.criteria_json / mode / checkpoint</span><span class="chip">users.profile_json</span><span class="chip">data/config.json 集中配置 + config.example</span><span class="chip">本地 git 工作区</span></div></div>
+      <div class="layer"><div class="lh">应用层</div><div class="chips"><span class="chip">app.py · 页面路由 / 全局钩子 / WebSocket</span><span class="chip">web.api_bp · 201 个 API 路由（Blueprint）</span><span class="chip">实验 / 判据 / 审计 / 用量 API</span><span class="chip">资产 / 统计 / 护栏 / 复现包 / 对账 API</span><span class="chip">报告导出 API + 打印页</span><span class="chip">后台任务调度 · 僵尸任务巡检</span><span class="chip">bootstrap 重启恢复</span></div></div>
+      <div class="layer"><div class="lh">核心层</div><div class="chips"><span class="chip">auth 鉴权</span><span class="chip">crypto 加密 / 脱敏</span><span class="chip">planner 方案生成</span><span class="chip">coder 代码生成</span><span class="chip">ssh_runner 部署 / 环境快照</span><span class="chip">monitor 监控 · 心跳</span><span class="chip">guard 指标护栏 / 自动处置</span><span class="chip">stats 校正 / 效应量</span><span class="chip">repro 复现包</span><span class="chip">subscriptions 邮件 / Webhook 订阅</span><span class="chip">bus 事件日志</span><span class="chip">summarizer 总结</span><span class="chip">verify 结果核验</span><span class="chip">report 报告导出</span><span class="chip">gitlineage 快照谱系</span><span class="chip">terminal 会话</span></div></div>
+      <div class="layer"><div class="lh">数据层</div><div class="chips"><span class="chip">SQLite：users / hosts / experiments / runs / metrics / events / stream_events / audit_log / usage_log</span><span class="chip">project_datasets / conclusions / conclusion_refs / project_templates</span><span class="chip">project_gpu_resources / project_gpu_reservations</span><span class="chip">runs.heartbeat_at / env_json / git_sha / dataset_json / stats_json / notified_at</span><span class="chip">stream_events 事件日志（重启可补发）</span><span class="chip">experiments.criteria_json / mode / checkpoint / guard_json</span><span class="chip">users.profile_json / notify_json</span><span class="chip">data/config.json 集中配置 + config.example</span><span class="chip">本地 git 工作区</span></div></div>
     </div>
   </section>
 
@@ -536,14 +570,14 @@ body{padding-left:var(--nav-w)}
   </section>
 
   <section id="roadmap">
-    <div class="sec-head"><span class="sec-num">07</span><h2>后续优化方向</h2><span class="en">Roadmap</span></div>
-    <p class="lead">按优先级分组。下面只列要点，完整的背景、做法与收益见配套文档《产品优化建议.md》与《产品优化建议2.md》。</p>
+    <div class="sec-head"><span class="sec-num">07</span><h2>优化路线与落地情况</h2><span class="en">Roadmap</span></div>
+    <p class="lead">按优先级分组。下面只列要点，完整的背景、做法与收益见配套文档《项目优化建议7.md》（质量层 T1–T36、功能层 F1–F24 已全部落地，历史建议见 <code>docs/已完成/</code>）；好友与协作域 H1–H7 见《项目优化建议8.md》，2026-11-26 全部落地。</p>
     <div class="road">
       <div class="rgroup p0 road-full">
         <div class="rank">P0 · 工程地基（2026-11-18 已完成）</div>
         <h3>可靠性与可维护性</h3>
         <ul>
-          <li><b style="color:var(--accent)">✓ 自动化测试 + CI（已完成）</b>：35 项单测覆盖 crypto / verify / db / report / api，临时 data 目录隔离，零依赖可运行</li>
+          <li><b style="color:var(--accent)">✓ 自动化测试 + CI（已完成）</b>：124 项单测覆盖 crypto / verify / db / report / stats / guard / repro / api，临时 data 目录隔离，零依赖可运行</li>
           <li><b style="color:var(--accent)">✓ 事件持久化与任务恢复（已完成）</b>：SSE 事件落库、断线按游标补发、重启不丢；运行带心跳、僵尸任务自动巡检恢复</li>
           <li><b style="color:var(--accent)">✓ 依赖 / 配置规范（已完成）</b>：pyproject 与 requirements 对齐、`.gitignore` 防凭据误提交、`config.example`、`doctor --fix` 一键补装</li>
           <li><b style="color:var(--accent)">✓ app.py Blueprint 拆分（已完成）</b>：54 个 API 路由归入 api_bp，页面路由与 WebSocket 保留，零行为变化</li>
@@ -553,7 +587,7 @@ body{padding-left:var(--nav-w)}
         <div class="rank">P0 · 产品化前的必做项</div>
         <h3>安全与多用户隔离</h3>
         <ul>
-          <li><b style="color:var(--accent)">✓ 登录鉴权与多用户隔离（已完成）</b>：自助注册 / 登录改密 / 个人主页 + session/token 双通道 + 数据按用户隔离 + 全链路越权拦截，33 项测试通过</li>
+          <li><b style="color:var(--accent)">✓ 登录鉴权与多用户隔离（已完成）</b>：自助注册 / 登录改密 / 个人主页 + session/token 双通道 + 数据按用户隔离 + 全链路越权拦截，鉴权与越权用例全部通过</li>
           <li><b style="color:var(--accent)">✓ 服务器运行态（已完成）</b>：项目任务 step 进度 + SSH 手动 Python 脚本扫描，中文路径正常显示</li>
           <li><b style="color:var(--accent)">✓ HTTPS 与访问控制（已完成）</b>：默认 HTTPS/WSS、自签证书、Secure Cookie、一次性终端票据、Origin 校验、超时断开</li>
           <li><b style="color:var(--accent)">✓ 密钥加密存储（已完成）</b>：SSH 密码 / API Key / CLI Token / 初始密码字段级加密，日志与 SSE 统一脱敏</li>
@@ -593,6 +627,9 @@ body{padding-left:var(--nav-w)}
           <li><b style="color:var(--accent)">✓ 分享链接增强（已完成）</b>：密码 / 有效期 / 访问次数 / 脱敏 / 撤销，访客可留批注</li>
           <li><b style="color:var(--accent)">✓ 搜索 / 标签 / 全局时间线（已完成）</b>：实验打标归档，首页即时搜索筛选，多实验事件合并成时间线</li>
           <li><b style="color:var(--accent)">✓ 通知告警（已完成）</b>：完成 / 失败 / 判据未通过时 Webhook 推送企业微信 / 钉钉，支持免打扰时段</li>
+          <li><b style="color:var(--accent)">✓ 好友与一对一私信（2026-11-26 已完成）</b>：按研究方向搜索 / 申请 / 接受拒绝 / 备注 / 拉黑，私信支持文字、实验卡片、日历卡片与图片文件，导航角标显示未读数</li>
+          <li><b style="color:var(--accent)">✓ 从聊天到项目（已完成）</b>：私信里把实验快照发给好友；项目「成员」页可从好友里拉人并指定 owner / editor / viewer</li>
+          <li><b style="color:var(--accent)">✓ 日历共享与好友叠加（已完成）</b>：分享面板可选「好友可见」，日历页叠加好友安排并提示撞车；只读链接可撤销，过期返回 410、撤销返回 404；敏感动作写 <code>audit_log</code></li>
         </ul>
       </div>
       <div class="rgroup p2 road-full">
@@ -603,17 +640,89 @@ body{padding-left:var(--nav-w)}
           <li><b style="color:var(--accent)">✓ 任务模板与批量实验（已完成）</b>：4 个模板 + JSON 参数矩阵批量创建 + 对比表 + 失败项断点续跑</li>
           <li><b style="color:var(--accent)">✓ 成本与用量统计（已完成）</b>：LLM token 账本 + 预算告警</li>
           <li><b style="color:var(--accent)">✓ 交互细节（已完成）</b>：换文稿 / 日志搜索折叠 / 移动端 / 首页最近运行告警</li>
-          <li><b style="color:var(--accent)">✓ 可访问性与国际化（已完成）</b>：中英文一键切换、键盘可达（skip link / 焦点描边 / Esc 弹窗）、对比度达 WCAG AA</li>
+          <li><b style="color:var(--accent)">✓ 可访问性与国际化（已完成）</b>：中英文一键切换（534 个 key，映射按需下载）、键盘可达（skip link / 焦点描边 / Esc / 焦点陷阱）、表单 label 全覆盖、对比度达 WCAG AA</li>
           <li><b>垂直领域包 / 收尾清理（暂不实现）</b>：医学 VQA 实验包与依赖、示例工程收尾</li>
         </ul>
       </div>
+      <div class="rgroup p2 road-full">
+        <div class="rank">P2 · 实验资产与治理（2026-11-24 已完成）</div>
+        <h3>功能层 F1–F12</h3>
+        <ul>
+          <li><b style="color:var(--accent)">✓ 数据版本与复现包（已完成）</b>：数据集按内容指纹自动升版本，run 绑定数据快照并写入报告；一键导出含代码 commit、环境、数据版本、<code>SEED</code> 与 <code>launch.sh</code> 的 zip</li>
+          <li><b style="color:var(--accent)">✓ 扫描矩阵与最优组合（已完成）</b>：目标指标 + 优化方向，矩阵按好坏着色并标 Top-3，可复用某组参数一键再建实验</li>
+          <li><b style="color:var(--accent)">✓ 指标护栏与失败自动处置（已完成）</b>：无提升 / 阈值 / NaN 三类规则早停；按诊断换更大显存卡、原地重试或只通知，10 分钟冷却</li>
+          <li><b style="color:var(--accent)">✓ 统计对比与效应量（已完成）</b>：Holm / Bonferroni 多重校正与 Cohen's d，写进 Markdown / Word 报告的统计表</li>
+          <li><b style="color:var(--accent)">✓ 项目看板与团队模板（已完成）</b>：待补判据 / 待总结 / 失败待处置 / 待审批队列；实验另存模板并在新建、批量创建时带出方案、代码与判据</li>
+          <li><b style="color:var(--accent)">✓ 结论知识库与实验血缘（已完成）</b>：结论卡含成立条件、反例、证据 run 与引用计数；fork 血缘标出「依据已过期」的下游结论</li>
+          <li><b style="color:var(--accent)">✓ 通知订阅与 GPU 预约对账（已完成）</b>：完成 / 失败 / 护栏 / 自动处置按用户订阅邮件 + Webhook；预约按实际 run 统计使用率、爽约与超时占用</li>
+        </ul>
+      </div>
+      <div class="rgroup p2 road-full">
+        <div class="rank">P2 · 工程质量与体验（2026-11-25 已完成）</div>
+        <h3>前端与安全债 T22–T36</h3>
+        <ul>
+          <li><b style="color:var(--accent)">✓ 写接口 CSRF 与来源校验（已完成）</b>：所有写接口校验 token 与 Origin，跨站表单被拒；会话过期统一跳登录并带回跳地址</li>
+          <li><b style="color:var(--accent)">✓ 统一错误层（已完成）</b>：前端错误统一带 <code>status / requestId / url</code> 与响应体，toast 与错误卡片可复制错误号；后端错误带 <code>E_*</code> 错误码并按语言翻译</li>
+          <li><b style="color:var(--accent)">✓ 运维与长期运行（已完成）</b>：日志按大小轮转、指标与审计按保留期归档（默认 180 / 365 天）、后台巡检各自独立线程，上传按扩展名白名单 + 文件头魔数双校验</li>
+          <li><b style="color:var(--accent)">✓ 备份与审计检索（已完成）</b>：<code>rekit backup</code> 打包 app.db + secret.key + 配置并生成 sha256 清单，<code>rekit restore</code> 停服还原且旧库自动留档，服务每日 0 点自动备份（保留 7 天 + 近 3 个月 1 号）；审计日志页 <code>/admin/audit</code> 可按账号 / 动作 / 阶段 / 实验 / 时间 / 关键词检索并导出 CSV</li>
+          <li><b style="color:var(--accent)">✓ 密码与分享安全（已完成）</b>：账号改 Argon2id 并在登录时透明升级老哈希；分享链接密码同 KDF，错 10 次锁 10 分钟</li>
+          <li><b style="color:var(--accent)">✓ 前端性能（已完成）</b>：静态资源内容指纹 + 一年 immutable 缓存，i18n 整句映射只在英文界面按需下载，同 URL 请求合并与 5 秒缓存，SSE 指数退避且后台暂停</li>
+          <li><b style="color:var(--accent)">✓ 体验与合规（已完成）</b>：首页「20 条 + 加载更多」与固定高度骨架屏、表单 label 与 aria-label 全覆盖、弹窗焦点陷阱、对比度达 WCAG AA、日期数字统一格式化</li>
+        </ul>
+      </div>
+      <div class="rgroup p2 road-full">
+        <div class="rank">P2 · 功能层收口（2026-11-25 已完成）</div>
+        <h3>功能层 F13–F24</h3>
+        <ul>
+          <li><b style="color:var(--accent)">✓ GPU 预约到点闭环（已完成）</b>：提前 10 分钟提醒预约人，到点 15 分钟仍无关联 run 自动判爽约并释放，可选「到点自动启动」</li>
+          <li><b style="color:var(--accent)">✓ 实验成本核算（已完成）</b>：按 GPU 单价 × 时长 × 卡数算每个 run 的花费，聚合到实验 / 项目 / 成员并写进报告</li>
+          <li><b style="color:var(--accent)">✓ 复现包校验（已完成）</b>：上传他人复现包，逐项核对代码快照 / 依赖 / 数据版本与启动命令，给出可复现三级判定并可下载 setup.sh</li>
+          <li><b style="color:var(--accent)">✓ 跨项目结论检索（已完成）</b>：结论卡按关键词 / 标签跨项目全文检索，可直接跳回证据 run</li>
+          <li><b style="color:var(--accent)">✓ 统计功效与最小 run 数（已完成）</b>：按当前方差估算还需多少 run 才能看出差异</li>
+          <li><b style="color:var(--accent)">✓ 数据集版本 diff（已完成）</b>：对比行数、字段增删、缺失率、类别分布与内容指纹，差异大时标「条件已变化」并给警告</li>
+          <li><b style="color:var(--accent)">✓ 失败知识库（已完成）</b>：同款报错按类型聚合，给出出现次数、修复成功率与最常用修复做法</li>
+          <li><b style="color:var(--accent)">✓ 报告 LaTeX / PDF 与模板参数化（已完成）</b>：NeurIPS / ACL / CVPR 三种投稿版式导出（PDF 需服务器有 pandoc + TeX 引擎），模板与脚本支持 <code>{{seed}}</code> 等占位符</li>
+          <li><b style="color:var(--accent)">✓ 批量队列与终端智能体（已完成）</b>：超出并发上限的批量 run 排队放行；终端智能体逐条三态确认，高危命令需输入 <code>yes</code></li>
+          <li><b style="color:var(--accent)">✓ 实验日历（已完成）</b>：月视图排计划、记录实际结果、月底看完成率与逾期</li>
+        </ul>
+      </div>
+      <div class="rgroup p1 road-full">
+        <div class="rank">P1 · 同行协作（2026-11-27 已完成）</div>
+        <h3>社交可信度 R1–R7</h3>
+        <ul>
+          <li><b style="color:var(--accent)">✓ 同行复核签署（已完成）</b>：把实验摘要发给好友，四题评分 + 总结论，内容 sha256 签名写进报告；提交后不可改，发起人可随时撤回并立即失效</li>
+          <li><b style="color:var(--accent)">✓ 多选转发与回执（已完成）</b>：一条消息同时发给最多 10 位好友，弹窗内可按名字 / 用户名 / 技能搜索；每条消息显示「已读 n / 总数」并可点开看谁读了</li>
+          <li><b style="color:var(--accent)">✓ 复现请求（已完成）</b>：好友下载复现包后回填通过 / 有差异 / 失败、环境说明与指标对比，日志含本机路径或内网 IP 会被拒收；实验页徽标点开即可看每条复现明细</li>
+          <li><b style="color:var(--accent)">✓ 技能标签（已完成）</b>：个人主页登记兴趣与技能（≤8 个），好友页按技能筛选，卡片「找 TA 帮忙」直接带出预填私信</li>
+          <li><b style="color:var(--accent)">✓ 资源空档共享（已完成）</b>：开关默认关闭，开启后好友只看得到卡型、显存与未来 48 小时空闲时段，看不到主机、路径与实验名</li>
+          <li><b style="color:var(--accent)">✓ 结论卡附议（已完成）</b>：项目结论卡可直接发给好友，附议 / 有异议须写理由，卡片显示附议人数；上游 fork 变化时标「依据已过期」</li>
+          <li><b style="color:var(--accent)">✓ 本周进展摘要（已完成）</b>：一键生成本周 run 数、成功率与指标变化的快照卡片，发送前可删行，发出后不随数据变化</li>
+        </ul>
+      </div>
+      <div class="rgroup p1 road-full">
+        <div class="rank">P1 · 平台运营（2026-11-27 已完成）</div>
+        <h3>管理员运营看板</h3>
+        <ul>
+          <li><b style="color:var(--accent)">✓ 全平台用量（已完成）</b>：账号 / 项目 / 实验 / 运行 / 成功率 / token 与成本一屏看完；逐人列表可搜索、按角色筛选、只看近 7 天活跃，支持导出 CSV</li>
+          <li><b style="color:var(--accent)">✓ 活跃趋势（已完成）</b>：近 7 / 14 / 30 天每日运行数与新增账号的双 Y 轴折线图（实线 / 虚线），悬停出参考线与当日明细</li>
+          <li><b style="color:var(--accent)">✓ 服务器连接情况（已完成）</b>：跨账号主机清单——归属、地址与登录用户、GPU / CPU、实验与运行数、最近一次 run 结果，状态按运行中 / 今日·本周活跃 / 闲置 / 从未连接自动判定；只给地址与用量，密码与私钥一律不返回</li>
+          <li><b style="color:var(--accent)">✓ 模型用量统计（已完成）</b>：按模型名汇总调用次数、token、成本、使用人数与占比，成员行标注每人主要模型；成员 / 服务器 / 模型三张表都能导出 CSV</li>
+          <li><b style="color:var(--accent)">✓ 成本总账（已完成）</b>：KPI 直接回答「近 N 天花了多少」——LLM 花费 + GPU 卡时 × 主机单卡单价，成员表与服务器表分别给出区间花费；单价留空的主机标 ⚠ 并提示台数，避免成本被静默低估</li>
+          <li><b style="color:var(--accent)">✓ 卡点警示带（已完成）</b>：心跳超 90 秒的僵尸 run、排队超 1 小时的任务、近 7 天连续失败且没跑通的实验；有事才渲染，点开看 run / 实验 / 归属人 / 主机 / 僵死时长</li>
+          <li><b style="color:var(--accent)">✓ 留存与活跃（已完成）</b>：DAU / WAU / MAU（与「近 7 天活跃」同一口径）、连续活跃天数、激活用时、沉睡 30 天筛选；近 30 天活跃热力图一人一行，看得出是天天来还是偶尔来一次</li>
+          <li><b style="color:var(--accent)">✓ 失败归因（已完成）</b>：失败签名 Top5（次数 / 涉及人数 / 后续跑通 / 最近出现）、finished run 时长中位数、失败最多的实验 Top3；空签名归「未分类」不丢</li>
+          <li><b style="color:var(--accent)">✓ 协作产出与安全概览（已完成）</b>：结论 / 附议 / 复核 / 复现 / 分享访问 / 留言六项产出配 30 天三线图；安全侧给审计动作 Top10、最近改密记录、无密码且无过期的分享链接、90 天未登录名单</li>
+          <li><b style="color:var(--accent)">✓ AI 细分与环比（已完成）</b>：模型用量展开为 model × stage 矩阵，标出每个模型的主要用途，并统计 Agent 任务成功率与 Kaka 会话；每日累计快照让 KPI 显示「较昨日」，花费卡多一条 LLM / GPU 堆叠条，服务器表多一列利用率</li>
+          <li><b style="color:var(--accent)">✓ 代办改密（已完成）</b>：管理员可直接为成员重置登录密码，支持随机生成 12 位强密码，即时生效并写审计；普通成员访问 /admin 与数据接口一律 403</li>
+        </ul>
+      </div>
     </div>
-    <p class="note">※ 完整优化清单（含现状、问题、具体做法、预期收益与参考竞品）见同目录《产品优化建议.md》（功能闭环）与《产品优化建议2.md》（工程地基与下一阶段方向）。</p>
+    <p class="note">※ 完整优化清单（含现状、问题、具体做法、预期收益与参考竞品）见 <code>docs/已完成/项目优化建议7.md</code>：质量层 T1–T36 与功能层 F1–F24 均已落地并附验收记录；第 9 版同行协作 R1–R7 见 <code>docs/已完成/项目优化建议9.md</code>；更早的建议同样归档在 <code>docs/已完成/</code>。</p>
   </section>
 
   <footer class="foot">
-    <span>科研实验助手 · rekit　|　项目介绍 v1.1</span>
-    <span class="mono">Updated 2026-11 · 本地优先 · 数据不出机</span>
+    <span>科研实验助手 · rekit　|　项目介绍 v1.6</span>
+    <span class="mono">Updated 2026-11-27 · 本地优先 · 数据不出机</span>
   </footer>
 
 </div>

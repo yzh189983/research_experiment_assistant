@@ -1,19 +1,175 @@
 // 通用工具
+function apiError(message, extra) {
+  const e = new Error(message);
+  if (extra) Object.assign(e, extra);
+  return e;
+}
+
+const HTTP_FALLBACK = {
+  400: '请求参数有误',
+  401: '登录已失效，请重新登录',
+  403: '没有权限执行该操作',
+  404: '请求的资源不存在',
+  409: '数据已被修改，请刷新后重试',
+  413: '文件太大，超出上传上限',
+  429: '请求太频繁，请稍后再试',
+};
+
+/* T36：GET 去重与短缓存。
+   - 并发合并：同 URL 的 in-flight GET 共享一个 Promise（打开实验页时 metrics 会被
+     初始化 / SSE onopen / summary 各触发一次，实际只发 1 个）
+   - 短缓存：5 秒内重复 GET 直接命中，写操作成功后整体清空
+   - 需要最新数据（轮询、SSE 触发的刷新）传 { fresh: true }，只合并、不吃缓存 */
+const API_CACHE_TTL = 5000;
+const _apiInflight = new Map();
+const _apiCache = new Map();
+
+function apiClearCache() { _apiCache.clear(); }
+
 async function api(url, opts = {}) {
+  const method = String(opts.method || 'GET').toUpperCase();
+  const isGet = method === 'GET';
+  const useCache = isGet && !opts.fresh && !opts.noCache;
+  if (isGet) {
+    if (useCache) {
+      const hit = _apiCache.get(url);
+      if (hit && Date.now() - hit.t < API_CACHE_TTL) return hit.data;
+    }
+    const waiting = _apiInflight.get(url);
+    if (waiting) return waiting;
+    const p = _apiFetch(url, opts);
+    _apiInflight.set(url, p);
+    p.then(data => {
+      if (useCache) _apiCache.set(url, { t: Date.now(), data });
+    }).catch(() => { /* 失败不入缓存，交给调用方 */ })
+      .finally(() => { if (_apiInflight.get(url) === p) _apiInflight.delete(url); });
+    return p;
+  }
+  // 写操作：成功后让所有读缓存失效（失败保持原状，避免把可用数据清掉）
+  return _apiFetch(url, opts).then(data => { _apiCache.clear(); return data; });
+}
+
+async function _apiFetch(url, opts = {}) {
   const cfg = { headers: {}, ...opts };
   // 通过 ?token= 链接访问时（无 session），让 API 也带上 token
   const urlToken = new URLSearchParams(location.search).get('token');
   if (urlToken && !cfg.headers['Authorization']) cfg.headers['Authorization'] = 'Bearer ' + urlToken;
-  if (opts.body && typeof opts.body !== 'string') {
+  // CSRF：写请求带上页面注入的 token（公开分享页没有 meta，跳过）
+  const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+  if (csrfMeta && csrfMeta.content && !cfg.headers['X-CSRF-Token']) {
+    cfg.headers['X-CSRF-Token'] = csrfMeta.content;
+  }
+  // FormData 必须原样交给 fetch，让浏览器自己带 multipart boundary；
+  // 否则会被 JSON.stringify 成 {}，后端收到的是空文件列表。
+  if (opts.body && typeof opts.body !== 'string' && !(opts.body instanceof FormData)) {
     cfg.body = JSON.stringify(opts.body);
     cfg.headers['Content-Type'] = 'application/json';
   }
-  const r = await fetch(url, cfg);
+
+  let r;
+  try {
+    r = await fetch(url, cfg);
+  } catch (e) {
+    // 断网 / 服务未启动 / 请求被中止：给可理解的文案，而不是 "Failed to fetch"
+    if (e && e.name === 'AbortError') throw apiError('请求已取消', { status: 0, url, cause: e });
+    throw apiError('网络请求失败，请检查网络或服务是否在运行', { status: 0, url, cause: e });
+  }
+
+  const requestId = r.headers.get('X-Request-ID') || '';
   const ct = r.headers.get('content-type') || '';
-  const data = ct.includes('json') ? await r.json() : await r.text();
-  if (!r.ok) throw new Error((data && data.error) || `请求失败 ${r.status}`);
-  return data;
+  let data = '';
+  try {
+    data = ct.includes('json') ? await r.json() : await r.text();
+  } catch (e) {
+    data = '';                                 // 空响应体 / 非法 JSON，不要因此掩盖状态码
+  }
+
+  if (r.ok) return data;
+
+  let msg = (data && data.error) || HTTP_FALLBACK[r.status]
+    || (r.status >= 500 ? '服务端出错了' : `请求失败 ${r.status}`);
+  // T31：后端带稳定错误码时优先用译文，英文界面不再弹中文错误
+  const code = data && data.code;
+  if (code && window.I18n && typeof window.I18n.t === 'function') {
+    const localized = window.I18n.t('err.' + code, '');
+    if (localized && localized !== 'err.' + code) msg = localized;
+  }
+  let err = apiError(msg, { status: r.status, requestId, data, url });
+
+  // 5xx：把 requestId 附在文案里，用户截图即可对到日志
+  if (r.status >= 500 && requestId) {
+    err = apiError(`${msg}（错误号 ${requestId.slice(0, 8)}）`,
+      { status: r.status, requestId, data, url });
+  }
+
+  // 会话过期：回登录页并带上当前地址。auth 接口除外（密码错也是 401，不能跳走）
+  const isAuthCall = url.indexOf('/api/auth/') === 0;
+  if (r.status === 401 && !isAuthCall && !urlToken
+      && !/^\/login/.test(location.pathname)) {
+    location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+  }
+  throw err;
 }
+
+/* 全局兜底：没被调用方 catch 的错误至少留痕；未处理的 5xx 弹一次可定位的提示 */
+(function () {
+  if (window.__apiErrorBound) return;
+  window.__apiErrorBound = true;
+
+  // T26：前端错误自动上报。每次会话最多 5 条、同签名去重，避免把服务端刷爆；
+  // 上报自身失败必须静默，否则会形成「错误 → 上报失败 → 再上报」的环。
+  const _cliReports = new Set();
+  function reportClientError(kind, message, stack, requestId) {
+    try {
+      const msg = String(message || '').slice(0, 300);
+      if (!msg || _cliReports.size >= 5) return;
+      const sig = kind + '|' + msg.slice(0, 120);
+      if (_cliReports.has(sig)) return;
+      _cliReports.add(sig);
+      const headers = { 'Content-Type': 'application/json' };
+      const meta = document.querySelector('meta[name="csrf-token"]');
+      if (meta && meta.content) headers['X-CSRF-Token'] = meta.content;
+      fetch('/api/client-error', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          kind, message: msg,
+          stack: String(stack || '').slice(0, 1200),
+          request_id: requestId || '',
+          url: location.pathname + location.search,
+        }),
+      }).catch(() => { /* 静默：上报失败不影响页面 */ });
+    } catch (e) { /* 静默 */ }
+  }
+  window.reportClientError = reportClientError;
+
+  window.addEventListener('unhandledrejection', (ev) => {
+    const e = (ev && ev.reason) || {};
+    if (typeof e.status === 'number') {
+      // api() 抛出的错误：4xx 视为调用方该处理却没处理，只记日志不打扰用户
+      console.error('[api] 未处理的请求错误', e.status, e.message, e.requestId || '');
+      if (e.status >= 500) {
+        reportClientError('api-5xx', e.message || ('HTTP ' + e.status), e.stack, e.requestId);
+        if (typeof toast === 'function') {
+          toast('服务端出错' + (e.requestId ? `（错误号 ${String(e.requestId).slice(0, 8)}）` : '')
+            + '，请稍后重试', true);
+        }
+      }
+      return;
+    }
+    console.error('[unhandledrejection]', ev && ev.reason);
+    const err = (ev && ev.reason) || {};
+    reportClientError('unhandledrejection', err.message || String(err), err.stack);
+  });
+
+  window.addEventListener('error', (ev) => {
+    // 资源加载失败没有 message，跳过；脚本错误记一条便于排查
+    if (!ev || !ev.message) return;
+    console.error('[window.onerror]', ev.message, ev.filename, ev.lineno);
+    reportClientError('window.onerror',
+      ev.message + (ev.filename ? ` @ ${ev.filename}:${ev.lineno}` : ''), ev.error && ev.error.stack);
+  });
+})();
 
 /* ---------- 通知：兼容 toast(msg, isErr)，支持队列 / 类型 / 操作按钮 ---------- */
 let toastSeq = 0;
@@ -142,7 +298,10 @@ function confirmDanger(opts) {
         detail: { title: o.title || '', level: o.level || 'danger', requireText: o.requireText || '' }
       };
       if (o.experimentId) body.experiment_id = Number(o.experimentId);
-      if (value || o.auditCancel) api('/api/audit', { method: 'POST', body }).catch(() => {});
+      if (value || o.auditCancel) {
+        api('/api/audit', { method: 'POST', body })
+          .catch(e => console.debug('[audit] 上报失败', e && e.message));
+      }
       resolve(value);
     }
     function onKey(e) {
@@ -233,7 +392,7 @@ function runUndoable(message, fn, options = {}) {
         api('/api/audit', {
           method: 'POST',
           body: { action: options.auditAction || 'ui_undo', detail: { message } }
-        }).catch(() => {});
+        }).catch(e => console.debug('[audit] 上报失败', e && e.message));
         if (typeof options.onCancel === 'function') options.onCancel();
         toast(options.cancelMessage || '已取消');
       }
@@ -271,7 +430,11 @@ function restoreDrawerFocus() {
   if (t && document.contains(t) && t.focus) t.focus();
 }
 function trapDrawerFocus(panel, e) {
-  if (!panel || !panel.classList.contains('open') || e.key !== 'Tab') return;
+  if (!panel || e.key !== 'Tab') return;
+  // 抽屉用 .open，弹窗用 display；两者只要不可见就不拦截
+  const visible = panel.classList.contains('open')
+    || (panel.offsetParent !== null && getComputedStyle(panel).display !== 'none');
+  if (!visible) return;
   const f = Array.from(panel.querySelectorAll(
     'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
   )).filter(x => x.offsetParent !== null);
@@ -286,19 +449,136 @@ function esc(s) {
   ));
 }
 
-function fmtTime(ts) {
-  if (!ts) return '—';
-  const d = new Date(ts * 1000);
-  const p = n => String(n).padStart(2, '0');
-  return `${d.getMonth() + 1}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+/* T32：全站唯一的格式化入口。各页面的局部实现一律改调这里，
+   避免 M/D、MM-DD、YYYY-MM-DD 三套日期格式与两套字节格式并存。 */
+const fmt = {
+  _toDate(ts) {
+    if (ts === null || ts === undefined || ts === '') return null;
+    const d = new Date(Number(ts) * 1000);
+    return isNaN(d.getTime()) ? null : d;
+  },
+  _p: n => String(n).padStart(2, '0'),
+  /** M/D HH:MM —— 列表、日志、事件时间线 */
+  time(ts) {
+    const d = this._toDate(ts);
+    if (!d) return '—';
+    return `${d.getMonth() + 1}/${this._p(d.getDate())} ${this._p(d.getHours())}:${this._p(d.getMinutes())}`;
+  },
+  /** YYYY-MM-DD HH:MM —— 预算、结算、审计等需要年份的场合 */
+  date(ts) {
+    const d = this._toDate(ts);
+    if (!d) return '—';
+    return `${d.getFullYear()}-${this._p(d.getMonth() + 1)}-${this._p(d.getDate())} `
+      + `${this._p(d.getHours())}:${this._p(d.getMinutes())}`;
+  },
+  /** MM-DD HH:MM —— 窄列（进程面板等） */
+  short(ts) {
+    const d = this._toDate(ts);
+    if (!d) return '—';
+    return `${this._p(d.getMonth() + 1)}-${this._p(d.getDate())} ${this._p(d.getHours())}:${this._p(d.getMinutes())}`;
+  },
+  /** 时长：2h3m / 5m12s / 8s */
+  dur(sec) {
+    if (!sec || sec < 0) return '—';
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
+    if (h > 0) return `${h}h${m}m`;
+    if (m > 0) return `${m}m${s}s`;
+    return `${s}s`;
+  },
+  /** 指标值：>=1000 取整，>=1 保留 3 位，更小的用 4 位或科学计数 */
+  num(v) {
+    if (v === null || v === undefined) return '—';
+    const a = Math.abs(Number(v));
+    if (!isFinite(a)) return String(v);
+    if (a >= 1000) return Number(v).toFixed(0);
+    if (a >= 1) return Number(v).toFixed(3);
+    if (a >= 0.001) return Number(v).toFixed(4);
+    return Number(v).toExponential(2);
+  },
+  /** 计数：带千分位，1,234 */
+  count(n) { return Number(n || 0).toLocaleString(); },
+  /** 字节：1.2M / 340K / 12B */
+  bytes(n) {
+    n = Number(n || 0);
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + 'M';
+    if (n >= 1024) return Math.round(n / 1024) + 'K';
+    return n + 'B';
+  },
+};
+
+// 历史调用点（experiment.js / index.js 等）继续可用
+function fmtTime(ts) { return fmt.time(ts); }
+function fmtDuration(sec) { return fmt.dur(sec); }
+
+/* T11：可见时才跑的轮询器。页面隐藏即停（省掉后台标签页的无效请求），
+   重新可见时立刻补一次再恢复，用法与 setInterval 接近：
+     const timer = everyVisible(fetchLog, 2500);
+     timer.stop();  // 等价于 clearInterval
+   注意：需要常驻的保活类定时器（如终端心跳）不要用它。 */
+function everyVisible(fn, ms, opts = {}) {
+  let id = null;
+  const tick = () => { try { fn(); } catch (e) { console.error(e); } };
+  const start = () => { if (id === null && !document.hidden) id = setInterval(tick, ms); };
+  const stop = () => { if (id !== null) { clearInterval(id); id = null; } };
+  const onVis = () => {
+    if (document.hidden) { stop(); return; }
+    if (opts.immediate !== false) tick();
+    start();
+  };
+  document.addEventListener('visibilitychange', onVis);
+  if (!document.hidden) {
+    if (opts.immediate !== false) tick();
+    start();
+  }
+  return { stop, start, get running() { return id !== null; } };
 }
 
-function fmtDuration(sec) {
-  if (!sec || sec < 0) return '—';
-  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
-  if (h > 0) return `${h}h${m}m`;
-  if (m > 0) return `${m}m${s}s`;
-  return `${s}s`;
+/* T13：按 key 复用的增量渲染。列表刷新时不再整段 innerHTML 重建，
+   已有行就地更新（滚动位置、文本选区、焦点都不丢），只增删真正变化的行。
+     renderList(box, items, it => it.id, (item, node) => node或新节点)
+   - key 可以是函数，也可以是字段名
+   - renderRow(item, node) 要么返回一个新节点，要么就地改 node 后原样返回
+   - 返回值里带统计，便于调试 */
+function renderList(container, items, key, renderRow, opts = {}) {
+  const keyOf = typeof key === 'function' ? key : (it, i) => (it && it[key] != null ? it[key] : i);
+  // 有数据时清掉空态占位（没有 data-key 的子节点）
+  if (items && items.length) {
+    Array.prototype.slice.call(container.children).forEach(n => {
+      if (!n.dataset || n.dataset.key == null) n.remove();
+    });
+  }
+  const existing = new Map();
+  Array.prototype.forEach.call(container.children, node => {
+    if (node.dataset && node.dataset.key != null) existing.set(node.dataset.key, node);
+  });
+  const keep = new Set();
+  const stat = { added: 0, updated: 0, moved: 0, removed: 0 };
+  let prev = null;
+  (items || []).forEach((item, i) => {
+    const k = String(keyOf(item, i));
+    keep.add(k);
+    let node = existing.get(k);
+    let fresh = false;
+    if (node) {
+      const r = renderRow(item, node, i);
+      if (r && r !== node) { container.replaceChild(r, node); node = r; }
+      stat.updated++;
+    } else {
+      node = renderRow(item, null, i);
+      if (!node) return;
+      fresh = true;
+      stat.added++;
+    }
+    node.dataset.key = k;
+    const anchor = prev ? prev.nextSibling : container.firstChild;
+    if (anchor !== node) { container.insertBefore(node, anchor); if (!fresh) stat.moved++; }
+    prev = node;
+  });
+  existing.forEach((node, k) => {
+    if (!keep.has(k)) { node.remove(); stat.removed++; }
+  });
+  if (opts.onEnd) opts.onEnd(stat);
+  return stat;
 }
 
 // 状态徽章（文案走 i18n 字典，中文为默认）

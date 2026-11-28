@@ -1,0 +1,88 @@
+{% extends "layouts/base.html" %}
+{% block title %}回收站 · 科研实验助手{% endblock %}
+{% block body_class %}page-trash{% endblock %}
+{% block body %}
+<div class="trash-page">
+  <header class="trash-head">
+    <div>
+      <h1>回收站</h1>
+      <p class="faint">删除的实验会在这里保留 {{ keep_days }} 天，到期自动彻底删除。恢复后连同 run、日志、指标一起回来。</p>
+    </div>
+    {% if rows %}
+    <button type="button" class="btn ghost danger" id="trash-empty" title="永久删除回收站里的全部实验">清空回收站</button>
+    {% endif %}
+  </header>
+
+  {% if rows %}
+  <div class="trash-list" id="trash-list">
+    {% for r in rows %}
+    <article class="trash-item" data-eid="{{ r.id }}">
+      <div class="trash-main">
+        <b>{{ r.title }}</b>
+        <span class="trash-meta">
+          {% if r.project_name %}<span>📁 {{ r.project_name }}</span>{% endif %}
+          <span>{{ r.run_count }} 个 run</span>
+          <span>删除人 {{ r.deleted_by_name or '未知' }}</span>
+          <span class="trash-left {{ 'warn' if r.days_left <= 3 }}">{{ r.days_left }} 天后彻底删除</span>
+        </span>
+      </div>
+      <div class="trash-ops">
+        <button type="button" class="btn sm" data-act="restore">恢复</button>
+        <button type="button" class="btn sm ghost danger" data-act="purge">彻底删除</button>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="trash-empty-box">
+    <span class="trash-empty-ico" aria-hidden="true">🗑</span>
+    <p>回收站是空的</p>
+    <p class="faint">删除实验时会先放到这里，30 天内都能恢复。</p>
+    <a class="btn ghost" href="/home">回工作台</a>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  'use strict';
+  var list = document.getElementById('trash-list');
+  function refresh() { location.reload(); }
+  if (list) {
+    list.addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-act]');
+      if (!btn) return;
+      var item = btn.closest('.trash-item');
+      var eid = item && item.dataset.eid;
+      if (!eid) return;
+      var title = (item.querySelector('b') || {}).textContent || ('实验 #' + eid);
+      btn.disabled = true;
+      if (btn.dataset.act === 'restore') {
+        api('/api/trash/' + eid + '/restore', { method: 'POST', body: {} })
+          .then(function () { toast('已恢复「' + title + '」'); refresh(); })
+          .catch(function (err) { btn.disabled = false; toast((err && err.message) || '恢复失败', true); });
+        return;
+      }
+      if (!confirm('彻底删除「' + title + '」？\n\nrun、日志、指标会一起删除，无法恢复。')) {
+        btn.disabled = false;
+        return;
+      }
+      api('/api/trash/' + eid, { method: 'DELETE' })
+        .then(function () { toast('已彻底删除'); refresh(); })
+        .catch(function (err) { btn.disabled = false; toast((err && err.message) || '删除失败', true); });
+    });
+  }
+  var empty = document.getElementById('trash-empty');
+  if (empty) {
+    empty.addEventListener('click', function () {
+      if (!confirm('清空回收站？其中的实验将被永久删除，无法恢复。')) return;
+      empty.disabled = true;
+      api('/api/trash/empty', { method: 'POST', body: {} })
+        .then(function (d) { toast('已清理 ' + ((d && d.deleted) || 0) + ' 个实验'); refresh(); })
+        .catch(function (err) { empty.disabled = false; toast((err && err.message) || '清空失败', true); });
+    });
+  }
+})();
+</script>
+{% endblock %}

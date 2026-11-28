@@ -130,6 +130,19 @@ def summarize_runs(metric_name, runs, aggregate="last"):
     }
 
 
+def cohen_d(a, b):
+    """F5：Cohen's d（b 相对 a），合并标准差为 0 时返回 0。"""
+    if len(a) < 2 or len(b) < 2:
+        return 0.0
+    ma, mb = _mean(a), _mean(b)
+    sa, sb = _std(a), _std(b)
+    pooled = math.sqrt(((len(a) - 1) * sa * sa + (len(b) - 1) * sb * sb)
+                       / float(len(a) + len(b) - 2))
+    if pooled <= 1e-12:
+        return 0.0
+    return (mb - ma) / pooled
+
+
 def compare_groups(metric_name, runs_a, runs_b, aggregate="last"):
     """两组比较：Welch t + Mann-Whitney U，返回字典。"""
     a = metric_values(metric_name, runs_a, aggregate=aggregate)
@@ -146,9 +159,121 @@ def compare_groups(metric_name, runs_a, runs_b, aggregate="last"):
         "mean_b": round(_mean(b), 6), "std_b": round(_std(b), 6),
         "welch_t": round(t, 4), "welch_df": round(df, 2), "p_t": round(p_t, 6),
         "mannwhitney_u": round(u, 4), "p_u": round(p_u, 6),
+        "cohen_d": round(cohen_d(a, b), 4),
         "significant": min(p_t, p_u) < 0.05,
         "note": "p 值为近似计算（t 用正态修正、U 用正态近似），小样本请谨慎解读；建议每组 ≥5 run。",
     }
+
+
+def adjust_pvalues(pvalues, method="holm"):
+    """F5 多重比较校正：none / bonferroni / holm。返回与输入同序的 p 值列表。"""
+    ps = [min(1.0, max(0.0, float(p if p is not None else 1.0))) for p in pvalues]
+    n = len(ps)
+    if method in (None, "", "none") or n == 0:
+        return ps
+    if method == "bonferroni":
+        return [min(1.0, p * n) for p in ps]
+    # Holm：按 p 升序放大 (n-rank)，并保证结果单调不减
+    order = sorted(range(n), key=lambda i: ps[i])
+    out = [0.0] * n
+    prev = 0.0
+    for rank, idx in enumerate(order):
+        val = min(1.0, ps[idx] * (n - rank))
+        prev = max(prev, val)
+        out[idx] = prev
+    return out
+
+
+def compare_many(metric_name, groups, aggregate="last", method="holm"):
+    """F5 多组比较：第一个 label 为基线，其余各组与之比较并做多重校正。
+
+    groups = {"A": [run...], "B": [run...], "C": [run...]}
+    """
+    labels = list(groups or {})
+    if len(labels) < 2:
+        return {"ok": False, "reason": "至少需要两组运行结果"}
+    base = labels[0]
+    comparisons = []
+    for label in labels[1:]:
+        r = compare_groups(metric_name, groups[base], groups[label], aggregate=aggregate)
+        comparisons.append({"base": base, "group": label, **r})
+    ok_rows = [r for r in comparisons if r.get("ok")]
+    if method not in (None, "", "none") and ok_rows:
+        adj = adjust_pvalues([r.get("p_u") for r in ok_rows], method)
+        for row, p in zip(ok_rows, adj):
+            row["p_adjusted"] = round(p, 6)
+            row["adjust"] = method
+            row["significant_adjusted"] = p < 0.05
+    return {"ok": True, "metric": metric_name, "base": base,
+            "method": method or "none", "n_comparisons": len(ok_rows),
+            "comparisons": comparisons}
+
+
+def _norm_ppf(p):
+    """标准正态分位数（Acklam 近似，绝对误差 < 1.15e-9）。
+
+    F17 想在不引 scipy 的前提下算功效，必须有个像样的分位数函数；
+    这里只用系数表 + 一次牛顿修正，比查表方便也够准。
+    """
+    if not (0.0 < p < 1.0):
+        raise ValueError("p 必须在 (0, 1) 之间")
+    a = (-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02,
+         1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00)
+    b = (-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02,
+         6.680131188771972e+01, -1.328068155288572e+01)
+    c = (-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00,
+         -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00)
+    d = (7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00,
+         3.754408661907416e+00)
+    plow, phigh = 0.02425, 1 - 0.02425
+    if p < plow:
+        q = math.sqrt(-2 * math.log(p))
+        return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / \
+               ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1)
+    if p > phigh:
+        q = math.sqrt(-2 * math.log(1 - p))
+        return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / \
+                ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1)
+    q = p - 0.5
+    r = q * q
+    return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / \
+           (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1)
+
+
+def min_runs_for_power(effect, sd, alpha=0.05, power=0.8):
+    """F17：两独立样本均值差检验（双侧），达到目标功效所需的**每组** run 数。
+
+    用 Cohen 的正态近似 n = 2·((z_{1-α/2}+z_power)/d)²，d = effect/sd。
+    只做规划用，够保守：真实小样本 t 检验通常需要比这再多 1–2 个。
+    """
+    effect, sd = abs(float(effect)), abs(float(sd))
+    if effect <= 0 or sd <= 0:
+        return None
+    d = effect / sd
+    z = _norm_ppf(1 - alpha / 2.0) + _norm_ppf(power)
+    return max(2, int(math.ceil(2.0 * (z / d) ** 2)))
+
+
+def detectable_effect(n, sd, alpha=0.05, power=0.8):
+    """F17：每组 n 个 run 时，80% 功效能检出的最小均值差（同 sd 前提）。"""
+    n, sd = int(n), abs(float(sd))
+    if n < 2 or sd <= 0:
+        return None
+    z = _norm_ppf(1 - alpha / 2.0) + _norm_ppf(power)
+    d = z * math.sqrt(2.0 / n)
+    return d * sd
+
+
+def power_report(n, sd, effect=None, alpha=0.05, power=0.8):
+    """F17：把「要几个 run」「能检出多大差异」一次算好给前端。"""
+    out = {"n": int(n), "sd": float(sd), "alpha": alpha, "target_power": power}
+    out["min_detectable"] = detectable_effect(n, sd, alpha, power)
+    if effect is not None:
+        need = min_runs_for_power(effect, sd, alpha, power)
+        out["effect"] = float(effect)
+        out["min_runs"] = need
+        out["total_runs"] = need * 2 if need else None
+    return out
 
 
 def experiment_stats(eid, aggregate="last"):

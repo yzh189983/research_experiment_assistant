@@ -1,0 +1,241 @@
+{% extends "layouts/base.html" %}
+{% set active = 'admin' %}
+{% block title %}运营看板 · 科研实验助手{% endblock %}
+
+{% block body %}
+<div class="exp-head page-head">
+  <div>
+    <div class="eyebrow">Operations · 仅管理员可见</div>
+    <h1>运营看板</h1>
+    <div class="exp-meta">
+      <span>全平台 {{ overview.totals.users }} 个账号 · {{ overview.totals.projects }} 个项目 · {{ overview.totals.experiments }} 个实验</span>
+      <span class="mono" id="ad-stamp">—</span>
+    </div>
+  </div>
+  <div class="exp-actions">
+    <div class="ad-range" role="group" aria-label="统计区间">
+      <button type="button" class="btn sm" data-days="7">7 天</button>
+      <button type="button" class="btn sm on" data-days="14">14 天</button>
+      <button type="button" class="btn sm" data-days="30">30 天</button>
+    </div>
+    <a class="btn sm" href="/admin/audit">审计日志</a>
+    <button type="button" class="btn sm" id="ad-export">导出 CSV</button>
+    <button type="button" class="btn sm bright" id="ad-refresh">刷新</button>
+  </div>
+</div>
+
+<section class="ad-kpis" id="ad-kpis" aria-label="关键指标"></section>
+
+<section class="ad-alerts" id="ad-alerts" aria-live="polite" hidden></section>
+
+<section class="card ad-card">
+  <div class="sec-head">
+    <div class="sec-title">活跃趋势</div>
+    <span class="eyebrow">近 <b id="ad-days">14</b> 天的 run 与新增账号</span>
+  </div>
+  <div class="card-pad">
+    <div id="ad-trend" class="ad-trend" role="img" aria-label="每日运行数与新增账号折线图"></div>
+    <div class="ad-legend">
+      <span><i class="ad-dot run"></i>运行数（左轴）</span>
+      <span><i class="ad-dot user"></i>新增账号（右轴）</span>
+    </div>
+  </div>
+</section>
+
+<section class="card ad-card">
+  <div class="sec-head">
+    <div class="sec-title">留存与活跃</div>
+    <div class="ad-sec-tools">
+      <span class="eyebrow" id="ad-ret-eyebrow">—</span>
+    </div>
+  </div>
+  <div class="card-pad">
+    <div class="ad-mini" id="ad-ret-mini"></div>
+    <div id="ad-heat" class="ad-heat" aria-label="近 30 天活跃热力图"></div>
+    <div class="ad-hint">每行一个人、每格一天，深色代表当天有动作（运行 / AI 调用 / 操作）。只列活跃天数最多的 12 人。</div>
+  </div>
+</section>
+
+<section class="card ad-card">
+  <div class="sec-head">
+    <div class="sec-title">服务器连接情况</div>
+    <div class="ad-sec-tools">
+      <span class="eyebrow" id="ad-host-count">—</span>
+      <button type="button" class="btn ghost sm" id="ad-host-export">导出</button>
+    </div>
+  </div>
+  <div class="card-pad">
+    <div class="ad-tbl-wrap">
+      <table class="mt ad-tbl">
+        <thead>
+          <tr>
+            <th>主机</th><th>归属</th><th>地址</th><th>算力 / 卡时</th><th>利用率</th>
+            <th class="num">实验</th><th class="num">运行</th><th class="num">运行中</th>
+            <th>最近连接</th><th>状态</th><th>最近一次 run</th>
+          </tr>
+        </thead>
+        <tbody id="ad-host-body">
+          <tr><td colspan="11" class="tiny faint">加载中…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div id="ad-host-empty" class="side-empty" hidden>还没有任何成员添加服务器。</div>
+    <div class="ad-hint" style="margin-top:8px">只统计用量与地址，不展示密码 / 私钥；「利用率」是近 N 天卡时 ÷ (N×24)，按单卡口径算，多卡并行的机器会超过 100%。</div>
+  </div>
+</section>
+
+<section class="card ad-card">
+  <div class="sec-head">
+    <div class="sec-title">模型用量</div>
+    <div class="ad-sec-tools">
+      <span class="eyebrow" id="ad-model-count">累计口径 · 按调用次数排序</span>
+      <button type="button" class="btn ghost sm" id="ad-model-export">导出</button>
+    </div>
+  </div>
+  <div class="card-pad">
+    <div id="ad-models" class="ad-models"></div>
+    <div id="ad-model-empty" class="side-empty" hidden>还没有任何模型调用记录。</div>
+    <div id="ad-ai" class="ad-ai"></div>
+  </div>
+</section>
+
+<section class="card ad-card">
+  <div class="sec-head">
+    <div class="sec-title">失败归因</div>
+    <div class="ad-sec-tools">
+      <span class="eyebrow" id="ad-fail-eyebrow">—</span>
+    </div>
+  </div>
+  <div class="card-pad">
+    <div class="ad-mini" id="ad-fail-mini"></div>
+    <div class="ad-tbl-wrap">
+      <table class="mt ad-tbl">
+        <thead>
+          <tr>
+            <th>失败签名</th><th class="num">次数</th><th class="num">涉及人</th>
+            <th class="num">后续跑通</th><th>最近一次</th>
+          </tr>
+        </thead>
+        <tbody id="ad-fail-body">
+          <tr><td colspan="5" class="tiny faint">加载中…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="ad-hint">按最近一次诊断归因（`diagnosis_json.signature`）；没跑过诊断的失败记为「未分类」，不藏着。</div>
+  </div>
+</section>
+
+<section class="card ad-card">
+  <div class="sec-head">
+    <div class="sec-title">协作与产出</div>
+    <div class="ad-sec-tools">
+      <span class="eyebrow" id="ad-prod-eyebrow">—</span>
+    </div>
+  </div>
+  <div class="card-pad">
+    <div class="ad-mini" id="ad-prod-mini"></div>
+    <div id="ad-prod-trend" class="ad-trend ad-trend-sm" role="img" aria-label="结论与复核趋势"></div>
+    <div class="ad-legend">
+      <span><i class="ad-dot run"></i>新增结论</span>
+      <span><i class="ad-dot user"></i>完成复核</span>
+      <span><i class="ad-dot repro"></i>复现尝试</span>
+    </div>
+    <div class="ad-hint">分享访问只有累计次数、没有逐次记录，所以这条线用「复现尝试」代替。</div>
+  </div>
+</section>
+
+<section class="card ad-card">
+  <div class="sec-head">
+    <div class="sec-title">安全概览</div>
+    <div class="ad-sec-tools">
+      <span class="eyebrow" id="ad-sec-eyebrow">—</span>
+    </div>
+  </div>
+  <div class="card-pad">
+    <div class="ad-sec-grid">
+      <div>
+        <div class="ad-sub">操作分布（本区间 Top10）</div>
+        <div id="ad-sec-actions" class="ad-bars"></div>
+      </div>
+      <div>
+        <div class="ad-sub">最近的改密记录</div>
+        <div id="ad-sec-resets" class="ad-list"></div>
+      </div>
+      <div>
+        <div class="ad-sub">可直接打开的分享链接</div>
+        <div id="ad-sec-links" class="ad-list"></div>
+      </div>
+      <div>
+        <div class="ad-sub">超过 90 天没登录</div>
+        <div id="ad-sec-dormant" class="ad-list"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="card ad-card">
+  <div class="sec-head">
+    <div class="sec-title">成员使用情况</div>
+    <span class="eyebrow" id="ad-count">—</span>
+  </div>
+  <div class="card-pad">
+    <div class="work-toolbar">
+      <input type="search" id="ad-q" class="log-tool" placeholder="搜索用户名 / 邮箱" aria-label="搜索成员">
+      <select id="ad-role" class="log-tool" aria-label="按角色筛选">
+        <option value="">全部角色</option>
+        <option value="admin">管理员</option>
+        <option value="member">成员</option>
+      </select>
+      <label class="ad-chk"><input type="checkbox" id="ad-active-only"> 只看近 7 天活跃</label>
+      <label class="ad-chk"><input type="checkbox" id="ad-sleeping"> 只看沉睡 30 天</label>
+      <span class="tiny faint" style="margin-left:auto">「改密码」会立即重置对方登录密码，操作记审计</span>
+    </div>
+    <div class="ad-tbl-wrap">
+      <table class="mt ad-tbl" id="ad-tbl">
+        <thead>
+          <tr>
+            <th>成员</th><th>角色</th><th class="num">项目</th><th class="num">实验</th>
+            <th class="num">运行</th><th class="num">成功 / 失败</th><th class="num">主机</th>
+            <th>主要模型</th><th class="num" title="token 为累计口径，花费为当前区间">token / 花费</th><th>最后活跃</th><th></th>
+          </tr>
+        </thead>
+        <tbody id="ad-tbody">
+          <tr><td colspan="11" class="tiny faint">加载中…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div id="ad-empty" class="side-empty" hidden>没有符合条件的成员。</div>
+  </div>
+</section>
+
+<div class="cn-mask" id="ad-mask" hidden>
+  <div class="cn-box ad-box" role="dialog" aria-modal="true" aria-labelledby="ad-mask-title">
+    <div class="cn-head">
+      <b id="ad-mask-title">替成员重置密码</b>
+      <button type="button" class="cn-x" id="ad-mask-x" aria-label="关闭">×</button>
+    </div>
+    <div class="card-pad">
+      <div class="ad-who" id="ad-mask-who">—</div>
+      <label class="ad-field">
+        <span class="tiny faint">新密码</span>
+        <input type="password" id="ad-pw" placeholder="6-128 位" autocomplete="new-password">
+      </label>
+      <div class="ad-pw-row">
+        <button type="button" class="btn ghost sm" id="ad-pw-gen">随机生成</button>
+        <label class="ad-chk"><input type="checkbox" id="ad-pw-show"> 显示明文</label>
+      </div>
+      <div class="ad-hint" id="ad-pw-hint">改完立刻生效，请当面或私信告知对方。</div>
+    </div>
+    <div class="cn-foot">
+      <span class="tiny" id="ad-pw-state">—</span>
+      <button type="button" class="btn ghost sm" id="ad-mask-cancel">取消</button>
+      <button type="button" class="btn bright sm" id="ad-pw-go">确认改密</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>window.__ADMIN__ = {{ overview|tojson }};</script>
+<script src="{{ asset('js/admin.js') }}"></script>
+{% endblock %}

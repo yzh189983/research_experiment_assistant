@@ -402,6 +402,15 @@ def deploy_and_launch(run_id, host_id, experiment_id, code, seed=None):
         except Exception as e:
             emit(f"环境快照采集失败（不影响运行）：{e}", "warn")
 
+        # 60：启动前确认这张物理卡没有被其他项目占用，被占用就不启动
+        try:
+            gate = db.gpu_gate_for_run(run_id, experiment_id, uid=config.current_uid())
+        except Exception:
+            gate = None
+        if gate and gate.get("blocked"):
+            emit("GPU 已被占用，暂不启动：" + (gate.get("reason") or ""), "warn")
+            raise RuntimeError(gate.get("reason") or "GPU 已被其他项目占用")
+
         # 启动实验
         db.update_run(run_id, status="running")
         try:

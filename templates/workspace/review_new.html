@@ -1,0 +1,136 @@
+{% extends "layouts/base.html" %}
+{% block title %}请好友复核 · {{ exp.title }}{% endblock %}
+{% block body_class %}page-review{% endblock %}
+{% block head %}
+<style>
+  .rn { max-width: 640px; margin: 32px auto 80px; padding: 0 20px; }
+  .rn h1 { font-size: 20px; margin: 0 0 6px; }
+  .rn .sub { font-size: 13px; color: var(--muted); margin: 0 0 20px; line-height: 1.7; }
+  .rn-card { border:1px solid var(--border); border-radius:12px; padding:16px 18px; background:var(--surface); margin-bottom:14px; }
+  .rn-card h2 { font-size:13px; color:var(--muted); font-weight:600; margin:0 0 10px; }
+  .rn-friends { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .rn-friend { display:flex; align-items:center; gap:8px; padding:8px 10px; border:1px solid var(--border);
+               border-radius:9px; cursor:pointer; font-size:13px; }
+  .rn-friend.on { border-color:var(--accent); background:rgba(212,160,23,.07); }
+  .rn-friend input { accent-color: var(--accent); }
+  .rn-scopes { display:flex; gap:8px; flex-wrap:wrap; }
+  .rn-scope { flex:1 1 160px; border:1px solid var(--border); border-radius:10px; padding:10px 12px;
+              cursor:pointer; font-size:12px; line-height:1.6; color:var(--muted); }
+  .rn-scope.on { border-color: var(--accent); color: var(--text); background:rgba(212,160,23,.07); }
+  .rn-scope b { display:block; color: var(--text); font-size:13px; margin-bottom:2px; }
+  .rn textarea, .rn select { width:100%; padding:9px 11px; border-radius:9px; border:1px solid var(--border);
+              background:var(--bg); color:var(--text); font:inherit; font-size:13px; }
+  .rn textarea { min-height:72px; resize:vertical; }
+  .rn-row { display:flex; gap:10px; align-items:center; margin-top:14px; flex-wrap:wrap; }
+  .rn-err { color:#e05a5a; font-size:12px; }
+  .rn-btn { padding:9px 18px; border-radius:9px; border:1px solid var(--border); background:transparent;
+            color:var(--text); font-size:13px; cursor:pointer; }
+  .rn-btn.primary { background:#22C55E; border-color:#22C55E; color:#FFFFFF; font-weight:600; }
+  .rn-btn.primary:hover { background:#16A34A; border-color:#16A34A; }
+  .rn-btn.primary:active { background:#15803D; border-color:#15803D; }
+  .rn-btn:disabled { opacity:.45; cursor:not-allowed; }
+</style>
+{% endblock %}
+{% block body %}
+<div class="rn">
+  <h1>请好友复核 · {{ exp.title }}</h1>
+  <p class="sub">对方接受后，7 天内能看到你选的这部分内容（只读），签署的意见会写进报告。
+    复核只放开看，不给终端、不给服务器地址。</p>
+
+  <div class="rn-card">
+    <h2>1. 选一位好友</h2>
+    {% if friends %}
+    <div class="rn-friends" id="rn-friends">
+      {% for f in friends %}
+      <label class="rn-friend" data-uid="{{ f.id }}">
+        <input type="radio" name="peer" value="{{ f.id }}">
+        <span>{{ f.alias or f.username }}<span class="tiny faint"> {{ f.username }}</span></span>
+      </label>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="tiny faint">还没有好友，先去<a href="/friends">好友页</a>加一个。</p>
+    {% endif %}
+  </div>
+
+  <div class="rn-card">
+    <h2>2. 让对方看什么</h2>
+    <div class="rn-scopes" id="rn-scopes">
+      <div class="rn-scope on" data-scope="criteria">
+        <b>判据</b>方案、判据与锁定时间、指标、结论
+      </div>
+      <div class="rn-scope" data-scope="stats">
+        <b>统计</b>上面全部 + 所有 run 的指标序列
+      </div>
+      <div class="rn-scope" data-scope="repro">
+        <b>复现</b>上面全部 + 代码快照与复现包下载
+      </div>
+    </div>
+    {% if runs %}
+    <p class="tiny faint" style="margin:12px 0 6px">只看某一次运行（可选）</p>
+    <select id="rn-run">
+      <option value="0">整个实验</option>
+      {% for r in runs %}
+      <option value="{{ r.id }}">运行 #{{ r.id }} · {{ r.status }}</option>
+      {% endfor %}
+    </select>
+    {% endif %}
+  </div>
+
+  <div class="rn-card">
+    <h2>3. 想请对方判断什么（一句话，可空）</h2>
+    <textarea id="rn-ask" maxlength="200" placeholder="比如：帮我看这条判据是不是跑之前就定好的？"></textarea>
+  </div>
+
+  <div class="rn-row">
+    <button type="button" class="rn-btn primary" id="rn-go" {% if not friends %}disabled{% endif %}>发出复核请求</button>
+    <a class="rn-btn" href="/exp/{{ exp.id }}">取消</a>
+    <span class="rn-err" id="rn-err"></span>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var scope = 'criteria';
+  var $ = function (id) { return document.getElementById(id); };
+  document.querySelectorAll('.rn-scope').forEach(function (el) {
+    el.addEventListener('click', function () {
+      document.querySelectorAll('.rn-scope').forEach(function (x) { x.classList.remove('on'); });
+      el.classList.add('on');
+      scope = el.getAttribute('data-scope');
+    });
+  });
+  document.querySelectorAll('.rn-friend').forEach(function (el) {
+    el.addEventListener('click', function () {
+      document.querySelectorAll('.rn-friend').forEach(function (x) { x.classList.remove('on'); });
+      el.classList.add('on');
+    });
+  });
+  $('rn-go').addEventListener('click', function () {
+    var btn = $('rn-go');
+    var err = $('rn-err');
+    err.textContent = '';
+    var peer = document.querySelector('#rn-friends input[name=peer]:checked');
+    if (!peer) { err.textContent = '先选一位好友'; return; }
+    var runEl = $('rn-run');
+    btn.disabled = true;
+    api('/api/review/requests', {
+      method: 'POST',
+      body: {
+        experiment_id: {{ exp.id }},
+        reviewer_id: Number(peer.value),
+        scope: scope,
+        run_id: runEl ? Number(runEl.value || 0) : 0,
+        message: $('rn-ask').value || ''
+      }
+    }).then(function (d) {
+      location.href = '/review/' + d.request.id;
+    }).catch(function (e) {
+      err.textContent = e.message;
+      btn.disabled = false;
+    });
+  });
+})();
+</script>
+{% endblock %}

@@ -47,5 +47,8 @@
     "user": "",
     "password": "",
     "sslmode": "disable"
+  },
+  "repro": {
+    "max_bytes": 20971520
   }
 }

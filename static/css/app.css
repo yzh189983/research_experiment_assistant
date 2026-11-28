@@ -19,25 +19,27 @@
   --sp-4:20px; --sp-5:28px; --sp-6:40px;
   --content-max:1440px; --gutter:20px;
 
-  /* 纸与墨 */
+  /* 纸与墨：全部走中性灰，避免暖黄色调把亮绿衬脏 */
   --paper:#FFFFFF;
-  --bg:#F6F5F1;
+  --bg:#F7F7F7;
   --surface:#FFFFFF;
-  --surface-2:#F4F3EE;
-  --text:#1A1A18;
-  --ink:#111110;
-  --muted:#4E4E47;
-  --faint:#55554E;
+  --surface-2:#F3F3F3;
+  --text:#1A1A1A;
+  --ink:#111111;
+  --muted:#4D4D4D;
+  --faint:#5C5C5C;
 
   /* 发丝线 */
-  --rule:#DEDCD3;
-  --border:#DEDCD3;
-  --border-strong:#BFBDB2;
+  --rule:#E6E6E6;
+  --border:#E6E6E6;
+  --border-strong:#C9C9C9;
 
-  /* 期刊绿（Nature 系深绿），只用于强调与状态，不做大面积铺色 */
-  --accent:#0F5F46;
-  --accent-ink:#0A4633;
-  --accent-soft:#EDF4F0;
+  /* 强调绿：--accent 用于文字/图标/焦点（白底可读），--accent-bright 用于面（按钮、当前导航） */
+  --accent:#15803D;
+  --accent-ink:#166534;
+  --accent-soft:#E8FAEF;   /* 选中/悬浮底：白底上要看得见，又不能抢主按钮 */
+  --accent-bright:#22C55E;
+  --accent-bright-ink:#16A34A;
 
   --warn:#8A5300;   --warn-soft:#FAF2E0;
   --err:#9A2A1E;    --err-soft:#FBEDE9;
@@ -58,7 +60,24 @@ body{
   -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
   overflow-x:hidden; /* 卡卡抽屉等离屏元素不应撑宽页面 */
 }
-::selection{background:#DCEAE3; color:var(--ink)}
+
+/* 实验 / 日历 / 项目 / 知识库 / 服务器 / 终端 / 个人主页 / 设置：纯白底面。
+   工作台与好友页仍用纸色 --bg，保留「桌面」观感。
+   同时把 --bg 变量就地重设为白，页内用 var(--bg) 的区块（侧栏、粘性头、空态）
+   会一起变白，不会在纯白底上留一块暖黄。 */
+body[data-page="exp"],
+body[data-page="calendar"],
+body[data-page="projects"],
+body[data-page="knowledge"],
+body[data-page="hosts"],
+body[data-page="terminal"],
+body[data-page="profile"],
+body[data-page="settings"]{
+  --bg:#FFFFFF;
+  --surface-2:#F6F6F6;   /* 表头、次级块也去暖调 */
+  background:#FFFFFF;
+}
+::selection{background:#DCFCE7; color:var(--ink)}
 a{color:inherit; text-decoration:none}
 button,input,textarea,select{font-family:inherit; font-size:inherit; color:inherit}
 
@@ -83,9 +102,10 @@ h2{font-size:var(--fs-xl)}
 .brand{
   display:flex; align-items:center; gap:11px; align-self:center;
   font-family:var(--serif); font-size:16.5px; font-weight:600; letter-spacing:.01em;
+  color:var(--accent-bright);
 }
 .brand-mark{
-  width:9px; height:9px; border-radius:0; background:var(--accent);
+  width:9px; height:9px; border-radius:0; background:var(--accent-bright);
   box-shadow:none; flex-shrink:0;
 }
 .brand small{
@@ -100,7 +120,8 @@ h2{font-size:var(--fs-xl)}
   transition:color .15s, border-color .15s;
 }
 .nav-links a:hover{color:var(--ink)}
-.nav-links a.on{color:var(--ink); border-bottom-color:var(--accent)}
+/* 当前页：文字与下划线同时用亮绿并加粗，一眼能看出「我在哪」 */
+.nav-links a.on{color:var(--accent-bright); border-bottom-color:var(--accent-bright); font-weight:600}
 
 /* 当前用户 / 退出 */
 .nav-user{display:flex; align-items:center; gap:12px; align-self:center}
@@ -154,21 +175,27 @@ h2{font-size:var(--fs-xl)}
   cursor:pointer; font-size:13px; letter-spacing:.01em; white-space:nowrap;
   transition:background .15s, border-color .15s, color .15s;
 }
-.btn:hover{background:var(--surface-2); border-color:#A8A69C}
-.btn:active{background:#EDEBE4}
+.btn:hover{background:var(--surface-2); border-color:#ABABAB}
+.btn:active{background:#EDEDED}
 .btn:disabled{opacity:.42; cursor:not-allowed}
-.btn:focus-visible{outline:1px solid var(--accent); outline-offset:1px}
-.btn.primary{background:var(--accent); color:#fff; border-color:var(--accent)}
-.btn.primary:hover{background:var(--accent-ink); border-color:var(--accent-ink)}
-.btn.accent{background:var(--accent); color:#fff; border-color:var(--accent)}
-.btn.accent:hover{background:var(--accent-ink); border-color:var(--accent-ink)}
+.btn:focus-visible{outline:2px solid var(--accent); outline-offset:2px}
+/* 主操作按钮：全站统一亮绿底白字，是页面上唯一的高饱和面 */
+.btn.primary{background:var(--accent-bright); color:#fff; border-color:var(--accent-bright); font-weight:600}
+.btn.primary:hover{background:var(--accent-bright-ink); border-color:var(--accent-bright-ink)}
+.btn.accent{background:var(--accent-bright); color:#fff; border-color:var(--accent-bright); font-weight:600}
+.btn.accent:hover{background:var(--accent-bright-ink); border-color:var(--accent-bright-ink)}
 .btn.sm{height:26px; padding:0 9px; font-size:12px}
 .btn.ghost{border-color:transparent; background:transparent; color:var(--muted)}
 .btn.ghost:hover{background:var(--surface-2); color:var(--ink); border-color:transparent}
-.btn.danger{color:var(--err); border-color:#E2C9C4}
-.btn.danger:hover{background:var(--err-soft); border-color:#D8B4AC}
-.btn.quiet{color:var(--accent); border-color:#C6DCD1}
-.btn.quiet:hover{background:var(--accent-soft); border-color:#A9C9BC}
+.btn.danger{color:var(--err); border-color:#E8C9C9}
+.btn.danger:hover{background:var(--err-soft); border-color:#DDB0B0}
+.btn.quiet{color:var(--accent); border-color:#BFE6CE}
+.btn.quiet:hover{background:var(--accent-soft); border-color:#A5D9BB}
+/* 主操作按钮（新建 / 保存）：亮绿底白字 */
+.btn.bright{background:var(--accent-bright); color:#fff; border-color:var(--accent-bright);
+  font-weight:600}
+.btn.bright:hover{background:var(--accent-bright-ink); border-color:var(--accent-bright-ink)}
+.btn.bright:focus-visible{outline:1px solid var(--accent-bright-ink); outline-offset:1px}
 
 .card{background:var(--paper); border:1px solid var(--rule); border-radius:var(--radius)}
 .card-pad{padding:22px}
@@ -201,7 +228,7 @@ h2{font-size:var(--fs-xl)}
   font-family:var(--mono); font-size:10.5px; letter-spacing:.06em;
   display:inline-flex; align-items:center; justify-content:center;
 }
-.sec-num.done{background:var(--accent-soft); color:var(--accent); border-color:#C6DCD1}
+.sec-num.done{background:var(--accent-soft); color:var(--accent); border-color:#BFE6CE}
 
 .muted{color:var(--muted)}
 .faint{color:var(--faint)}
@@ -223,9 +250,9 @@ h2{font-size:var(--fs-xl)}
   border:1px solid var(--rule); background:var(--paper); color:var(--muted);
 }
 .badge.idle{background:transparent}
-.badge.run{background:var(--accent-soft); color:var(--accent); border-color:#C6DCD1}
-.badge.ok{background:var(--accent-soft); color:var(--accent); border-color:#C6DCD1}
-.badge.warn{background:var(--warn-soft); color:var(--warn); border-color:#E8D5AE}
+.badge.run{background:var(--accent-soft); color:var(--accent); border-color:#BFE6CE}
+.badge.ok{background:var(--accent-soft); color:var(--accent); border-color:#BFE6CE}
+.badge.warn{background:var(--warn-soft); color:var(--warn); border-color:#EBD9B4}
 .badge.err{background:var(--err-soft); color:var(--err); border-color:#E8CFC9}
 .dot{width:5px; height:5px; border-radius:50%; background:currentColor; flex-shrink:0}
 .badge.run .dot{animation:pulse 1.4s infinite}
@@ -251,7 +278,7 @@ h2{font-size:var(--fs-xl)}
 .drop-wrap{position:relative}
 .drop-mask{
   display:none; position:absolute; inset:0; align-items:center; justify-content:center;
-  border:1px dashed var(--accent); background:#FBFCFB;
+  border:1px dashed var(--accent); background:#F7FDF9;
   color:var(--accent); font-size:12.5px; letter-spacing:.02em; pointer-events:none;
 }
 .drop-wrap.drag .drop-mask{display:flex}
@@ -275,9 +302,9 @@ input[type=text],input[type=password],input[type=number],textarea,select{
 }
 input[type=text]:focus,input[type=password]:focus,input[type=number]:focus,
 textarea:focus,select:focus{
-  border-color:var(--accent); box-shadow:0 0 0 3px rgba(15,95,70,.08);
+  border-color:var(--accent); box-shadow:0 0 0 3px rgba(34,197,94,.16);
 }
-input::placeholder,textarea::placeholder{color:#B4B2A8}
+input::placeholder,textarea::placeholder{color:#ADADAD}
 textarea{resize:vertical; line-height:1.75; font-size:13.5px}
 
 .grid2{display:grid; grid-template-columns:1fr 1fr; gap:0 16px}
@@ -371,4 +398,10 @@ select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible{
 
 @media print{
   .skip-link,.lang-toggle{display:none !important}
+}
+
+/* 仅供读屏的内容（骨架屏在用，视觉上不占位） */
+.sr-only{
+  position:absolute; width:1px; height:1px; padding:0; margin:-1px;
+  overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; border:0;
 }
