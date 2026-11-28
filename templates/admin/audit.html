@@ -1,0 +1,121 @@
+{% extends "layouts/base.html" %}
+{% set active = 'admin' %}
+{% block title %}审计日志 · 科研实验助手{% endblock %}
+
+{% block body %}
+<div class="exp-head page-head">
+  <div>
+    <div class="eyebrow">Audit · 仅管理员可见</div>
+    <h1>审计日志</h1>
+    <div class="exp-meta">
+      <span id="au-summary">加载中…</span>
+      <span class="mono" id="au-stamp">—</span>
+    </div>
+  </div>
+  <div class="exp-actions">
+    <a class="btn sm" href="/admin">← 运营看板</a>
+    <a class="btn sm" id="au-export" href="/api/admin/audit?format=csv&days=7">导出 CSV</a>
+    <button type="button" class="btn sm bright" id="au-refresh">刷新</button>
+  </div>
+</div>
+
+<section class="card ad-card">
+  <div class="card-pad">
+    <form class="au-filters" id="au-form" autocomplete="off">
+      <label>
+        <span>时间范围</span>
+        <select name="days" id="au-days">
+          <option value="1">今天</option>
+          <option value="7" selected>近 7 天</option>
+          <option value="30">近 30 天</option>
+          <option value="0">不限（配合起止日期）</option>
+        </select>
+      </label>
+      <label>
+        <span>起（YYYY-MM-DD）</span>
+        <input type="text" name="from" id="au-from" placeholder="可留空" size="11">
+      </label>
+      <label>
+        <span>止（YYYY-MM-DD）</span>
+        <input type="text" name="to" id="au-to" placeholder="可留空" size="11">
+      </label>
+      <label>
+        <span>账号</span>
+        <select name="user_id" id="au-user">
+          <option value="">全部</option>
+          {% for u in users %}
+          <option value="{{ u.id }}">{{ u.username }}{% if u.role == 'admin' %}（管理员）{% endif %}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>
+        <span>动作</span>
+        <select name="action" id="au-action">
+          <option value="">全部</option>
+          {% for a in actions %}
+          <option value="{{ a }}">{{ a }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>
+        <span>阶段</span>
+        <select name="stage" id="au-stage">
+          <option value="">全部</option>
+          {% for s in stages %}
+          <option value="{{ s }}">{{ s }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>
+        <span>实验 ID</span>
+        <input type="number" name="experiment_id" id="au-exp" min="1" placeholder="不限" size="7">
+      </label>
+      <label class="au-grow">
+        <span>关键词（动作 / 判定 / 详情 / 账号 / 实验名）</span>
+        <input type="text" name="q" id="au-q" placeholder="如：重置密码、删除、host-01">
+      </label>
+      <div class="au-btns">
+        <button type="submit" class="btn sm bright">查询</button>
+        <button type="button" class="btn ghost sm" id="au-reset">重置</button>
+      </div>
+    </form>
+    <div class="ad-hint">审计只读：改密、删账号、邀请、运行与复核等关键动作都在这里留痕，默认保留 365 天。</div>
+  </div>
+</section>
+
+<section class="card ad-card">
+  <div class="sec-head">
+    <div class="sec-title">记录</div>
+    <span class="eyebrow" id="au-count">—</span>
+  </div>
+  <div class="card-pad">
+    <div class="ad-tbl-wrap">
+      <table class="mt ad-tbl">
+        <thead>
+          <tr>
+            <th>时间</th>
+            <th>账号</th>
+            <th>动作</th>
+            <th>阶段</th>
+            <th>判定</th>
+            <th>实验</th>
+            <th>详情</th>
+          </tr>
+        </thead>
+        <tbody id="au-rows">
+          <tr><td colspan="7" class="faint">加载中…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="au-pager">
+      <button type="button" class="btn ghost sm" id="au-prev">上一页</button>
+      <span class="tiny faint" id="au-page">1 / 1</span>
+      <button type="button" class="btn ghost sm" id="au-next">下一页</button>
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ asset('js/admin_audit.js') }}"></script>
+{% endblock %}

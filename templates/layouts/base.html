@@ -32,6 +32,21 @@
     <a href="/settings" class="{{ 'on' if active=='settings' }}" data-i18n="nav.settings" {% if active=='settings' %}aria-current="page"{% endif %}>设置</a>
   </nav>
   <div class="nav-user">
+    <button type="button" class="nav-search-btn" id="nav-search-btn" title="全局搜索（⌘K / Ctrl+K）" aria-label="全局搜索">
+      <span aria-hidden="true">⌕</span><kbd>⌘K</kbd>
+    </button>
+    <div class="nav-notify" id="nav-notify">
+      <button type="button" class="nav-bell" id="nav-bell" aria-label="通知" aria-expanded="false" title="通知中心">
+        <span aria-hidden="true">🔔</span>
+        <span class="nav-bell-dot" id="nav-bell-dot" hidden>0</span>
+      </button>
+      <div class="notify-panel" id="notify-panel" hidden>
+        <div class="notify-head"><b>通知</b><button type="button" id="notify-read-all">全部已读</button></div>
+        <div class="notify-body" id="notify-body"><p class="notify-empty">暂无通知</p></div>
+      </div>
+    </div>
+    <a class="nav-ico" href="/trash" title="回收站（删除的实验 30 天内可恢复）" aria-label="回收站">🗑</a>
+    <a class="nav-ico" href="/security" title="账号安全（两步验证 / 登录设备 / API token）" aria-label="账号安全">🛡</a>
     <button type="button" class="lang-toggle" data-i18n-toggle aria-label="切换语言 / Switch language" title="切换语言 / Switch language">文/A</button>
     <a class="nav-profile-link" href="/profile" data-i18n-title="nav.profile" title="打开个人主页">
       <span data-avatar-slot="nav">{% if avatar_url %}
@@ -215,9 +230,25 @@
   <div class="kaka-ctx-panel" id="kaka-ctx-panel" style="display:none"></div>
 </aside>
 
+<!-- E4 全局搜索浮层（⌘K）：结果由 /api/search 提供 -->
+<div class="cmdk" id="cmdk" hidden role="dialog" aria-modal="true" aria-label="全局搜索">
+  <div class="cmdk-mask" data-cmdk-close></div>
+  <div class="cmdk-box">
+    <div class="cmdk-head">
+      <span class="cmdk-glyph" aria-hidden="true">⌕</span>
+      <input id="cmdk-input" type="text" placeholder="搜索实验、项目、结论、run…" autocomplete="off"
+             role="combobox" aria-expanded="true" aria-controls="cmdk-list" aria-autocomplete="list">
+      <kbd>Esc</kbd>
+    </div>
+    <div class="cmdk-list" id="cmdk-list" role="listbox" aria-label="搜索结果"></div>
+    <div class="cmdk-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span><span id="cmdk-hint"></span></div>
+  </div>
+</div>
+
 <script src="{{ asset('js/i18n.js') }}"></script>
 <script src="{{ asset('js/app.js') }}"></script>
 <script src="{{ asset('js/pod.js') }}"></script>
+<script src="{{ asset('js/shell.js') }}"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

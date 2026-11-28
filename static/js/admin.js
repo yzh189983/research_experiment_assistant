@@ -108,15 +108,26 @@
     const queue = a.queue || [];
     const failing = a.failing || [];
     const host = $('#ad-alerts');
-    const total = stale.length + queue.length + failing.length;
+    const budget = state.data.budget || {};
+    const budgetWarn = !!(budget.warn || budget.over);
+    const total = stale.length + queue.length + failing.length + (budgetWarn ? 1 : 0);
     host.hidden = total === 0;
     if (!total) { host.innerHTML = ''; return; }
+    const money = v => Number(v || 0).toFixed(2);
     const chips = [
+      budgetWarn ? `本月花费 ${money(budget.cost)} / 阈值 ${money(budget.limit)}（${Number(budget.pct || 0)}%）` : '',
       stale.length ? `${stale.length} 个 run 心跳停了` : '',
       queue.length ? `${queue.length} 个排队超 1 小时` : '',
       failing.length ? `${failing.length} 个实验连续失败` : ''
     ].filter(Boolean).map(s => `<span class="ad-alert-chip">${esc(s)}</span>`).join('');
     const rows = [
+      ...(budgetWarn ? [`<tr>
+        <td><span class="ad-tag warn">${budget.over ? '超预算' : '接近预算'}</span></td>
+        <td>${esc(budget.month || '')} 平台月度花费</td>
+        <td class="faint">—</td>
+        <td class="faint">—</td>
+        <td class="tiny faint">LLM ${money(budget.llm_cost)} · GPU ${money(budget.gpu_cost)} ·
+          合计 ${money(budget.cost)} / 阈值 ${money(budget.limit)}</td></tr>`] : []),
       ...stale.map(r => `<tr>
         <td><span class="ad-tag warn">僵尸</span></td>
         <td>run #${esc(r.id)} · ${esc(r.exp_title)}</td>

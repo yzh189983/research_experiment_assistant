@@ -26,6 +26,9 @@ PROMPT = """请把下面这份实验方案实现成可执行的代码。
 - 网络：可能无法访问外网下载大模型权重；公开小数据集通常可下载
 </目标机器>
 
+{baseline}
+
+
 硬性要求（违反任何一条都算失败）：
 1. 必须有 main.py 作为入口，`python main.py` 直接跑完全程，不允许任何交互式输入。
 2. 每算出一个指标，必须立刻打印一行：
@@ -59,14 +62,22 @@ PROMPT = """请把下面这份实验方案实现成可执行的代码。
 代码要简洁、可读、有中文注释，不要过度设计。只输出 JSON。"""
 
 
-def generate_code(plan, python_bin="python3", gpu=False, feedback=None):
+def generate_code(plan, python_bin="python3", gpu=False, feedback=None, baseline=""):
     metrics = ", ".join(m["name"] for m in plan.get("metrics", []))
     runtime_hint = (plan.get("implementation") or {}).get("estimated_runtime") or "15 分钟"
+    bl = ""
+    if (baseline or "").strip():
+        bl = ("研究者提供了 baseline 代码，请在它的基础上改造，不要从零重写：\n"
+              "- 保留原有的数据加载、训练/评估循环与指标上报方式，改动尽量局部；\n"
+              "- files 里要给出被改动文件的**完整内容**（不是 diff），路径与 baseline 一致；\n"
+              "- notes 里说明改了哪几个文件、新增了什么、为什么能验证创新点。\n"
+              f"<baseline_code>\n{baseline.strip()}\n</baseline_code>")
     prompt = PROMPT.format(
         plan=json.dumps(plan, ensure_ascii=False, indent=2),
         python_bin=python_bin,
         gpu_hint="有（优先用 GPU，但要能退回 CPU）" if gpu else "无 / 未知（必须能在 CPU 上跑完）",
         runtime_hint=runtime_hint,
+        baseline=bl,
     ) + f"\n\n需要上报的指标名：{metrics}。"
     if feedback:
         prompt += f"\n\n研究者的修改意见（必须采纳）：\n{feedback}"

@@ -57,7 +57,13 @@ async function loadFile(file) {
   hint.textContent = `读取 ${file.name}…`;
   const fd = new FormData(); fd.append('file', file);
   try {
-    const r = await fetch('/api/extract', { method: 'POST', body: fd });
+    // 有会话的写请求要带 CSRF token，裸 fetch 不带会被 403「页面已过期」
+    const tok = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+    const r = await fetch('/api/extract', {
+      method: 'POST',
+      headers: tok ? { 'X-CSRF-Token': tok } : {},
+      body: fd,
+    });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || `读取失败 ${r.status}`);
     ta.value = d.text;
@@ -74,6 +80,101 @@ async function loadFile(file) {
     toast('已读取 ' + d.name);
   } catch (e) { toast(e.message, true); }
   finally { hint.textContent = ''; }
+}
+
+/* ---------- baseline 代码（可选）：单文件 / 多文件 / 整个文件夹 / zip ---------- */
+const codeInput = document.getElementById('code-input');
+const dirInput = document.getElementById('dir-input');
+const codeChip = document.getElementById('code-chip');
+const CODE_EXT = new Set(['.py', '.ipynb', '.md', '.markdown', '.txt', '.json', '.yaml',
+  '.yml', '.toml', '.cfg', '.ini', '.sh', '.bash', '.r', '.jl', '.cpp', '.cc', '.c',
+  '.h', '.hpp', '.java', '.js', '.ts', '.vue', '.sql', '.csv', '.tsv', '.zip']);
+const SKIP_DIR = new Set(['.git', '__MACOSX', '__pycache__', '.idea', '.vscode',
+  'node_modules', '.venv', 'venv', 'dist', 'build']);
+
+// {file, rel}：rel 是相对路径，选文件夹时来自 webkitRelativePath
+let baselineFiles = [];
+
+function _relOf(f) {
+  return String(f.webkitRelativePath || f.name || '').replace(/^\.\//, '').replace(/^\/+/, '');
+}
+function _codePickable(rel) {
+  const parts = rel.split('/').filter(Boolean);
+  if (!parts.length) return false;
+  if (parts.some(p => SKIP_DIR.has(p) || p.startsWith('.'))) return false;
+  const i = rel.lastIndexOf('.');
+  return i >= 0 && CODE_EXT.has(rel.slice(i).toLowerCase());
+}
+
+function renderCodeChip() {
+  if (!codeChip) return;
+  if (!baselineFiles.length) { codeChip.hidden = true; return; }
+  const total = baselineFiles.reduce((n, x) => n + x.file.size, 0);
+  const rels = baselineFiles.map(x => x.rel);
+  const isDir = rels.every(r => r.includes('/') && r.split('/')[0] === rels[0].split('/')[0]);
+  document.getElementById('code-name').textContent = isDir
+    ? `${rels[0].split('/')[0]}/ · ${rels.length} 个文件`
+    : baselineFiles.length === 1 ? rels[0] : `${rels.length} 个文件`;
+  document.getElementById('code-meta').textContent =
+    total >= 1024 * 1024 ? `${(total / 1024 / 1024).toFixed(2)} MB`
+      : total >= 1024 ? `${(total / 1024).toFixed(0)} KB` : `${total} B`;
+  codeChip.hidden = false;
+}
+
+function setBaselinePick(list) {
+  const picked = [];
+  let skipped = 0;
+  Array.from(list || []).forEach(f => {
+    const rel = _relOf(f);
+    if (rel && _codePickable(rel)) picked.push({ file: f, rel });
+    else skipped++;
+  });
+  const tip = document.getElementById('code-tip');
+  if (!picked.length) {
+    toast('这些文件里没有可上传的代码（支持 .py/.ipynb/.zip 等）', true);
+    return;
+  }
+  baselineFiles = picked;
+  renderCodeChip();
+  const root = picked[0].rel.includes('/') ? picked[0].rel.split('/')[0] + '/' : '';
+  tip.textContent = root
+    ? `已选文件夹 ${root}，保留原目录结构${skipped ? `；跳过 ${skipped} 个非代码文件` : ''}`
+    : skipped ? `跳过 ${skipped} 个非代码文件`
+      : '上传后生成方案与代码时以它为改造起点（不是在它之外另写一套）。';
+}
+
+if (codeInput) {
+  document.getElementById('btn-pick-code').onclick = () => codeInput.click();
+  codeInput.onchange = () => {
+    setBaselinePick(codeInput.files);
+    codeInput.value = '';  // 允许再次选同一个文件
+  };
+  if (dirInput) {
+    document.getElementById('btn-pick-dir').onclick = () => dirInput.click();
+    dirInput.onchange = () => {
+      setBaselinePick(dirInput.files);
+      dirInput.value = '';
+    };
+  }
+  document.getElementById('btn-clear-code').onclick = () => {
+    baselineFiles = [];
+    renderCodeChip();
+  };
+}
+
+async function uploadBaseline(eid) {
+  const fd = new FormData();
+  // 相对路径放进字段名，后端据此还原 src/model.py 这种层级
+  baselineFiles.forEach(({ file, rel }) => fd.append('file:' + rel, file, file.name));
+  const tok = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+  const res = await fetch(`/api/experiments/${eid}/baseline`, {
+    method: 'POST',
+    headers: tok ? { 'X-CSRF-Token': tok } : {},
+    body: fd,
+  });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(d.error || `上传失败 ${res.status}`);
+  return d;
 }
 
 let TEMPLATES = window.__PAGE__.templates || [];
@@ -372,6 +473,17 @@ document.getElementById('btn-create').onclick = async () => {
               project_id: Number(projectSel.value) || 0,
               template_params: collectTemplateParams() }
     });
+    if (baselineFiles.length) {
+      btn.textContent = '上传 baseline…';
+      try {
+        const ud = await uploadBaseline(r.id);
+        toast(`baseline 已上传（${ud.count} 个文件），生成方案时会以它为起点`);
+      } catch (e) {
+        // 实验已经建好了，不能因为代码没传上去就丢掉它：提示后照常进实验页
+        toast('实验已创建，但 baseline 上传失败：' + e.message, true);
+        await new Promise(res => setTimeout(res, 1600));
+      }
+    }
     location.href = '/exp/' + r.id;
   } catch (e) {
     stopHint();
@@ -521,6 +633,7 @@ document.getElementById('btn-create').onclick = async () => {
       data-archived="${e.archived ? 1 : 0}" data-project-id="${e.project_id || 0}"
       data-project-role="${esc(e.project_role || '')}" data-tags="${esc(e.tags || '')}"
       data-title="${esc(e.title)}">
+      <input type="checkbox" class="exp-pick" value="${e.id}" aria-label="选择实验 ${esc(e.title)}">
       <a class="home-exp-link" href="/exp/${e.id}">
         <div class="home-exp-top">
           <span class="home-exp-icon" data-i18n-raw>${esc(String(e.title || '·').slice(0, 1))}</span>
@@ -571,5 +684,83 @@ document.getElementById('btn-create').onclick = async () => {
       loading = false;
       btn.disabled = false;
     }
+  });
+})();
+
+// E8：多选实验 → 跨实验对比（最多 5 个）
+(function () {
+  const toggle = document.getElementById('exp-pick-toggle');
+  const bar = document.getElementById('pick-bar');
+  const list = document.getElementById('exp-list');
+  if (!toggle || !bar) return;
+  const MAX = 5;
+  const picked = new Set();
+  const countEl = document.getElementById('pick-count');
+  const goBtn = document.getElementById('pick-go');
+
+  function paint() {
+    countEl.textContent = picked.size;
+    goBtn.disabled = picked.size < 2;
+    document.querySelectorAll('.exp-pick').forEach(box => {
+      const on = picked.has(Number(box.value));
+      box.checked = on;
+      box.disabled = !on && picked.size >= MAX;
+    });
+  }
+  function enter() {
+    document.body.classList.add('pick-mode');
+    toggle.setAttribute('aria-pressed', 'true');
+    bar.hidden = false;
+    picked.clear();
+    paint();
+  }
+  function exit() {
+    document.body.classList.remove('pick-mode');
+    toggle.setAttribute('aria-pressed', 'false');
+    bar.hidden = true;
+    picked.clear();
+    document.querySelectorAll('.exp-pick').forEach(box => {
+      box.checked = false; box.disabled = false;
+    });
+  }
+  toggle.addEventListener('click', () => {
+    if (document.body.classList.contains('pick-mode')) exit(); else enter();
+  });
+  document.getElementById('pick-cancel').addEventListener('click', exit);
+
+  if (list) {
+    list.addEventListener('change', e => {
+      const box = e.target.closest('.exp-pick');
+      if (!box) return;
+      const id = Number(box.value);
+      if (box.checked) {
+        if (picked.size >= MAX) { box.checked = false; toast('最多同时比较 5 个实验', true); return; }
+        picked.add(id);
+      } else {
+        picked.delete(id);
+      }
+      paint();
+    });
+    // 多选模式下点卡片本身也算勾选，避免误跳走
+    list.addEventListener('click', e => {
+      if (!document.body.classList.contains('pick-mode')) return;
+      const box = e.target.closest('.exp-pick');
+      if (box || e.target.closest('.home-exp-delete')) return;
+      const card = e.target.closest('.home-exp-card');
+      const link = e.target.closest('.home-exp-link');
+      if (!card || !link) return;
+      e.preventDefault();
+      const cb = card.querySelector('.exp-pick');
+      if (!cb || cb.disabled) { toast('最多同时比较 5 个实验', true); return; }
+      cb.checked = !cb.checked;
+      cb.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+  goBtn.addEventListener('click', () => {
+    if (picked.size < 2) return;
+    location.href = '/compare?ids=' + Array.from(picked).join(',');
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && document.body.classList.contains('pick-mode')) exit();
   });
 })();

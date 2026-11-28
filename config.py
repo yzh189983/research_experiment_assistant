@@ -133,6 +133,16 @@ DEFAULTS = {
         "password": "",             # 明文填写即可，落盘会自动加密
         "sslmode": "disable",       # PostgreSQL 的 sslmode；MySQL 忽略
     },
+    "limits": {
+        # E7：平台级月度费用阈值（LLM + GPU 合计）。0 = 不告警。
+        # 超限后给所有管理员发站内通知，同一自然月只提醒一次。
+        "monthly_cost": 0,
+        "notify_admins": True,
+    },
+    "trash": {
+        # E5：回收站保留天数，到期由后台线程物理清理。
+        "keep_days": 30,
+    },
 }
 
 

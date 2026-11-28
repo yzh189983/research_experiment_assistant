@@ -17,6 +17,8 @@ PROMPT = """研究者的创新点/想法如下：
 
 {feedback}
 
+{baseline}
+
 请把它拆解成一份可以直接交给工程师执行的实验方案，严格按下面 JSON 结构输出：
 
 {{
@@ -50,12 +52,19 @@ PROMPT = """研究者的创新点/想法如下：
 - 如果创新点信息不足，按最合理的默认假设补齐，不要反问。"""
 
 
-def make_plan(innovation, feedback=None):
+def make_plan(innovation, feedback=None, baseline=""):
     fb = ""
     if feedback:
         fb = f"研究者的补充/修改意见（必须采纳）：\n<feedback>\n{feedback}\n</feedback>\n"
+    bl = ""
+    if (baseline or "").strip():
+        bl = ("研究者已经提供了 baseline 代码，创新点是在这份代码基础上做优化。\n"
+              "实验方案必须围绕「改哪里、为什么改、怎么验证」来写，不要另起一个无关项目；\n"
+              "implementation.steps 里要指出具体改动的文件/模块，baselines 里引用原有实现的强项。\n"
+              f"<baseline_code>\n{baseline.strip()}\n</baseline_code>\n")
     raw = llm.chat_json(
-        [{"role": "user", "content": PROMPT.format(innovation=innovation.strip(), feedback=fb)}],
+        [{"role": "user",
+          "content": PROMPT.format(innovation=innovation.strip(), feedback=fb, baseline=bl)}],
         system=SYSTEM,
         temperature=0.3,
     )

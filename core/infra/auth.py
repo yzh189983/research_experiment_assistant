@@ -2,14 +2,13 @@
 
 依赖 werkzeug 的密码哈希（Flask 自带，无需额外装包）。
 """
-import functools
-import hashlib
-import hmac
 import base64
+import functools
 import hashlib
 import hmac
 import os
 import secrets
+import struct
 import time
 
 from flask import g, jsonify, redirect, request, session, url_for
@@ -108,12 +107,19 @@ def _token_lookup(token):
     return hashlib.sha256(f"lookup:{token}".encode()).hexdigest()
 
 
-def issue_token(uid, save_local=False):
-    """生成新 token，只把摘要存库，明文返回给调用方。"""
+def issue_token(uid, save_local=False, scope="write", days=0):
+    """生成新 token，只把摘要存库，明文返回给调用方。
+
+    E9：scope=read 时该 token 只能读（GET/HEAD），days>0 时到期自动失效。
+    """
     token = secrets.token_urlsafe(32)
     salt = secrets.token_hex(16)
     db.update_user(uid, api_token_hash=_token_digest(token, salt), token_salt=salt,
                    token_lookup=_token_lookup(token))
+    try:
+        db.set_token_policy(uid, scope=scope, days=days)
+    except Exception:
+        pass          # 老库还没迁移到 v12 时不影响签发
     if save_local:
         import os
         config.ensure_dirs()
@@ -162,6 +168,12 @@ def migrate_local_token():
         pass
 
 
+def _token_expired(u):
+    """E9：token 是否过期（0 表示长期有效）。"""
+    exp = float(u.get("token_expires_at") or 0)
+    return bool(exp and time.time() > exp)
+
+
 def user_by_token(token):
     if not token:
         return None
@@ -172,7 +184,7 @@ def user_by_token(token):
         u = db.get_user(hit["id"])
         if u and hmac.compare_digest(_token_digest(token, u.get("token_salt") or ""),
                                      u.get("api_token_hash") or ""):
-            return u
+            return None if _token_expired(u) else u
         return None
     rows = db.q("SELECT * FROM users WHERE api_token_hash!=''")
     for r in rows:
@@ -183,7 +195,7 @@ def user_by_token(token):
                 db.update_user(u["id"], token_lookup=_token_lookup(token))
             except Exception:
                 pass
-            return u
+            return None if _token_expired(u) else u
     return None
 
 
@@ -202,13 +214,20 @@ def current_user():
     user = None
     uid = session.get(SESSION_KEY)
     if uid:
-        user = db.get_user(uid)
+        # E9：登录设备被踢下线后，旧 session 立即失效
+        sid = session.get("sid")
+        if sid and not db.session_alive(sid, uid):
+            session.clear()
+            uid = None
+        if uid:
+            user = db.get_user(uid)
     if not user:
         token = _bearer_token() or request.args.get("token", "")
         if token:
             user = user_by_token(token)
     if user:
         g._auth_user = user
+        g._auth_via_token = bool(_bearer_token() or request.args.get("token", ""))
         # 同步到 config 上下文，db 层据此自动过滤
         config.set_current_uid(user["id"])
     return user
@@ -218,6 +237,12 @@ def login_user(uid, remember=False):
     session.clear()
     session[SESSION_KEY] = int(uid)
     session.permanent = bool(remember)
+    # E9：一个会话 = 一台设备，可在「账号安全」页单独踢下线
+    try:
+        session["sid"] = db.create_user_session(
+            uid, ip=request.remote_addr or "", ua=request.headers.get("User-Agent", ""))
+    except Exception:
+        pass
     db.update_user(uid, last_login=db.now())
     g._auth_user = db.get_user(uid)
     config.set_current_uid(int(uid))
@@ -387,3 +412,67 @@ def verify_share_password(password, salt, password_hash):
         return hmac.compare_digest(expect, hexd)
     legacy = hashlib.sha256((str(salt) + pw).encode("utf-8")).hexdigest()
     return hmac.compare_digest(legacy, stored)
+
+# ---------------- E9 两步验证（TOTP，RFC 6238，纯标准库） ----------------
+def new_totp_secret():
+    """生成 20 字节随机密钥（base32，去掉补位符，Google Authenticator 可直接扫）。"""
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def totp_code(secret, ts=None, digits=6, step=30):
+    """按时间片算 6 位验证码。密钥非法时返回空串。"""
+    secret = str(secret or "").strip().upper().replace(" ", "")
+    if not secret:
+        return ""
+    pad = "=" * (-len(secret) % 8)
+    try:
+        key = base64.b32decode(secret + pad)
+    except Exception:
+        return ""
+    counter = int((ts if ts is not None else time.time()) // step)
+    digest = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    off = digest[-1] & 0x0F
+    num = (struct.unpack(">I", digest[off:off + 4])[0] & 0x7FFFFFFF) % (10 ** digits)
+    return str(num).zfill(digits)
+
+
+def totp_verify(secret, code, window=1):
+    """校验验证码，允许前后各 window 个时间片（容忍手机时钟漂移）。"""
+    code = str(code or "").strip().replace(" ", "")
+    if not secret or len(code) != 6 or not code.isdigit():
+        return False
+    t = time.time()
+    return any(hmac.compare_digest(totp_code(secret, t + i * 30), code)
+               for i in range(-window, window + 1))
+
+
+def totp_secret_of(user):
+    """取用户密钥（落库时用 crypto 加密，这里解密；旧明文也能读）。"""
+    raw = str((user or {}).get("totp_secret") or "")
+    if not raw:
+        return ""
+    try:
+        return crypto.decrypt(raw) if raw.startswith(crypto.PREFIX) else raw
+    except Exception:
+        return ""
+
+
+def provisioning_uri(user, secret, issuer="Rekit"):
+    """otpauth:// 链接，前端画成二维码。"""
+    from urllib.parse import quote
+    name = str((user or {}).get("username") or "user")
+    return ("otpauth://totp/%s:%s?secret=%s&issuer=%s&digits=6&period=30"
+            % (quote(issuer), quote(name), secret, quote(issuer)))
+
+
+def enable_totp(user, secret):
+    """开启两步验证：密钥加密后落库。"""
+    db.save_totp_secret(user["id"], crypto.encrypt(secret), enabled=True)
+
+
+def disable_totp(user):
+    db.save_totp_secret(user["id"], "", enabled=False)
+
+
+def totp_enabled(user):
+    return bool(int((user or {}).get("totp_enabled") or 0))

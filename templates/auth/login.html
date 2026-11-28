@@ -6,43 +6,33 @@
 <title>登录 · 科研实验助手</title>
 <link rel="stylesheet" href="{{ asset('css/app.css') }}">
 <style>
-.auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:40px 20px;background:var(--bg);position:relative;overflow:hidden}
-/* 会议背景：斜向铺开的会议卡片（缩写 / 年份城市 / 会期），像贴满会议海报的墙 */
+.auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:40px 20px;position:relative;overflow:hidden;background:#FFFBF5;background-image:radial-gradient(120% 90% at 12% -5%,#FFF0DC 0%,rgba(255,240,220,0) 58%),radial-gradient(110% 95% at 96% 105%,#F2EDE6 0%,rgba(242,237,230,0) 60%)}
+/* 猫咪背景：奶油色底上散布玩耍的小猫，纯装饰，屏幕阅读器跳过 */
 .auth-bg{position:absolute;inset:0;pointer-events:none;z-index:0;user-select:none;overflow:hidden}
-/* 整墙沿斜向缓慢往复漂移，配合卡片自身的浮游，形成“悬着的会议牌”感 */
-.auth-bg-wall{position:absolute;inset:-8% -12%;display:grid;grid-template-columns:repeat(auto-fill,190px);grid-auto-rows:1fr;gap:20px 22px;align-content:stretch;justify-content:center;transform:rotate(-5deg);animation:conf-drift 80s ease-in-out infinite alternate}
-@keyframes conf-drift{from{transform:rotate(-5deg) translate3d(-30px,-20px,0)}to{transform:rotate(-5deg) translate3d(30px,20px,0)}}
-.conf-card{--dy:0px; --rot:0deg; --amp:6px; position:relative;display:flex;flex-direction:column;justify-content:center;gap:3px;padding:12px 13px;border:1px solid rgba(21,128,61,.19);border-radius:3px;background:rgba(255,255,255,.68);overflow:hidden;animation:conf-float var(--dur,11s) ease-in-out var(--delay,0s) infinite alternate}
-@keyframes conf-float{
-  from{transform:translate3d(0,calc(var(--dy) - var(--amp)),0) rotate(var(--rot))}
-  to{transform:translate3d(0,calc(var(--dy) + var(--amp)),0) rotate(var(--rot))}
-}
-.conf-card::before{content:"";position:absolute;left:0;top:0;width:100%;height:2px;background:rgba(21,128,61,.26)}
-.conf-card b{font-family:var(--serif);font-size:14.5px;font-weight:600;letter-spacing:.02em;line-height:1.2;color:rgba(21,128,61,.72)}
-.conf-card span{font-size:10.5px;color:rgba(17,17,17,.46);letter-spacing:.01em}
-.conf-card em{font-style:normal;font-family:var(--mono);font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:rgba(17,17,17,.30)}
-/* 少量卡片填淡绿，避免整墙白卡的单调 */
-.conf-card.tint{background:rgba(34,197,94,.11);border-color:rgba(21,128,61,.26)}
-.conf-card.tint::before{background:rgba(34,197,94,.60)}
-.conf-card.tint b{color:rgba(21,128,61,.90)}
-/* 错落排布 + 各自的浮游周期：位移、角度、幅度、相位都不同，避免同步摆动 */
-.conf-card:nth-child(4n+2){--dy:18px;  --amp:7px; --dur:11s;   --delay:-2s}
-.conf-card:nth-child(7n+5){--dy:-15px; --rot:-.8deg; --amp:6px; --dur:13s;   --delay:-6s}
-.conf-card:nth-child(9n+4){--dy:9px;   --rot:.7deg;  --amp:8px; --dur:9.5s;  --delay:-9s}
-.conf-card:nth-child(11n+8){--dy:-6px; --amp:5px; --dur:14.5s; --delay:-4s}
-/* 中心留白：越靠近登录卡片越淡，四周保留卡片墙的纹理 */
-.auth-bg-veil{position:absolute;inset:0;background:radial-gradient(52% 46% at 50% 50%,#F7F7F7 0%,rgba(247,247,247,.99) 34%,rgba(247,247,247,.74) 62%,rgba(247,247,247,0) 100%)}
-/* 系统开启“减少动态效果”时静止，但保留错落角度 */
+.auth-bg-yard{position:absolute;inset:-14% -10%;display:grid;grid-template-columns:repeat(auto-fill,116px);grid-auto-rows:116px;gap:0 4px;align-content:center;justify-content:center;transform:rotate(-4deg)}
+.cat{--dy:0px;--rot:0deg;--sc:1;display:flex;align-items:center;justify-content:center;animation:cat-bob var(--dur,7.5s) ease-in-out var(--delay,0s) infinite}
+.cat svg{width:88%;height:88%;overflow:visible;transform:translateY(var(--dy)) rotate(var(--rot)) scale(var(--sc))}
+@keyframes cat-bob{0%,100%{transform:translate3d(0,-6px,0)}50%{transform:translate3d(0,6px,0)}}
+/* 三种花色：主色由 color 决定，统一配暖棕描边（插画线稿感） */
+.coat-orange{color:#F2AE74}
+.coat-gray{color:#B9B4CB}
+.coat-cream{color:#EBD3AE}
+/* 逐只错落：位置、角度、大小、摆动周期都不同，避免排成整齐的方阵 */
+.cat:nth-child(4n+2){--dy:14px;--rot:5deg;--sc:.84;--dur:8.5s;--delay:-1.5s}
+.cat:nth-child(5n+3){--dy:-12px;--rot:-6deg;--sc:.92;--dur:6.8s;--delay:-3s}
+.cat:nth-child(7n+4){--dy:6px;--rot:3deg;--sc:1.06;--dur:9.6s;--delay:-5s}
+.cat:nth-child(8n+6){--dy:-18px;--rot:-3deg;--sc:.78;--dur:7.2s;--delay:-2.2s}
+.cat:nth-child(9n+7){--dy:20px;--rot:7deg;--sc:.88;--dur:10.5s;--delay:-6.4s}
+.cat:nth-child(11n+9){--dy:-4px;--rot:-9deg;--sc:1.02;--dur:8s;--delay:-4.1s}
+/* 中心留白：越靠近登录卡片越淡，四周保留小猫 */
+.auth-bg-veil{position:absolute;inset:0;background:radial-gradient(44% 40% at 50% 50%,#FFFBF5 0%,rgba(255,251,245,.97) 20%,rgba(255,250,243,.62) 44%,rgba(255,249,241,.20) 70%,rgba(255,249,241,0) 100%)}
+/* 系统开启“减少动态效果”时静止 */
 @media (prefers-reduced-motion:reduce){
-  .auth-bg-wall{animation:none; transform:rotate(-5deg)}
-  .conf-card{animation:none; transform:translateY(var(--dy)) rotate(var(--rot))}
+  .cat{animation:none}
 }
 @media (max-width:640px){
-  .auth-bg-wall{grid-template-columns:repeat(auto-fill,142px);grid-auto-rows:64px;gap:14px;inset:-18% -34%}
-  .conf-card{--amp:3px; padding:9px 10px}
-  .conf-card b{font-size:12px}
-  .conf-card span{font-size:9.5px}
-  .conf-card em{font-size:8.5px}
+  .auth-bg-yard{grid-template-columns:repeat(auto-fill,96px);grid-auto-rows:96px;gap:0 2px;inset:-16% -28%}
+  .cat{--sc:.9}
 }
 .auth-card{width:100%;max-width:380px;background:var(--paper);border:1px solid var(--border);position:relative;z-index:1}
 .auth-top{padding:30px 32px 22px;border-bottom:1px solid var(--rule)}
@@ -74,41 +64,172 @@
 <a class="skip-link" href="#login-main" data-i18n="a11y.skip">跳到主要内容</a>
 <button type="button" class="lang-toggle auth-lang" data-i18n-toggle aria-label="切换语言 / Switch language">文/A</button>
 <main class="auth-wrap" id="login-main" tabindex="-1">
-  {# 会议背景：24 个跨学科会议做成卡片墙，纯装饰，屏幕阅读器跳过 #}
-  {% set confs = [
-    ('NeurIPS', '2026 · Vancouver', 'Dec 6–12'),
-    ('ICML', '2026 · Vienna', 'Jul 21–26'),
-    ('ICLR', '2026 · Singapore', 'Apr 24–28'),
-    ('CVPR', '2026 · Denver', 'Jun 3–7'),
-    ('ECCV', '2026 · Malmö', 'Sep 8–12'),
-    ('AAAI', '2026 · Philadelphia', 'Feb 20–27'),
-    ('IJCAI', '2026 · Bremen', 'Aug 8–14'),
-    ('KDD', '2026 · Jeju', 'Aug 2–6'),
-    ('WWW', '2026 · Dublin', 'Apr 13–17'),
-    ('SIGGRAPH', '2026 · Los Angeles', 'Aug 9–13'),
-    ('ICRA', '2026 · Vienna', 'Jun 1–5'),
-    ('ACL', '2026 · Vienna', 'Jul 27–31'),
-    ('EMNLP', '2026 · Miami', 'Nov 7–11'),
-    ('NAACL', '2026 · Albuquerque', 'Apr 30–May 5'),
-    ('ICASSP', '2026 · Barcelona', 'Apr 19–24'),
-    ('Interspeech', '2026 · Sydney', 'Sep 14–18'),
-    ('ACM MM', '2026 · Rio de Janeiro', 'Oct 26–30'),
-    ('CHI', '2026 · Yokohama', 'Apr 25–30'),
-    ('CoRL', '2026 · Atlanta', 'Nov 9–13'),
-    ('MICCAI', '2026 · Strasbourg', 'Oct 5–9'),
-    ('ISMB', '2026 · Liverpool', 'Jul 12–16'),
-    ('CNS', '2026 · Boston', 'Jul 18–22'),
-    ('SfN', '2026 · Chicago', 'Nov 14–18'),
-    ('ISMRM', '2026 · Cape Town', 'May 9–14')
-  ] %}
+  {# 猫咪背景：四种姿态的小猫铺满整屏轻轻起伏，纯装饰，屏幕阅读器跳过 #}
   <div class="auth-bg" aria-hidden="true">
-    <div class="auth-bg-wall">
-      {# 三轮顺序错开，避免同一会议在屏幕上排成直线 #}
-      {% for rep in range(3) %}{% set shift = (rep * 7) % 24 %}{% for name, place, dates in confs[shift:] + confs[:shift] %}
-      <div class="conf-card{% if loop.index0 % 8 == 3 %} tint{% endif %}">
-        <b>{{ name }}</b><span>{{ place }}</span><em>{{ dates }}</em>
-      </div>
-      {% endfor %}{% endfor %}
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+      <defs>
+        <!-- 坐着的猫：迪士尼线稿风——暖棕描边、大眼带高光、耳内粉、胸口白毛 -->
+        <symbol id="cat-sit" viewBox="0 0 120 120">
+          <!-- 尾巴（先画，压在身体后面） -->
+          <path d="M34 96c-13 3-18-7-13-15" fill="none" stroke="#6B4A34" stroke-width="12" stroke-linecap="round"/>
+          <path d="M34 96c-13 3-18-7-13-15" fill="none" stroke="currentColor" stroke-width="7.5" stroke-linecap="round"/>
+          <!-- 身体 -->
+          <path d="M60 68c15 0 26 11 26 24 0 9-11 14-26 14s-26-5-26-14c0-13 11-24 26-24z" fill="currentColor" stroke="#6B4A34" stroke-width="2.6" stroke-linejoin="round"/>
+          <!-- 胸口白毛 -->
+          <path d="M60 77c8.6 0 14 6.6 14 14 0 5.6-6.4 8.6-14 8.6S46 96.6 46 91c0-7.4 5.4-14 14-14z" fill="#FFF6EC" stroke="#6B4A34" stroke-width="2.2"/>
+          <!-- 前爪 -->
+          <ellipse cx="48" cy="104" rx="9.5" ry="6" fill="#FFF6EC" stroke="#6B4A34" stroke-width="2.2"/>
+          <ellipse cx="72" cy="104" rx="9.5" ry="6" fill="#FFF6EC" stroke="#6B4A34" stroke-width="2.2"/>
+          <path d="M44.5 101v4M51.5 101v4M68.5 101v4M75.5 101v4" stroke="#6B4A34" stroke-opacity=".45" stroke-width="1.4" stroke-linecap="round"/>
+          <!-- 耳朵 + 耳内粉 -->
+          <path d="M40 33C36 25 32 15 34 11c1.6-3.2 5-3.4 7.4-1.6L57 22z" fill="currentColor" stroke="#6B4A34" stroke-width="2.6" stroke-linejoin="round"/>
+          <path d="M80 33c4-8 8-18 6-22-1.6-3.2-5-3.4-7.4-1.6L63 22z" fill="currentColor" stroke="#6B4A34" stroke-width="2.6" stroke-linejoin="round"/>
+          <path d="M43.4 29.6c-2.2-5.6-3.6-11-2.2-13.2 1-1.6 3-1.8 4.4-.6l6.4 6z" fill="#F6BFCB"/>
+          <path d="M76.6 29.6c2.2-5.6 3.6-11 2.2-13.2-1-1.6-3-1.8-4.4-.6l-6.4 6z" fill="#F6BFCB"/>
+          <!-- 头 -->
+          <ellipse cx="60" cy="50" rx="27.5" ry="25.5" fill="currentColor" stroke="#6B4A34" stroke-width="2.6"/>
+          <!-- 额头花纹 -->
+          <path d="M55.4 28.4c0 4 0 6.2-.6 8.4M60 27.4c0 4 0 6.4 0 8.6M64.6 28.4c0 4 0 6.2.6 8.4" stroke="#6B4A34" stroke-opacity=".2" stroke-width="2" stroke-linecap="round" fill="none"/>
+          <!-- 眼睛：眼白 + 虹膜 + 瞳孔 + 双高光 -->
+          <ellipse cx="48.5" cy="51" rx="8.2" ry="9" fill="#FFFDF8" stroke="#6B4A34" stroke-width="2.2"/>
+          <ellipse cx="71.5" cy="51" rx="8.2" ry="9" fill="#FFFDF8" stroke="#6B4A34" stroke-width="2.2"/>
+          <ellipse cx="48.8" cy="51.6" rx="6" ry="6.9" fill="#6FA8B8"/>
+          <ellipse cx="71.2" cy="51.6" rx="6" ry="6.9" fill="#6FA8B8"/>
+          <ellipse cx="48.8" cy="52" rx="3.1" ry="4.2" fill="#2D2430"/>
+          <ellipse cx="71.2" cy="52" rx="3.1" ry="4.2" fill="#2D2430"/>
+          <circle cx="46.4" cy="47.8" r="2.3" fill="#fff"/>
+          <circle cx="68.8" cy="47.8" r="2.3" fill="#fff"/>
+          <circle cx="51.1" cy="55" r="1.2" fill="#fff"/>
+          <circle cx="73.5" cy="55" r="1.2" fill="#fff"/>
+          <!-- 鼻子 + 微笑 -->
+          <path d="M56.4 61h7.2l-3.6 4.2z" fill="#F08CA0" stroke="#6B4A34" stroke-width="1.8" stroke-linejoin="round"/>
+          <path d="M60 65.4v2.6M60 68c-1.8 3-5 3.2-6.6 1.2M60 68c1.8 3 5 3.2 6.6 1.2" fill="none" stroke="#6B4A34" stroke-width="2" stroke-linecap="round"/>
+          <!-- 腮红 -->
+          <ellipse cx="37.5" cy="60" rx="5.6" ry="4" fill="#F7A8B8" opacity=".35"/>
+          <ellipse cx="82.5" cy="60" rx="5.6" ry="4" fill="#F7A8B8" opacity=".35"/>
+          <!-- 胡须 -->
+          <path d="M33 56l-11-3M33 61l-11 1M87 56l11-3M87 61l11 1" stroke="#6B4A34" stroke-opacity=".38" stroke-width="1.5" stroke-linecap="round"/>
+        </symbol>
+        <!-- 趴着的猫：蜷成一团打个盹，弯月眼、爪子交叠 -->
+        <symbol id="cat-lie" viewBox="0 0 120 120">
+          <!-- 尾巴绕到右侧 -->
+          <path d="M92 94c12 5 16-3 11-11" fill="none" stroke="#6B4A34" stroke-width="12" stroke-linecap="round"/>
+          <path d="M92 94c12 5 16-3 11-11" fill="none" stroke="currentColor" stroke-width="7.5" stroke-linecap="round"/>
+          <!-- 身体 -->
+          <path d="M27 95c0-13.5 15-23 35-23 21 0 36 9.5 36 23 0 6-71 6-71 0z" fill="currentColor" stroke="#6B4A34" stroke-width="2.6" stroke-linejoin="round"/>
+          <!-- 肚皮白毛 -->
+          <ellipse cx="67" cy="93" rx="21" ry="10.5" fill="#FFF6EC" stroke="#6B4A34" stroke-width="2"/>
+          <!-- 交叠的前爪 -->
+          <ellipse cx="36" cy="100" rx="11" ry="6.5" fill="#FFF6EC" stroke="#6B4A34" stroke-width="2.2"/>
+          <ellipse cx="52" cy="103" rx="11" ry="6.5" fill="#FFF6EC" stroke="#6B4A34" stroke-width="2.2"/>
+          <path d="M31 96v4M36 96v4M41 96v4M47 99v4M52 99v4M57 99v4" stroke="#6B4A34" stroke-opacity=".4" stroke-width="1.3" stroke-linecap="round"/>
+          <!-- 耳朵 + 耳内粉 -->
+          <path d="M23 62C19.6 54 17 44 19 40.4c1.6-2.8 4.6-3 6.8-1.4L38 51z" fill="currentColor" stroke="#6B4A34" stroke-width="2.6" stroke-linejoin="round"/>
+          <path d="M55 62c3.4-8 6-18 4-21.6-1.6-2.8-4.6-3-6.8-1.4L38 51z" fill="currentColor" stroke="#6B4A34" stroke-width="2.6" stroke-linejoin="round"/>
+          <path d="M26 58.6c-2-5.6-3.2-11-1.8-12.8 1-1.4 2.8-1.6 4.2-.6l6 6z" fill="#F6BFCB"/>
+          <path d="M52 58.6c2-5.6 3.2-11 1.8-12.8-1-1.4-2.8-1.6-4.2-.6l-6 6z" fill="#F6BFCB"/>
+          <!-- 头 -->
+          <ellipse cx="38" cy="73" rx="21.5" ry="19.5" fill="currentColor" stroke="#6B4A34" stroke-width="2.6"/>
+          <!-- 额头花纹 -->
+          <path d="M34 56.6c0 3.2 0 5-.4 6.6M38 55.8c0 3.2 0 5.2 0 6.8M42 56.6c0 3.2 0 5 .4 6.6" stroke="#6B4A34" stroke-opacity=".2" stroke-width="1.8" stroke-linecap="round" fill="none"/>
+          <!-- 弯月笑眼 + 睫毛 -->
+          <path d="M30.4 72c1.8 3.4 5.6 3.4 7.4 0" fill="none" stroke="#6B4A34" stroke-width="2.4" stroke-linecap="round"/>
+          <path d="M38.4 72c1.8 3.4 5.6 3.4 7.4 0" fill="none" stroke="#6B4A34" stroke-width="2.4" stroke-linecap="round"/>
+          <!-- 鼻子 + 微笑 -->
+          <path d="M35.4 80h5.2l-2.6 3.2z" fill="#F08CA0" stroke="#6B4A34" stroke-width="1.6" stroke-linejoin="round"/>
+          <path d="M38 83.2v2M38 85.2c-1.4 2.4-3.8 2.4-5 .8M38 85.2c1.4 2.4 3.8 2.4 5 .8" fill="none" stroke="#6B4A34" stroke-width="1.8" stroke-linecap="round"/>
+          <!-- 腮红 -->
+          <ellipse cx="25" cy="80" rx="4.6" ry="3.4" fill="#F7A8B8" opacity=".35"/>
+          <ellipse cx="51" cy="80" rx="4.6" ry="3.4" fill="#F7A8B8" opacity=".35"/>
+          <!-- 胡须 -->
+          <path d="M19 78l-9-2.6M19 82l-9 .8M57 78l9-2.6M57 82l9 .8" stroke="#6B4A34" stroke-opacity=".38" stroke-width="1.4" stroke-linecap="round"/>
+        </symbol>
+        <!-- 伸懒腰的猫：前爪伸直、屁股翘起、尾巴高高翘着 -->
+        <symbol id="cat-stretch" viewBox="0 0 120 120">
+          <!-- 翘起的尾巴 -->
+          <path d="M96 76c11-5 13-16 6-22" fill="none" stroke="#6B4A34" stroke-width="12" stroke-linecap="round"/>
+          <path d="M96 76c11-5 13-16 6-22" fill="none" stroke="currentColor" stroke-width="7.5" stroke-linecap="round"/>
+          <!-- 屁股（后腿） -->
+          <ellipse cx="88" cy="90" rx="16" ry="14" fill="currentColor" stroke="#6B4A34" stroke-width="2.6"/>
+          <!-- 身体（前低后高） -->
+          <path d="M30 90c1-13 15-22 34-22 13 0 22 5 27 14-2 8-58 14-61 8z" fill="currentColor" stroke="#6B4A34" stroke-width="2.6" stroke-linejoin="round"/>
+          <!-- 前腿：两条前伸的腿 -->
+          <path d="M27 92h26a5.5 5.5 0 0 1 0 11H27a5.5 5.5 0 0 1 0-11z" fill="currentColor" stroke="#6B4A34" stroke-width="2.6" stroke-linejoin="round"/>
+          <path d="M23 100h30a5 5 0 0 1 0 10H23a5 5 0 0 1 0-10z" fill="#FFF6EC" stroke="#6B4A34" stroke-width="2.2" stroke-linejoin="round"/>
+          <path d="M31 100v5M37 100v5M43 100v5" stroke="#6B4A34" stroke-opacity=".4" stroke-width="1.3" stroke-linecap="round"/>
+          <!-- 耳朵 + 耳内粉 -->
+          <path d="M23 66C20 58 17.6 49 19.4 46c1.4-2.6 4.2-2.8 6.2-1.4L38 55z" fill="currentColor" stroke="#6B4A34" stroke-width="2.6" stroke-linejoin="round"/>
+          <path d="M53 66c3-8 5.4-17 3.6-20-1.4-2.6-4.2-2.8-6.2-1.4L38 55z" fill="currentColor" stroke="#6B4A34" stroke-width="2.6" stroke-linejoin="round"/>
+          <path d="M26 62c-2-5.4-3.2-10.6-1.8-12.4 1-1.4 2.8-1.6 4.2-.6l5.6 5.8z" fill="#F6BFCB"/>
+          <path d="M50 62c2-5.4 3.2-10.6 1.8-12.4-1-1.4-2.8-1.6-4.2-.6l-5.6 5.8z" fill="#F6BFCB"/>
+          <!-- 头 -->
+          <ellipse cx="38" cy="76" rx="18.5" ry="17" fill="currentColor" stroke="#6B4A34" stroke-width="2.6"/>
+          <!-- 用力眯眼 -->
+          <path d="M30.4 74.4l5 2.4-5 2.4" fill="none" stroke="#6B4A34" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M45.6 74.4l-5 2.4 5 2.4" fill="none" stroke="#6B4A34" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <!-- 鼻子 + 张嘴 -->
+          <path d="M35.6 82h4.8l-2.4 3z" fill="#F08CA0" stroke="#6B4A34" stroke-width="1.6" stroke-linejoin="round"/>
+          <path d="M38 85v2.4M38 87.4c-1.4 2.2-3.6 2.2-4.8.6M38 87.4c1.4 2.2 3.6 2.2 4.8.6" fill="none" stroke="#6B4A34" stroke-width="1.8" stroke-linecap="round"/>
+          <!-- 腮红 -->
+          <ellipse cx="25" cy="84" rx="4.2" ry="3" fill="#F7A8B8" opacity=".35"/>
+          <ellipse cx="51" cy="84" rx="4.2" ry="3" fill="#F7A8B8" opacity=".35"/>
+          <!-- 胡须 -->
+          <path d="M20 80l-8-2.4M20 84l-8 .8M56 80l8-2.4M56 84l8 .8" stroke="#6B4A34" stroke-opacity=".38" stroke-width="1.4" stroke-linecap="round"/>
+        </symbol>
+        <!-- 玩毛线球的猫：一只前爪举高去拍球 -->
+        <symbol id="cat-ball" viewBox="0 0 120 120">
+          <!-- 尾巴 -->
+          <path d="M36 98c-13 4-16-6-10-13" fill="none" stroke="#6B4A34" stroke-width="12" stroke-linecap="round"/>
+          <path d="M36 98c-13 4-16-6-10-13" fill="none" stroke="currentColor" stroke-width="7.5" stroke-linecap="round"/>
+          <!-- 身体 -->
+          <ellipse cx="54" cy="87" rx="24" ry="21" fill="currentColor" stroke="#6B4A34" stroke-width="2.6"/>
+          <!-- 肚皮白毛 -->
+          <ellipse cx="51" cy="92" rx="13" ry="12" fill="#FFF6EC" stroke="#6B4A34" stroke-width="2"/>
+          <!-- 撑地的爪 -->
+          <ellipse cx="45" cy="105" rx="9" ry="5.5" fill="#FFF6EC" stroke="#6B4A34" stroke-width="2.2"/>
+          <!-- 举起来拍球的前爪 -->
+          <path d="M65 76c8.5-5 12.5-13 9.5-20" fill="none" stroke="#6B4A34" stroke-width="12" stroke-linecap="round"/>
+          <path d="M65 76c8.5-5 12.5-13 9.5-20" fill="none" stroke="currentColor" stroke-width="7.5" stroke-linecap="round"/>
+          <!-- 毛线球 -->
+          <circle cx="96" cy="99" r="10.5" fill="#F5A9BE" stroke="#6B4A34" stroke-width="2.2"/>
+          <path d="M89 94c4.6 3 8.6 2 11.4-1M87.6 99.6c5.6 1 9.6 0 13.4-3M91 105c4.6-1 7.6-3.6 8.6-6.6" fill="none" stroke="#fff" stroke-opacity=".75" stroke-width="1.6" stroke-linecap="round"/>
+          <path d="M105 104c4 2 6 0 5-4" fill="none" stroke="#6B4A34" stroke-width="1.6" stroke-linecap="round"/>
+          <!-- 耳朵 + 耳内粉 -->
+          <path d="M36 33C32 25 28 15 30 11c1.6-3.2 5-3.4 7.4-1.6L53 22z" fill="currentColor" stroke="#6B4A34" stroke-width="2.6" stroke-linejoin="round"/>
+          <path d="M76 33c4-8 8-18 6-22-1.6-3.2-5-3.4-7.4-1.6L59 22z" fill="currentColor" stroke="#6B4A34" stroke-width="2.6" stroke-linejoin="round"/>
+          <path d="M39.4 29.6c-2.2-5.6-3.6-11-2.2-13.2 1-1.6 3-1.8 4.4-.6l6.4 6z" fill="#F6BFCB"/>
+          <path d="M72.6 29.6c2.2-5.6 3.6-11 2.2-13.2-1-1.6-3-1.8-4.4-.6l-6.4 6z" fill="#F6BFCB"/>
+          <!-- 头（微微歪着看球） -->
+          <ellipse cx="56" cy="50" rx="26" ry="24.5" fill="currentColor" stroke="#6B4A34" stroke-width="2.6"/>
+          <path d="M51.6 28.6c0 3.8 0 6-.6 8M56 27.6c0 4 0 6.2 0 8.4M60.4 28.6c0 3.8 0 6 .6 8" stroke="#6B4A34" stroke-opacity=".2" stroke-width="2" stroke-linecap="round" fill="none"/>
+          <!-- 眼睛（看向毛线球） -->
+          <ellipse cx="45.5" cy="51" rx="7.8" ry="8.6" fill="#FFFDF8" stroke="#6B4A34" stroke-width="2.2"/>
+          <ellipse cx="67.5" cy="51" rx="7.8" ry="8.6" fill="#FFFDF8" stroke="#6B4A34" stroke-width="2.2"/>
+          <ellipse cx="47" cy="51.8" rx="5.6" ry="6.5" fill="#7FB069"/>
+          <ellipse cx="69" cy="51.8" rx="5.6" ry="6.5" fill="#7FB069"/>
+          <ellipse cx="47.8" cy="52.2" rx="2.9" ry="4" fill="#2D2430"/>
+          <ellipse cx="69.8" cy="52.2" rx="2.9" ry="4" fill="#2D2430"/>
+          <circle cx="45.4" cy="48.2" r="2.1" fill="#fff"/>
+          <circle cx="67.4" cy="48.2" r="2.1" fill="#fff"/>
+          <circle cx="50" cy="55" r="1.1" fill="#fff"/>
+          <circle cx="72" cy="55" r="1.1" fill="#fff"/>
+          <!-- 鼻子 + 笑 -->
+          <path d="M52.6 60.4h6.8l-3.4 4z" fill="#F08CA0" stroke="#6B4A34" stroke-width="1.7" stroke-linejoin="round"/>
+          <path d="M56 64.4v2.6M56 67c-1.7 2.8-4.7 3-6.2 1.2M56 67c1.7 2.8 4.7 3 6.2 1.2" fill="none" stroke="#6B4A34" stroke-width="1.9" stroke-linecap="round"/>
+          <!-- 腮红 -->
+          <ellipse cx="34.5" cy="59.5" rx="5.2" ry="3.8" fill="#F7A8B8" opacity=".35"/>
+          <ellipse cx="77.5" cy="59.5" rx="5.2" ry="3.8" fill="#F7A8B8" opacity=".35"/>
+          <!-- 胡须 -->
+          <path d="M30 55.6l-10-2.6M30 60.6l-10 1M82 55.6l10-2.6M82 60.6l10 1" stroke="#6B4A34" stroke-opacity=".38" stroke-width="1.5" stroke-linecap="round"/>
+        </symbol>
+      </defs>
+    </svg>
+    <div class="auth-bg-yard">
+      {% set cats = ['cat-sit', 'cat-lie', 'cat-stretch', 'cat-ball'] %}
+      {% set coats = ['coat-orange', 'coat-gray', 'coat-cream'] %}
+      {% for i in range(48) %}
+      <span class="cat {{ coats[i % 3] }}"><svg viewBox="0 0 120 120"><use href="#{{ cats[i % 4] }}"/></svg></span>
+      {% endfor %}
     </div>
     <i class="auth-bg-veil"></i>
   </div>

@@ -61,7 +61,7 @@
         <button class="action-item" id="btn-share-settings" title="设置带密码/有效期/批注的分享链接">分享设置…</button>
         <button class="action-item" id="btn-tags" title="编辑标签（逗号分隔）">标签</button>
         <button class="action-item" id="btn-archive" title="归档实验">归档</button>
-        <button class="action-item danger" id="btn-delete-exp" title="删除实验及全部关联数据（不可恢复）">删除</button>
+        <button class="action-item danger" id="btn-delete-exp" title="移到回收站，30 天内可恢复">删除</button>
       </div>
     </details>
     <button class="btn sm btn-primary-action" id="btn-run">运行实验</button>
@@ -105,18 +105,24 @@
   <details class="stage-more">
     <summary>证据与设置 ▾</summary>
     <div class="stage-more-menu">
-      <a class="stage-link" href="#sec-trust" data-work-link="trust"><span>05</span>AI 可信</a>
-      <a class="stage-link" href="#criteria-card" data-work-link="criteria"><span>06</span>预注册判据</a>
-      <a class="stage-link" href="#audit-card" data-work-link="audit"><span>07</span>过程审计</a>
-      <a class="stage-link" href="#usage-card" data-work-link="usage"><span>08</span>成本与复现</a>
+      <button type="button" class="stage-link" data-panel="trust"><span>05</span>AI 可信</button>
+      <button type="button" class="stage-link" data-panel="criteria"><span>06</span>预注册判据</button>
+      <button type="button" class="stage-link" data-panel="audit"><span>07</span>过程审计</button>
+      <button type="button" class="stage-link" data-panel="usage"><span>08</span>成本与复现</button>
     </div>
   </details>
 </nav>
 
 <div class="work-toolbar">
-  <span class="tiny faint">内容已收起为缩略卡，点开后再查看完整详情。</span>
-  <button class="btn ghost sm" id="btn-expand-all">展开全部</button>
-  <button class="btn ghost sm" id="btn-collapse-all">收起全部</button>
+  <span class="tiny faint">主线四步直接看；证据、判据、审计、成本点右侧按钮弹出查看。</span>
+  <div class="work-toolbar-actions">
+    <button class="btn ghost sm" data-panel="trust" title="AI 每条输出的可信分级与依据">AI 可信</button>
+    <button class="btn ghost sm" data-panel="criteria" title="先锁定的通过标准">预注册判据</button>
+    <button class="btn ghost sm" data-panel="audit" title="关键动作的时间线记录">过程审计</button>
+    <button class="btn ghost sm" data-panel="usage" title="模型调用成本与复现环境">成本与复现</button>
+    <button class="btn ghost sm" id="btn-expand-all">展开主流程</button>
+    <button class="btn ghost sm" id="btn-collapse-all">收起</button>
+  </div>
 </div>
 
 <div class="layout">
@@ -127,6 +133,14 @@
       <div class="sec-head">
         <div class="sec-title"><span class="sec-num done">1</span>创新点</div>
         <div style="display:flex;gap:8px;align-items:center">
+          <button class="btn ghost sm" id="btn-baseline-code"
+                  title="上传/追加 baseline 代码文件，重新生成方案与代码时会以它为改造起点">baseline 代码<span class="tiny" id="baseline-count"></span></button>
+          <button class="btn ghost sm" id="btn-baseline-dir"
+                  title="选整个 baseline 文件夹，保留子目录结构">文件夹</button>
+          <input type="file" id="baseline-file" hidden multiple aria-label="上传 baseline 代码文件"
+                 accept=".py,.ipynb,.zip,.md,.txt,.json,.yaml,.yml,.toml,.cfg,.sh,.r,.cpp,.h,.java,.js,.ts">
+          <input type="file" id="baseline-dir" hidden multiple webkitdirectory directory
+                 aria-label="上传 baseline 代码文件夹">
           <button class="btn ghost sm" id="btn-swap-innov" title="重新上传一份文稿，用抽取器替换创新点">换一份文稿</button>
           <button class="work-toggle" data-work-toggle="idea" aria-expanded="false">查看 →</button>
         </div>
@@ -203,66 +217,6 @@
       </div>
     </section>
 
-    <!-- 5 AI 可信与证据 -->
-    <section class="card work-card" id="sec-trust" data-work-card="trust">
-      <div class="sec-head">
-        <div class="sec-title"><span class="sec-num" id="num-trust">5</span>AI 可信与证据</div>
-        <button class="work-toggle" data-work-toggle="trust" aria-expanded="false">查看 →</button>
-      </div>
-      <div class="work-preview" id="preview-trust"></div>
-      <div class="work-body" data-work-body="trust" style="display:none">
-        <div class="section-intro card-pad" style="padding-top:0">AI 输出按实测 / 日志支持 / 推断 / 外部知识 / 待验证分级；每条都可查看依据。</div>
-        <div id="ai-trust-body" style="padding:0 18px 18px"></div>
-      </div>
-    </section>
-
-    <!-- 6 预注册判据 -->
-    <section class="card work-card" id="criteria-card" data-work-card="criteria">
-      <div class="sec-head">
-        <div class="sec-title"><span class="sec-num" id="num-criteria">6</span>预注册判据</div>
-        <div style="display:flex;gap:8px;align-items:center">
-          <span id="criteria-lock-badge"></span>
-          <button class="btn sm" id="btn-edit-criteria">编辑判据</button>
-          <button class="work-toggle" data-work-toggle="criteria" aria-expanded="false">查看 →</button>
-        </div>
-      </div>
-      <div class="work-preview" id="preview-criteria"></div>
-      <div class="work-body" data-work-body="criteria" style="display:none">
-        <div class="section-intro card-pad" style="padding-top:0">先锁定通过标准，再看结果，避免事后改口径。</div>
-        <div id="criteria-body"></div>
-      </div>
-    </section>
-
-    <!-- 7 过程审计 -->
-    <section class="card work-card" id="audit-card" data-work-card="audit">
-      <div class="sec-head">
-        <div class="sec-title"><span class="sec-num">7</span>实验过程 · 审计轨迹</div>
-        <div style="display:flex;gap:8px;align-items:center">
-          <span class="eyebrow" id="audit-count"></span>
-          <button class="work-toggle" data-work-toggle="audit" aria-expanded="false">查看 →</button>
-        </div>
-      </div>
-      <div class="work-preview" id="preview-audit"></div>
-      <div class="work-body" data-work-body="audit" style="display:none">
-        <div class="section-intro card-pad" style="padding-top:0">关键动作按时间顺序记录，可回溯到阶段、操作与结果。</div>
-        <div id="audit-body"></div>
-      </div>
-    </section>
-
-    <!-- 8 用量与复现配置 -->
-    <section class="card work-card" id="usage-card" data-work-card="usage">
-      <div class="sec-head">
-        <div class="sec-title"><span class="sec-num">8</span>成本用量 · 复现配置</div>
-        <button class="work-toggle" data-work-toggle="usage" aria-expanded="false">查看 →</button>
-      </div>
-      <div class="work-preview" id="preview-usage"></div>
-      <div class="work-body" data-work-body="usage" style="display:none">
-        <div class="section-intro card-pad" style="padding-top:0">记录模型调用成本与复现所需环境，便于估算和交接。</div>
-        <div id="usage-body"></div>
-        <div id="repro-box" class="repro-box"></div>
-        <div id="guard-box" class="guard-box"></div>
-      </div>
-    </section>
   </div>
 
   <!-- 右侧监控 -->
@@ -291,6 +245,13 @@
         </div>
         <div id="gpu-box" style="display:none;margin-bottom:12px"></div>
         <div class="charts" id="charts"></div>
+        <div class="mon-export">
+          <span class="tiny faint">导出指标</span>
+          <a class="btn ghost sm" href="/api/experiments/{{ exp.id }}/metrics-wide.csv"
+             title="每个 step 一行、指标名做列，Excel 可直接打开">宽表 CSV</a>
+          <a class="btn ghost sm" href="/api/experiments/{{ exp.id }}/metrics.zip"
+             title="每个 run 一份长表 + 汇总宽表 + README">打包 ZIP</a>
+        </div>
         <div class="mon-timeline" id="mon-timeline" aria-label="实验阶段进度">
           <span data-stage="idea"><i></i>想法</span>
           <span data-stage="plan"><i></i>方案</span>
@@ -318,6 +279,80 @@
       </div>
     </div>
   </aside>
+</div>
+
+<!-- 证据 / 判据 / 审计 / 成本：不在主页面铺开，点按钮弹出 -->
+<div id="panel-modal" class="compare-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="panel-title">
+  <div class="card panel-card">
+    <div class="sec-head">
+      <div class="sec-title" id="panel-title">详情</div>
+      <button class="btn ghost sm" id="panel-close" aria-label="关闭详情">关闭</button>
+    </div>
+    <div id="panel-body">
+
+      <!-- 5 AI 可信与证据 -->
+      <section class="card work-card" id="sec-trust" data-work-card="trust" hidden>
+        <div class="sec-head">
+          <div class="sec-title"><span class="sec-num" id="num-trust">5</span>AI 可信与证据</div>
+          <button class="work-toggle" data-work-toggle="trust" aria-expanded="false">查看 →</button>
+        </div>
+        <div class="work-preview" id="preview-trust"></div>
+        <div class="work-body" data-work-body="trust" style="display:none">
+          <div class="section-intro card-pad" style="padding-top:0">AI 输出按实测 / 日志支持 / 推断 / 外部知识 / 待验证分级；每条都可查看依据。</div>
+          <div id="ai-trust-body" style="padding:0 18px 18px"></div>
+        </div>
+      </section>
+
+      <!-- 6 预注册判据 -->
+      <section class="card work-card" id="criteria-card" data-work-card="criteria" hidden>
+        <div class="sec-head">
+          <div class="sec-title"><span class="sec-num" id="num-criteria">6</span>预注册判据</div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <span id="criteria-lock-badge"></span>
+            <button class="btn sm" id="btn-edit-criteria">编辑判据</button>
+            <button class="work-toggle" data-work-toggle="criteria" aria-expanded="false">查看 →</button>
+          </div>
+        </div>
+        <div class="work-preview" id="preview-criteria"></div>
+        <div class="work-body" data-work-body="criteria" style="display:none">
+          <div class="section-intro card-pad" style="padding-top:0">先锁定通过标准，再看结果，避免事后改口径。</div>
+          <div id="criteria-body"></div>
+        </div>
+      </section>
+
+      <!-- 7 过程审计 -->
+      <section class="card work-card" id="audit-card" data-work-card="audit" hidden>
+        <div class="sec-head">
+          <div class="sec-title"><span class="sec-num">7</span>实验过程 · 审计轨迹</div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <span class="eyebrow" id="audit-count"></span>
+            <button class="work-toggle" data-work-toggle="audit" aria-expanded="false">查看 →</button>
+          </div>
+        </div>
+        <div class="work-preview" id="preview-audit"></div>
+        <div class="work-body" data-work-body="audit" style="display:none">
+          <div class="section-intro card-pad" style="padding-top:0">关键动作按时间顺序记录，可回溯到阶段、操作与结果。</div>
+          <div id="audit-body"></div>
+        </div>
+      </section>
+
+      <!-- 8 用量与复现配置 -->
+      <section class="card work-card" id="usage-card" data-work-card="usage" hidden>
+        <div class="sec-head">
+          <div class="sec-title"><span class="sec-num">8</span>成本用量 · 复现配置</div>
+          <button class="work-toggle" data-work-toggle="usage" aria-expanded="false">查看 →</button>
+        </div>
+        <div class="work-preview" id="preview-usage"></div>
+        <div class="work-body" data-work-body="usage" style="display:none">
+          <div class="section-intro card-pad" style="padding-top:0">记录模型调用成本与复现所需环境，便于估算和交接。</div>
+          <div id="usage-body"></div>
+          <div id="repro-box" class="repro-box"></div>
+          <div id="guard-box" class="guard-box"></div>
+        </div>
+      </section>
+
+    </div>
+  </div>
 </div>
 
 <div id="share-modal" class="compare-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="share-title">

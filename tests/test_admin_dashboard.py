@@ -82,6 +82,34 @@ class AdminDashboardTest(unittest.TestCase):
         self.assertIn("__ADMIN__", html)
 
     # ---------- 数据接口 ----------
+    def test_budget_in_first_paint(self):
+        """E7：预算必须进页面首屏数据，否则要手点一次「刷新」警示带才出现。"""
+        self._login(ADMIN_U)
+        from unittest import mock
+        with mock.patch.object(app_module.config, "load_config",
+                               return_value={"limits": {"monthly_cost": 0.01}}):
+            html = self.client.get("/admin").get_data(as_text=True)
+            d = self.client.get("/api/admin/overview?days=14").get_json()
+        block = html.split("window.__ADMIN__ = ", 1)[1].split(";</script>", 1)[0]
+        first = json.loads(block)
+        self.assertIn("budget", first)
+        self.assertTrue(first["budget"]["over"])
+        self.assertGreater(first["budget"]["pct"], 100)
+        self.assertEqual(d["budget"]["limit"], 0.01)
+        self.assertAlmostEqual(d["budget"]["limit"], first["budget"]["limit"])
+
+    def test_budget_disabled_shows_nothing(self):
+        """阈值 0 = 关闭，不产生 over / warn，前端据此隐藏警示带。"""
+        self._login(ADMIN_U)
+        from unittest import mock
+        with mock.patch.object(app_module.config, "load_config",
+                               return_value={"limits": {"monthly_cost": 0}}):
+            d = self.client.get("/api/admin/overview").get_json()
+        self.assertEqual(d["budget"]["limit"], 0)
+        self.assertFalse(d["budget"]["over"])
+        self.assertFalse(d["budget"]["warn"])
+        self.assertEqual(d["budget"]["pct"], 0)
+
     def test_overview_shape(self):
         self._login(ADMIN_U)
         d = self.client.get("/api/admin/overview?days=7").get_json()

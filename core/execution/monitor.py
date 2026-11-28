@@ -451,6 +451,24 @@ def _finish(run_id, exp_id, status, message, exit_code=None):
     except Exception:
         pass
 
+    # E6：站内通知（顶栏铃铛），和卡卡群播报互补
+    try:
+        exp = db.get_experiment(exp_id) or {}
+        recipients = set()
+        pid = int(exp.get("project_id") or 0)
+        if pid:
+            for m in db.q("SELECT user_id FROM project_members WHERE project_id=?", (pid,)):
+                recipients.add(int(m["user_id"]))
+        if exp.get("user_id"):
+            recipients.add(int(exp["user_id"]))
+        db.notify_many(recipients,
+                       "run #%d %s" % (run_id, "完成" if status == "finished" else "失败"),
+                       kind="run",
+                       body="实验《%s》" % (exp.get("title") or ""),
+                       link="/exp/%d" % int(exp_id))
+    except Exception:
+        pass
+
     # run 结束：释放自动占用的 GPU 排程，空闲时在项目群提醒
     try:
         released = db.release_gpu_reservation_for_run(run_id)

@@ -30,9 +30,12 @@
 - v10：R6 结论附议 —— conclusion_endorsements（收到结论卡的人附议 / 有异议，
       同一人同一结论只一行）。
 - v11：O8 每日快照 —— admin_stats_daily（累计量一天一行，供看板 KPI 卡算环比）。
+- v12：E5/E6/E9 —— experiments.deleted_at/deleted_by 与 projects.deleted_at（回收站软删）、
+      notifications（站内通知）、user_sessions（登录设备）、users.totp_secret/totp_enabled、
+      users.token_scope/token_expires_at（token 作用域与有效期）。
 """
 
-CURRENT_VERSION = 11
+CURRENT_VERSION = 12
 
 
 def version_of(conn):

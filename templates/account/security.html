@@ -1,0 +1,270 @@
+{% extends "layouts/base.html" %}
+{% block title %}账号安全 · 科研实验助手{% endblock %}
+{% block body_class %}page-security{% endblock %}
+{% block body %}
+<div class="security-shell">
+  <div class="page-head">
+    <div>
+      <div class="eyebrow">Security · 账号安全</div>
+      <h1>账号安全</h1>
+      <p class="page-sub">两步验证、登录设备与 API token 权限集中在这里管理。修改立即生效，不需要重启服务。</p>
+    </div>
+  </div>
+
+  <div class="security-grid">
+
+    <!-- 两步验证 -->
+    <section class="card sec-card" id="card-totp">
+      <div class="sec-head">
+        <div class="sec-title">两步验证</div>
+        <span class="pill {{ 'ok' if totp_on else 'idle' }}" id="totp-state">{{ '已开启' if totp_on else '未开启' }}</span>
+      </div>
+      <div class="card-pad">
+        <p class="sec-desc">开启后，登录除密码外还要输入认证器 App（Google Authenticator、1Password 等）里的 6 位动态码。用标准 TOTP 协议，不依赖第三方服务。
+          手机丢失时可在本机终端执行 <code>./rekit totp-reset 账号名</code> 重置。</p>
+
+        <div id="totp-off" {% if totp_on %}style="display:none"{% endif %}>
+          <button class="btn primary" id="btn-totp-start" type="button">开始设置</button>
+          <div id="totp-setup" class="totp-setup" style="display:none">
+            <div class="totp-steps">
+              <p><b>1.</b> 在认证器 App 里选择「手动输入密钥」，粘贴下面这串（也支持直接导入链接）：</p>
+              <div class="totp-secret" id="totp-secret" aria-live="polite"></div>
+              <div class="totp-uri" id="totp-uri"></div>
+              <p><b>2.</b> 输入 App 显示的第一组 6 位动态码，确认绑定：</p>
+            </div>
+            <div class="totp-confirm">
+              <input class="totp-input" id="totp-code" type="text" inputmode="numeric" maxlength="6"
+                     placeholder="000000" autocomplete="one-time-code" aria-label="动态验证码">
+              <button class="btn primary" id="btn-totp-enable" type="button">确认开启</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="totp-on" {% if not totp_on %}style="display:none"{% endif %}>
+          <p class="tiny faint" style="margin:0 0 10px">关闭前需要输入当前动态码，防止账号被他人临时接管后关掉验证。</p>
+          <div class="totp-confirm">
+            <input class="totp-input" id="totp-off-code" type="text" inputmode="numeric" maxlength="6"
+                   placeholder="000000" autocomplete="one-time-code" aria-label="动态验证码">
+            <button class="btn danger" id="btn-totp-disable" type="button">关闭两步验证</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 登录设备 -->
+    <section class="card sec-card" id="card-sessions">
+      <div class="sec-head">
+        <div class="sec-title">登录设备</div>
+        <button class="btn ghost sm" id="btn-revoke-others" type="button">退出其他设备</button>
+      </div>
+      <div class="card-pad">
+        <p class="sec-desc">每个浏览器登录都会生成一条记录。被移除的设备下一次请求就会失效；这里永远保留当前设备。</p>
+        <ul class="session-list" id="session-list">
+          {% for s in sessions %}
+          <li class="session-item" data-sid="{{ s.sid }}">
+            <div class="session-main">
+              <b>{{ s.ip or '未知地址' }}
+                {% if s.sid == current_sid %}<span class="pill ok">当前设备</span>{% endif %}
+              </b>
+              <small>{{ s.ua or '未知浏览器' }}</small>
+              <small class="faint">最近活跃 {{ s.last_seen | timestamp }}</small>
+            </div>
+            {% if s.sid != current_sid %}
+            <button class="btn ghost sm danger" type="button" data-revoke="{{ s.sid }}">移除</button>
+            {% endif %}
+          </li>
+          {% else %}
+          <li class="session-empty faint">暂无登录设备记录（本次登录前创建的会话不在列表里）。</li>
+          {% endfor %}
+        </ul>
+      </div>
+    </section>
+
+    <!-- API token -->
+    <section class="card sec-card" id="card-token">
+      <div class="sec-head">
+        <div class="sec-title">API token</div>
+        <span class="pill {{ 'ok' if info.has_token else 'idle' }}" id="token-state">{{ '已生成' if info.has_token else '未生成' }}</span>
+      </div>
+      <div class="card-pad">
+        <p class="sec-desc">给命令行 / 脚本用的访问凭证。<code>read</code> 只允许 GET 请求，适合只读看板；<code>write</code> 可以修改数据。</p>
+        <div class="policy-row">
+          <label class="field field-inline"><span>权限</span>
+            <select id="token-scope">
+              <option value="write" {% if info.token_scope != 'read' %}selected{% endif %}>write · 读写</option>
+              <option value="read" {% if info.token_scope == 'read' %}selected{% endif %}>read · 只读</option>
+            </select>
+          </label>
+          <label class="field field-inline"><span>有效期（天）</span>
+            <input id="token-days" type="number" min="0" max="3650" step="1"
+                   value="0" placeholder="0 表示长期">
+          </label>
+          <button class="btn" id="btn-token-save" type="button">保存策略</button>
+          <button class="btn primary" id="btn-token-rotate" type="button">重新生成 token</button>
+        </div>
+        <p class="tiny faint" style="margin:10px 0 0">
+          {% if info.has_token and info.token_expires_at %}
+          当前 token 到期时间：{{ info.token_expires_at | timestamp }}
+          {% elif info.has_token %}
+          当前 token 长期有效。
+          {% else %}
+          还没有 token，点「重新生成」只会展示一次，请立即保存。
+          {% endif %}
+        </p>
+        <div class="token-box" id="token-box" hidden>
+          <div class="token-box-head"><b>新 token（只显示这一次）</b>
+            <button class="btn ghost sm" id="btn-token-copy" type="button">复制</button>
+          </div>
+          <code id="token-value"></code>
+          <p class="tiny faint" style="margin:6px 0 0">用法：<code>Authorization: Bearer &lt;token&gt;</code> 或 <code>?token=&lt;token&gt;</code></p>
+        </div>
+      </div>
+    </section>
+
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  'use strict';
+
+  function $(id) { return document.getElementById(id); }
+
+  /* ---------- 两步验证 ---------- */
+  var setupBox = $('totp-setup');
+  var secretEl = $('totp-secret');
+  var uriEl = $('totp-uri');
+
+  function groupSecret(s) {
+    return String(s || '').replace(/(.{4})/g, '$1 ').trim();
+  }
+
+  var start = $('btn-totp-start');
+  if (start) start.addEventListener('click', function () {
+    start.disabled = true;
+    api('/api/security/totp/setup', { method: 'POST', body: {} })
+      .then(function (d) {
+        secretEl.textContent = groupSecret(d.secret);
+        uriEl.textContent = d.uri || '';
+        setupBox.style.display = '';
+        $('totp-code').focus();
+      })
+      .catch(function (err) { toast((err && err.message) || '生成密钥失败', true); })
+      .finally(function () { start.disabled = false; });
+  });
+
+  var enable = $('btn-totp-enable');
+  if (enable) enable.addEventListener('click', function () {
+    var code = ($('totp-code').value || '').replace(/\D/g, '');
+    if (code.length !== 6) { toast('请输入 6 位动态码', true); return; }
+    enable.disabled = true;
+    api('/api/security/totp/enable', { method: 'POST', body: { code: code } })
+      .then(function () {
+        toast('两步验证已开启');
+        $('totp-off').style.display = 'none';
+        $('totp-on').style.display = '';
+        var pill = $('totp-state'); pill.textContent = '已开启'; pill.className = 'pill ok';
+      })
+      .catch(function (err) { toast((err && err.message) || '验证失败', true); })
+      .finally(function () { enable.disabled = false; });
+  });
+
+  var disable = $('btn-totp-disable');
+  if (disable) disable.addEventListener('click', function () {
+    var code = ($('totp-off-code').value || '').replace(/\D/g, '');
+    if (code.length !== 6) { toast('请输入 6 位动态码', true); return; }
+    if (!confirm('关闭后登录只需密码，确定继续？')) return;
+    disable.disabled = true;
+    api('/api/security/totp/disable', { method: 'POST', body: { code: code } })
+      .then(function () {
+        toast('两步验证已关闭');
+        $('totp-on').style.display = 'none';
+        $('totp-off').style.display = '';
+        setupBox.style.display = 'none';
+        var pill = $('totp-state'); pill.textContent = '未开启'; pill.className = 'pill idle';
+      })
+      .catch(function (err) { toast((err && err.message) || '关闭失败，验证码可能不正确', true); })
+      .finally(function () { disable.disabled = false; });
+  });
+
+  /* ---------- 登录设备 ---------- */
+  var list = $('session-list');
+  if (list) list.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-revoke]');
+    if (!btn) return;
+    var sid = btn.dataset.revoke;
+    if (!confirm('移除这台设备？它下次请求就会被要求重新登录。')) return;
+    btn.disabled = true;
+    api('/api/security/sessions/revoke', { method: 'POST', body: { sid: sid } })
+      .then(function () {
+        var row = btn.closest('.session-item');
+        if (row) row.remove();
+        toast('设备已移除');
+      })
+      .catch(function (err) { btn.disabled = false; toast((err && err.message) || '移除失败', true); });
+  });
+
+  var others = $('btn-revoke-others');
+  if (others) others.addEventListener('click', function () {
+    if (!confirm('退出除当前设备外的所有登录？')) return;
+    others.disabled = true;
+    api('/api/security/sessions/revoke-others', { method: 'POST', body: {} })
+      .then(function (d) {
+        toast('已退出 ' + ((d && d.revoked) || 0) + ' 台设备');
+        setTimeout(function () { location.reload(); }, 600);
+      })
+      .catch(function (err) { others.disabled = false; toast((err && err.message) || '操作失败', true); });
+  });
+
+  /* ---------- API token ---------- */
+  function readPolicy() {
+    return {
+      scope: $('token-scope').value,
+      days: parseInt($('token-days').value, 10) || 0,
+    };
+  }
+
+  var saveBtn = $('btn-token-save');
+  if (saveBtn) saveBtn.addEventListener('click', function () {
+    var p = readPolicy();
+    saveBtn.disabled = true;
+    api('/api/security/token/policy', { method: 'POST', body: p })
+      .then(function () { toast('token 策略已保存'); })
+      .catch(function (err) { toast((err && err.message) || '保存失败', true); })
+      .finally(function () { saveBtn.disabled = false; });
+  });
+
+  var rotate = $('btn-token-rotate');
+  if (rotate) rotate.addEventListener('click', function () {
+    if (!confirm('重新生成会让旧 token 立即失效，脚本需要换成新的。继续？')) return;
+    var p = readPolicy();
+    p.rotate = true;
+    rotate.disabled = true;
+    api('/api/security/token/policy', { method: 'POST', body: p })
+      .then(function (d) {
+        if (!d || !d.token) { toast('生成失败，请重试', true); return; }
+        $('token-value').textContent = d.token;
+        $('token-box').hidden = false;
+        var pill = $('token-state'); pill.textContent = '已生成'; pill.className = 'pill ok';
+        toast('新 token 已生成，请立即复制保存');
+      })
+      .catch(function (err) { toast((err && err.message) || '生成失败', true); })
+      .finally(function () { rotate.disabled = false; });
+  });
+
+  var copy = $('btn-token-copy');
+  if (copy) copy.addEventListener('click', function () {
+    var txt = $('token-value').textContent || '';
+    if (!txt) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(function () { toast('已复制'); })
+        .catch(function () { toast('复制失败，请手动选择', true); });
+      return;
+    }
+    toast('请手动选择并复制', true);
+  });
+})();
+</script>
+{% endblock %}

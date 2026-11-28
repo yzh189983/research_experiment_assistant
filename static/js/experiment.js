@@ -278,6 +278,61 @@ function setupWorkCards() {
   });
 }
 
+/* ---------------- 次要信息面板：按钮 → 弹窗 ---------------- */
+// 证据 / 判据 / 审计 / 成本属于「偶尔查一下」，不占主页面，点按钮才弹出来
+const PANEL_TITLES = {
+  trust: 'AI 可信与证据',
+  criteria: '预注册判据',
+  audit: '过程审计',
+  usage: '成本与复现'
+};
+let panelTrigger = null;
+
+function openPanel(name, trigger) {
+  const modal = $('panel-modal');
+  if (!modal || !PANEL_TITLES[name]) return;
+  const target = document.querySelector(`#panel-modal [data-work-card="${name}"]`);
+  if (!target) return;
+  panelTrigger = trigger || null;   // 关掉后焦点回到真正点击的那个按钮
+  document.querySelectorAll('#panel-modal [data-work-card]').forEach(c => { c.hidden = c !== target; });
+  target.hidden = false;
+  $('panel-title').textContent = PANEL_TITLES[name];
+  setWorkOpen(name, true);          // 弹窗里直接展开全文，不用再点一次「查看」
+  modal.style.display = 'flex';
+  modal.dataset.panel = name;
+  const more = document.querySelector('.stage-more');
+  if (more) more.open = false;      // 关掉 stage-nav 的下拉
+  const first = modal.querySelector('#panel-body button:not([disabled])');
+  if (first) first.focus();
+}
+
+function closePanel() {
+  const modal = $('panel-modal');
+  if (!modal || modal.style.display === 'none') return;
+  modal.style.display = 'none';
+  modal.dataset.panel = '';
+  // 判据编辑器是就地展开的，关弹窗时收起，下次打开回到只读视图
+  const editor = $('criteria-editor');
+  if (editor) editor.style.display = 'none';
+  if (panelTrigger) { panelTrigger.focus(); panelTrigger = null; }
+}
+
+function setupPanels() {
+  document.querySelectorAll('[data-panel]').forEach(btn => {
+    btn.onclick = () => openPanel(btn.dataset.panel, btn);
+  });
+  const modal = $('panel-modal');
+  if (!modal) return;
+  const close = $('panel-close');
+  if (close) close.onclick = closePanel;
+  modal.onclick = e => { if (e.target === modal) closePanel(); };
+  document.addEventListener('keydown', e => {
+    if (modal.style.display === 'none') return;
+    if (e.key === 'Escape') { closePanel(); return; }
+    trapDrawerFocus(modal, e);
+  });
+}
+
 /* ---------------- 渲染：方案 ---------------- */
 function renderPlan() {
   const box = $('plan-body');
@@ -2080,7 +2135,13 @@ async function swapInnovation() {
     const fd = new FormData();
     fd.append('file', file);
     try {
-      const r = await fetch('/api/extract', { method: 'POST', body: fd });
+      // 同 index.js：裸 fetch 必须自带 CSRF token，否则 403「页面已过期」
+      const tok = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+      const r = await fetch('/api/extract', {
+        method: 'POST',
+        headers: tok ? { 'X-CSRF-Token': tok } : {},
+        body: fd,
+      });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || '文稿读取失败');
       await api(`/api/experiments/${EXP_ID}/innovation`,
@@ -2094,6 +2155,62 @@ async function swapInnovation() {
   input.click();
 }
 
+/* ---------------- baseline 代码（可选，作为改造起点） ---------------- */
+async function refreshBaselineCount() {
+  if (!$('baseline-count')) return;
+  try {
+    const d = await api(`/api/experiments/${EXP_ID}/baseline`, { noCache: true });
+    const n = d.count || 0;
+    $('baseline-count').textContent = n ? ` · ${n}` : '';
+    $('btn-baseline-code').title = n
+      ? `已带 ${n} 个 baseline 文件，重新生成方案/代码时以它为起点；可继续追加`
+      : '上传 baseline 代码（.py/.ipynb/整个项目 zip），生成方案时以它为改造起点';
+  } catch (e) { /* 老实验没这个接口时忽略 */ }
+}
+
+function pickBaselineCode(kind) {
+  const input = kind === 'dir' ? $('baseline-dir') : $('baseline-file');
+  _pickBaseline(input);
+  if (input) input.click();
+}
+
+// 单个 / 多个文件、整个文件夹都走同一条上传路径：相对路径放字段名里
+function _pickBaseline(input) {
+  if (!input || input.dataset.bound) return;
+  input.dataset.bound = '1';
+  input.onchange = async () => {
+    const files = Array.from(input.files || []);
+    input.value = '';
+    if (!files.length) return;
+    const SKIP = new Set(['.git', '__MACOSX', '__pycache__', '.idea', '.vscode',
+      'node_modules', '.venv', 'venv', 'dist', 'build']);
+    const OK = /\.(py|ipynb|md|markdown|txt|json|ya?ml|toml|cfg|ini|sh|bash|r|jl|cpp|cc|c|h|hpp|java|js|ts|vue|sql|csv|tsv|zip)$/i;
+    const items = [];
+    let skipped = 0;
+    files.forEach(f => {
+      const rel = String(f.webkitRelativePath || f.name || '').replace(/^\.\//, '').replace(/^\/+/, '');
+      const parts = rel.split('/').filter(Boolean);
+      if (!rel || parts.some(p => SKIP.has(p) || p.startsWith('.')) || !OK.test(rel)) { skipped++; return; }
+      items.push({ f, rel });
+    });
+    if (!items.length) { toast('这些文件里没有可上传的代码', true); return; }
+    const fd = new FormData();
+    items.forEach(({ f, rel }) => fd.append('file:' + rel, f, f.name));
+    const tok = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+    try {
+      const r = await fetch(`/api/experiments/${EXP_ID}/baseline`, {
+        method: 'POST',
+        headers: tok ? { 'X-CSRF-Token': tok } : {},
+        body: fd,
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || '上传失败');
+      toast(`baseline 已上传 ${d.count} 个文件${skipped ? `（跳过 ${skipped} 个非代码文件）` : ''}`);
+      await refreshBaselineCount();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
 /* ---------------- 初始化 ---------------- */
 // 单个渲染模块出错不应中断整页初始化（否则按钮绑定失效、页面停在静态占位）
 function safeRender(fn, label) {
@@ -2105,6 +2222,7 @@ function init() {
   applyPerms();
   // 交互先绑定：任何模块渲染失败都不影响「查看 →」「收起 ↑」等折叠按钮
   setupWorkCards();
+  setupPanels();
   safeRender(renderPlan);
   safeRender(renderCode);
   safeRender(renderSummary);
@@ -2162,6 +2280,14 @@ function init() {
   };
   $('btn-edit-criteria').onclick = openCriteriaEditor;
   $('btn-swap-innov').onclick = swapInnovation;
+  if ($('btn-baseline-code')) {
+    // 先把两个 input 的 change 绑好，再让按钮只负责唤起选择框
+    _pickBaseline($('baseline-file'));
+    _pickBaseline($('baseline-dir'));
+    $('btn-baseline-code').onclick = () => pickBaselineCode('file');
+    if ($('btn-baseline-dir')) $('btn-baseline-dir').onclick = () => pickBaselineCode('dir');
+    refreshBaselineCount();
+  }
   $('btn-plan').onclick = doPlan;
   $('btn-replan').onclick = async () => {
     if (!await confirmDanger({
