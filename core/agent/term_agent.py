@@ -16,7 +16,7 @@ import time
 
 import config
 from core.ai import llm, term_ask
-from core.execution import ssh_runner
+from core.execution import backend, ssh_runner
 from core.infra import crypto
 from core.storage import db
 
@@ -229,7 +229,7 @@ def _execute(sid, uid):
         advance(step["task_id"], uid)
         return
     try:
-        client = ssh_runner.get_cached_client(host)
+        client = backend.connect(host)
         code, out, err = ssh_runner.run(client, step["command"], timeout=STEP_TIMEOUT)
         text = out or ""
         if err and err.strip():

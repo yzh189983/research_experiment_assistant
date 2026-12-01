@@ -2,10 +2,10 @@
 
 # Research Experiment Assistant
 
-A local tool that turns "a research idea" into "a completed experiment report": write down an idea, and it generates the plan and code, deploys the run over SSH, watches logs and metrics throughout, then summarizes and verifies the results when the run finishes.
+A local tool that turns "a research idea" into "a completed experiment report": write down an idea, and it generates the plan and code, deploys the run on this machine or over SSH, watches logs and metrics throughout, then summarizes and verifies the results when the run finishes.
 
 ```
-Idea → Experiment Plan → Executable Code → SSH Deployment → Live Monitoring → Automatic Summary
+Idea → Experiment Plan → Executable Code → Local / SSH Deployment → Live Monitoring → Automatic Summary
 ```
 
 ## Quick Start
@@ -25,7 +25,7 @@ Open `https://127.0.0.1:7788` (self-signed certificate — click "Advanced" → 
 Recommended setup order:
 
 1. On the **Settings** page, pick a provider (built-in presets for Zhipu, DeepSeek, Qwen, Kimi, MiniMax, OpenAI, Ollama and vLLM, or any custom OpenAI-compatible endpoint), fill in the `api_key` and click "Test Connectivity". Local/LAN services that don't authenticate can leave the key empty; the URL stops at `/v1`.
-2. On the **Servers** page, add an SSH host and click "Test Connection".
+2. On the **Servers** page, add an SSH host and click "Test Connection". (No server? Skip this and pick "this machine" as the run target when creating an experiment — jobs then run on the host serving the app.)
 3. Go back to the homepage, write your idea, and create an experiment.
 
 It also runs without an LLM configured — placeholder plans and code are generated so you can verify the pipeline. Everything can be done from the terminal instead: `./rekit auto -i @idea.md`.
@@ -46,11 +46,11 @@ Model endpoints (local / LAN / public), accounts and password reset (mail servic
 
 ## Core Features
 
-In one sentence: an idea goes in, an experiment report comes out — plan and code are generated, the run is deployed over SSH, logs and metrics are watched live, and every number in the conclusion is traced back and verified.
+In one sentence: an idea goes in, an experiment report comes out — plan and code are generated, the run is deployed locally or over SSH, logs and metrics are watched live, and every number in the conclusion is traced back and verified.
 
-- **Pipeline**: drop a manuscript to write the idea, optionally attach baseline code (files / folders / zip, structure preserved); plans and code are generated and editable, then deployed over SFTP with logs, GPU and metrics polled every 3 seconds.
+- **Pipeline**: drop a manuscript to write the idea, optionally attach baseline code (files / folders / zip, structure preserved); plans and code are generated and editable, then deployed locally or over SFTP with logs, GPU and metrics polled every 3 seconds.
 - **Credibility and rigor**: Git snapshots (diff / restore / fork), locked pre-registered criteria, result verification with evidence lookup, five-tier AI trust ratings, full audit trail.
-- **Assets and governance**: dataset versions, repro bundle export and verification, metric guards and failure diagnosis, statistics and power analysis, conclusion library, cost accounting, cross-experiment comparison and metric export.
+- **Assets and governance**: dataset versions with drift warnings, auto-collected run artifacts and checkpoint resume, repro bundle export and verification, parameter-grid batches, metric guards and failure diagnosis, statistics and power analysis, conclusion library, cost estimates, cross-experiment comparison and metric export.
 - **Teams and Kaka**: project roles and isolation, peer review and DMs, admin dashboard and audit page, the three-stage Kaka agent, project chat, GPU queue.
 - **Terminal and productivity**: real PTY multi-session terminal plus file mode (preview / edit / upload), the `rekit` CLI, backup and restore, `⌘K` global search, Chinese / English toggle.
 

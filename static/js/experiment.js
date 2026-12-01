@@ -872,7 +872,7 @@ function renderAudits() {
     return;
   }
   const stageName = { experiment: '实验', plan: '方案', code: '代码', criteria: '判据',
-                      run: '运行', summary: '总结', file: '文件' };
+                      run: '运行', summary: '总结', file: '文件', note: '批注' };
   body.innerHTML = `<div class="timeline">${audits.map(a => {
     const detail = a.detail || {};
     const chips = Object.entries(detail).slice(0, 3).map(([k, val]) => {
@@ -1405,7 +1405,9 @@ function renderReview() {
 }
 
 function renderLineage() {
-  const box = $('lineage-panel');
+  // Git 快照表单独占一个容器：血缘图 / 批量 / 产物面板都在同一个 #lineage-panel 下，
+  // 不能再整块 innerHTML 覆盖，否则重绘会把它们抹掉。
+  const box = $('lineage-git');
   if (!box) return;
   const runs = EXP.runs || [];
   if (!runs.length) {
@@ -1998,17 +2000,52 @@ async function doCode(feedback) {
   } catch (e) { finishJob(); toast(e.message, true); $('btn-code').disabled = false; }
 }
 
-function pickHost() {
+/* 实验创建时选的执行位置：本机 或 某台服务器；临时切换记在 S.hostOverride */
+function expTargetHostId() {
+  const target = String(EXP.exec_target || 'ssh');
+  if (target === 'local') {
+    const local = HOSTS.find(h => (h.kind || 'ssh') === 'local');
+    return local ? local.id : 0;
+  }
+  const hid = Number(EXP.default_host_id || 0);
+  return (hid && HOSTS.some(h => h.id === hid)) ? hid : 0;
+}
+
+function currentRunHost() {
+  const hid = S.hostOverride || expTargetHostId();
+  return HOSTS.find(h => h.id === hid) || null;
+}
+
+function renderExecTarget() {
+  const el = $('btn-exec-target');
+  if (!el) return;
+  const host = currentRunHost();
+  const isLocal = !host || (host.kind || 'ssh') === 'local';
+  el.textContent = isLocal ? '跑在本机' : `跑在 ${host.name}`;
+  el.title = isLocal
+    ? '这次运行在部署本应用的机器上执行，不连 SSH；点击可临时切到服务器'
+    : `这次运行落在 ${host.name}（${host.username}@${host.host}）；点击可临时切换`;
+}
+
+function pickHost(force) {
   return new Promise(resolve => {
     if (!HOSTS.length) { toast('请先到「服务器」页添加一台服务器', true); resolve(null); return; }
+    // 实验已定执行位置时不再每次弹窗；force=true 是用户主动点徽标要改
+    if (!force) {
+      const preset = S.hostOverride || expTargetHostId();
+      if (preset) { resolve(preset); return; }
+    }
     if (HOSTS.length === 1) { resolve(HOSTS[0].id); return; }
     const m = document.createElement('div');
     m.style.cssText = 'position:fixed;inset:0;background:#00000030;display:flex;align-items:center;justify-content:center;z-index:200';
     m.innerHTML = `<div class="card" style="width:380px;overflow:hidden">
       <div class="sec-head"><div class="sec-title">选择运行服务器</div></div>
       <div>${HOSTS.map(h => `<div class="host-card" data-id="${h.id}" style="cursor:pointer">
-        <div class="h-main"><b>${esc(h.name)}</b><small>${esc(h.username)}@${esc(h.host)}</small></div>
-        ${h.gpu ? '<span class="badge ok">GPU</span>' : ''}
+        <div class="h-main"><b>${esc(h.name)}</b><small>${
+          (h.kind || 'ssh') === 'local' ? '本机直接执行，不用 SSH'
+                                        : esc(h.username) + '@' + esc(h.host)}</small></div>
+        ${(h.kind || 'ssh') === 'local' ? '<span class="badge">本机</span>'
+          : (h.gpu ? '<span class="badge ok">GPU</span>' : '')}
       </div>`).join('')}</div>
       <div style="padding:12px 18px;border-top:1px solid var(--border);text-align:right">
         <button class="btn sm" id="m-cancel">取消</button>
@@ -2058,6 +2095,26 @@ async function doRun() {
   if (S.dirty) await saveCode(true);
   const hid = await pickHost();
   if (!hid) return;
+  // 跑前成本预估：按该主机历史卡时给区间，只提示不拦截
+  try {
+    const est = await api(`/api/hosts/${hid}/cost-estimate?experiment_id=${EXP_ID}`);
+    if (est && est.samples) {
+      const money = est.billable ? `，约 ¥${est.cost_p50}–${est.cost_p90}` : '';
+      toast(`按${est.basis}：预计 ${est.hours_p50}–${est.hours_p90} 小时${money}`);
+    }
+  } catch (_) { /* 预估失败不影响启动 */ }
+  // 续跑提示：扫到上次留下的 checkpoint 就问一句，确定=从断点续跑，取消=从头重跑
+  let resumeCkpt = '';
+  try {
+    const ck = await api(`/api/experiments/${EXP_ID}/artifacts`);
+    const latest = ck && ck.checkpoint && ck.checkpoint.latest;
+    if (latest && latest.abs_path) {
+      const yes = window.confirm(
+        `发现上次训练的断点：${latest.name}\n路径：${latest.abs_path}\n\n` +
+        `确定 = 从断点续跑（启动时注入 REKIT_PARAM_RESUME_FROM）\n取消 = 从头重跑`);
+      if (yes) resumeCkpt = latest.abs_path;
+    }
+  } catch (_) { /* 没有产物就正常起跑 */ }
   const btn = $('btn-run');
   btn.disabled = true; btn.textContent = '部署中…';
   startJob('run');
@@ -2065,7 +2122,8 @@ async function doRun() {
   try {
     const r = await api(`/api/experiments/${EXP_ID}/run`, {
       method: 'POST',
-      body: { host_id: hid, dataset_ids: selectedDatasetIds(), queue: wantQueue }
+      body: { host_id: hid, dataset_ids: selectedDatasetIds(), queue: wantQueue,
+              resume_ckpt: resumeCkpt }
     });
     if (r.queued) {
       // F22：并发满了，已进队列 —— 恢复按钮，等后台有空位自动起跑
@@ -2096,6 +2154,28 @@ async function doRun() {
     toast(e.message, true);
     btn.disabled = false; btn.textContent = '运行实验';
   }
+}
+
+async function doAddNote() {
+  const box = $('note-body');
+  const body = (box && box.value || '').trim();
+  if (!body) return toast('先写点内容再提交', true);
+  const btn = $('btn-note');
+  btn.disabled = true;
+  try {
+    await api(`/api/experiments/${EXP_ID}/notes`, {
+      method: 'POST',
+      body: { body, run_id: (S.run && S.run.id) || null }
+    });
+    box.value = '';
+    EXP.audits = [{ action: '批注', stage: 'note', ts: Date.now() / 1000,
+                    detail: { body } }, ...(EXP.audits || [])];
+    safeRender(renderAudits);
+    toast('批注已记录');
+  } catch (e) {
+    toast(e.message, true);
+  }
+  btn.disabled = false;
 }
 
 async function doSummarize() {
@@ -2223,6 +2303,20 @@ function init() {
   // 交互先绑定：任何模块渲染失败都不影响「查看 →」「收起 ↑」等折叠按钮
   setupWorkCards();
   setupPanels();
+  safeRender(() => {
+    renderExecTarget();
+    const btn = $('btn-exec-target');
+    if (btn) btn.onclick = async () => {
+      const hid = await pickHost(true);
+      if (!hid) return;
+      S.hostOverride = hid;
+      renderExecTarget();
+      const h = currentRunHost();
+      toast(h && (h.kind || 'ssh') !== 'local'
+        ? `本次运行改到 ${h.name}（只影响这一次）`
+        : '本次运行改回本机（只影响这一次）');
+    };
+  });
   safeRender(renderPlan);
   safeRender(renderCode);
   safeRender(renderSummary);
@@ -2305,6 +2399,7 @@ function init() {
     doCode();
   };
   $('btn-run').onclick = doRun;
+  if ($('btn-note')) $('btn-note').onclick = doAddNote;
   // F22：排队面板进页面就刷一次，之后 30 秒一轮（队列变化不会推送）
   loadRunQueue();
   setInterval(loadRunQueue, 30000);
@@ -2370,3 +2465,192 @@ window.addEventListener('i18n:change', () => {
   if (typeof renderRun === 'function' && S.run) renderRun(S.run);
   if (typeof renderLineage === 'function') renderLineage();
 });
+
+/* ==================== 63 血缘 DAG / 参数网格 / 产物 ==================== */
+
+const LK_W = 150, LK_H = 40, LK_GAP_X = 176, LK_GAP_Y = 58, LK_PAD = 14;
+
+async function initLineageGraph() {
+  const box = $('lineage-graph');
+  if (!box) return;
+  try {
+    const g = await api(`/api/experiments/${EXP_ID}/lineage`);
+    renderLineageGraph(box, g);
+  } catch (e) {
+    box.innerHTML = `<div class="tiny faint">血缘图加载失败：${esc(e.message)}</div>`;
+  }
+}
+
+function renderLineageGraph(box, g) {
+  const nodes = (g && g.nodes) || [];
+  if (!nodes.length) { box.innerHTML = '<div class="tiny faint">还没有派生关系</div>'; return; }
+  const byId = {}, depth = {};
+  nodes.forEach(n => { byId[n.id] = n; });
+  const calc = (n, guard) => {
+    if (depth[n.id] != null) return depth[n.id];
+    guard = guard || new Set();
+    if (!n.parent || !byId[n.parent] || guard.has(n.id)) return (depth[n.id] = 0);
+    guard.add(n.id);
+    return (depth[n.id] = calc(byId[n.parent], guard) + 1);
+  };
+  nodes.forEach(n => calc(n));
+  const levels = {};
+  nodes.forEach(n => { (levels[depth[n.id]] = levels[depth[n.id]] || []).push(n); });
+  const cols = Math.max(...Object.keys(levels).map(Number)) + 1;
+  let rows = 1;
+  Object.values(levels).forEach(a => { rows = Math.max(rows, a.length); });
+  const width = LK_PAD * 2 + cols * LK_GAP_X;
+  const height = LK_PAD * 2 + rows * LK_GAP_Y;
+  const pos = {};
+  Object.keys(levels).forEach(d => levels[d].forEach((n, i) => {
+    pos[n.id] = { x: LK_PAD + Number(d) * LK_GAP_X, y: LK_PAD + i * LK_GAP_Y };
+  }));
+  let svg = `<svg class="lk-svg" viewBox="0 0 ${width} ${height}" width="100%" height="${height}">`;
+  (g.edges || []).forEach(e => {
+    const a = pos[e.from], b = pos[e.to];
+    if (!a || !b) return;
+    const x1 = a.x + LK_W, y1 = a.y + LK_H / 2, x2 = b.x, y2 = b.y + LK_H / 2;
+    const mx = (x1 + x2) / 2;
+    svg += `<path class="lk-edge" d="M${x1} ${y1} C${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}"/>`;
+    svg += `<text class="lk-label" x="${mx}" y="${(y1 + y2) / 2 - 5}">${esc(e.label || '')}</text>`;
+  });
+  nodes.forEach(n => {
+    const p = pos[n.id];
+    svg += `<g class="lk-node${n.current ? ' on' : ''}" data-id="${n.id}">
+      <rect x="${p.x}" y="${p.y}" width="${LK_W}" height="${LK_H}" rx="8"/>
+      <text x="${p.x + 10}" y="${p.y + 17}">${esc(String(n.title || '').slice(0, 15))}</text>
+      <text class="lk-sub" x="${p.x + 10}" y="${p.y + 32}">#${n.id} · ${esc(n.sha || '')} · ${esc(n.status || '')}</text>
+    </g>`;
+  });
+  svg += '</svg>';
+  box.innerHTML = svg;
+  box.querySelectorAll('.lk-node').forEach(el => {
+    el.onclick = () => {
+      const id = Number(el.dataset.id);
+      if (id && id !== EXP_ID) location.href = `/exp/${id}`;
+    };
+  });
+}
+
+async function doBatchRun() {
+  const raw = ($('batch-matrix').value || '').trim();
+  if (!raw) return toast('先填参数矩阵，例如 {"lr":["1e-3","1e-4"]}', true);
+  let matrix;
+  try { matrix = JSON.parse(raw); } catch (e) { return toast('矩阵必须是 JSON', true); }
+  const hid = await pickHost();
+  if (!hid) return;
+  const btn = $('btn-batch-run');
+  btn.disabled = true;
+  try {
+    const r = await api(`/api/experiments/${EXP_ID}/batches`, {
+      method: 'POST', body: { host_id: hid, matrix }
+    });
+    if (r.error) toast(r.error, true);
+    else { toast(`已提交 ${r.total} 组参数，串行执行`); loadBatches(); }
+  } catch (e) { toast(e.message, true); }
+  finally { btn.disabled = false; }
+}
+
+async function loadBatches() {
+  const box = $('batch-list');
+  if (!box) return;
+  let items = [];
+  try { const d = await api(`/api/experiments/${EXP_ID}/batches`); items = d.items || []; }
+  catch (e) { box.innerHTML = `<div class="tiny faint">批量任务加载失败：${esc(e.message)}</div>`; return; }
+  if (!items.length) { box.innerHTML = '<div class="tiny faint">还没有批量任务</div>'; return; }
+  box.innerHTML = items.map(b => {
+    const keys = Object.keys(b.matrix || {});
+    const summary = keys.map(k => `${k}: ${[].concat(b.matrix[k]).join(' / ')}`).join('；');
+    const state = b.started === 2 ? '已完成' : (b.started === 1 ? '运行中' : '排队中');
+    return `<div class="batch-item">
+      <div class="batch-head" data-bid="${b.id}">
+        <span class="batch-title">批量 #${b.id}</span>
+        <span class="tiny faint">共 ${b.total} 组 · ${state}</span>
+        <span class="tiny faint batch-summary">${esc(summary)}</span>
+      </div>
+      <div class="batch-detail" id="batch-detail-${b.id}" style="display:none"></div>
+    </div>`;
+  }).join('');
+  box.querySelectorAll('.batch-head').forEach(el => {
+    el.onclick = () => toggleBatchDetail(Number(el.dataset.bid));
+  });
+}
+
+async function toggleBatchDetail(bid) {
+  const box = $(`batch-detail-${bid}`);
+  if (!box) return;
+  if (box.style.display !== 'none') { box.style.display = 'none'; return; }
+  box.style.display = '';
+  box.innerHTML = '<div class="tiny faint">加载中…</div>';
+  try {
+    const d = await api(`/api/experiments/${EXP_ID}/batches/${bid}`);
+    if (d.error) { box.innerHTML = `<div class="tiny faint">${esc(d.error)}</div>`; return; }
+    const keys = [];
+    (d.runs || []).forEach(r => Object.keys(r.params || {}).forEach(k => {
+      if (!keys.includes(k)) keys.push(k);
+    }));
+    const mnames = d.metrics || [];
+    const head = ['#run', ...keys, ...mnames, '状态'].map(h => `<th>${esc(h)}</th>`).join('');
+    const rows = (d.runs || []).map(r => {
+      const cells = [`<td>#${r.id}</td>`]
+        .concat(keys.map(k => `<td>${esc(String((r.params || {})[k] ?? ''))}</td>`))
+        .concat(mnames.map(m => {
+          const v = (r.metrics || {})[m];
+          return `<td>${v == null ? '-' : esc(String(Math.round(v * 1000) / 1000))}</td>`;
+        }))
+        .concat([`<td>${esc(r.status || '')}</td>`]);
+      return `<tr>${cells.join('')}</tr>`;
+    }).join('');
+    const p = d.progress || {};
+    box.innerHTML = `<div class="tiny faint">进度 ${p.done || 0}/${p.total || 0}（成功 ${p.ok || 0}）</div>
+      <div class="batch-table-wrap"><table class="batch-table"><thead><tr>${head}</tr></thead>
+      <tbody>${rows || '<tr><td colspan="3" class="tiny faint">还没有子 run</td></tr>'}</tbody></table></div>`;
+  } catch (e) { box.innerHTML = `<div class="tiny faint">${esc(e.message)}</div>`; }
+}
+
+function fmtSize(n) {
+  n = Number(n || 0);
+  if (n >= 1024 * 1024 * 1024) return (n / 1073741824).toFixed(1) + ' GB';
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(0) + ' KB';
+  return n + ' B';
+}
+
+const ART_KIND_LABEL = { model: '模型', figure: '图表', data: '数据', log: '日志', other: '文件' };
+
+async function loadArtifacts() {
+  const box = $('artifact-list');
+  if (!box) return;
+  try {
+    const d = await api(`/api/experiments/${EXP_ID}/artifacts`);
+    const items = d.items || [];
+    if (!items.length) {
+      box.innerHTML = '<div class="tiny faint">暂无产物（run 结束后会自动登记远端输出目录）</div>';
+      return;
+    }
+    box.innerHTML = items.map(a => `<div class="artifact-item">
+      <span class="artifact-kind k-${esc(a.kind || 'other')}">${esc(ART_KIND_LABEL[a.kind] || '文件')}</span>
+      <span class="artifact-name" title="${esc(a.path || '')}">${esc(a.name || '')}</span>
+      <span class="tiny faint">${fmtSize(a.size)} · run #${a.run_id || 0}</span>
+      <a class="btn ghost sm" href="/api/artifacts/${a.id}/download">下载</a>
+    </div>`).join('');
+  } catch (e) {
+    box.innerHTML = `<div class="tiny faint">产物加载失败：${esc(e.message)}</div>`;
+  }
+}
+
+async function rescanArtifacts() {
+  const rid = (S.run && S.run.id) || (EXP.latest_run && EXP.latest_run.id);
+  if (!rid) return toast('没有可扫描的运行记录', true);
+  try {
+    const r = await api(`/api/runs/${rid}/artifacts/scan`, { method: 'POST', body: {} });
+    if (r.error) toast(r.error, true);
+    else { toast(`已登记 ${r.count} 个产物`); loadArtifacts(); }
+  } catch (e) { toast(e.message, true); }
+}
+
+if ($('btn-batch-run')) $('btn-batch-run').onclick = doBatchRun;
+if ($('btn-artifact-rescan')) $('btn-artifact-rescan').onclick = rescanArtifacts;
+initLineageGraph();
+loadBatches();
+loadArtifacts();

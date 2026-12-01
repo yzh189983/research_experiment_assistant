@@ -261,7 +261,7 @@ def login_required(fn):
     @functools.wraps(fn)
     def wrapped(*args, **kwargs):
         if not current_user():
-            return redirect(url_for("login_page", next=request.full_path.rstrip("?&")))
+            return redirect(url_for("pages.login_page", next=request.full_path.rstrip("?&")))
         return fn(*args, **kwargs)
 
     return wrapped

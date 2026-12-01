@@ -15,6 +15,7 @@ bootstrap_test_env()
 
 import app as app_module  # noqa: E402
 from core import db, workspace  # noqa: E402
+from web import jobs as jobs_module  # noqa: E402
 from core.infra import auth, baseline_files  # noqa: E402
 
 U1 = 9461
@@ -181,7 +182,7 @@ class BaselineCodeTest(unittest.TestCase):
 
         with mock.patch.object(app_module.planner, "make_plan", side_effect=fake_plan), \
                 mock.patch.object(app_module.coder, "generate_code", side_effect=fake_code), \
-                mock.patch.object(app_module, "_record_llm_usage", lambda *a, **k: None):
+                mock.patch.object(jobs_module, "_record_llm_usage", lambda *a, **k: None):
             app_module._job_plan(E1)
             app_module._job_code(E1)
 
@@ -197,7 +198,7 @@ class BaselineCodeTest(unittest.TestCase):
             return {"title": "无 baseline 方案", "metrics": []}
 
         with mock.patch.object(app_module.planner, "make_plan", side_effect=fake_plan), \
-                mock.patch.object(app_module, "_record_llm_usage", lambda *a, **k: None), \
+                mock.patch.object(jobs_module, "_record_llm_usage", lambda *a, **k: None), \
                 mock.patch.object(app_module.db, "update_experiment", lambda *a, **k: None), \
                 mock.patch.object(app_module.db, "add_audit", lambda *a, **k: None), \
                 mock.patch.object(app_module.db, "add_event", lambda *a, **k: None):

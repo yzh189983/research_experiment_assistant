@@ -3636,3 +3636,44 @@ body.pick-mode .home-exp-card:has(.exp-pick:checked){box-shadow:0 0 0 2px var(--
 }
 .cmp-check.unknown{border-left:3px solid var(--rule); background:var(--surface-2)}
 .cmp-check.unknown .cmp-check-tag{color:var(--faint)}
+
+/* 63：血缘 DAG / 参数网格 / 产物 */
+.lineage-graph{margin-bottom:6px; overflow-x:auto}
+.lk-svg{font-family:var(--sans); display:block; min-width:420px}
+.lk-node rect{fill:var(--surface-2); stroke:var(--rule); transition:stroke .15s, fill .15s}
+.lk-node text{font-size:11.5px; fill:var(--ink)}
+.lk-node .lk-sub{font-size:9.5px; fill:var(--faint)}
+.lk-node.on rect{fill:var(--accent-soft, rgba(64,110,220,.1)); stroke:var(--accent)}
+.lk-node{cursor:pointer}
+.lk-node:hover rect{stroke:var(--accent)}
+.lk-edge{fill:none; stroke:var(--rule); stroke-width:1.2}
+.lk-label{font-size:9px; fill:var(--faint); text-anchor:middle}
+.lp-head{display:flex; align-items:baseline; gap:10px; margin-bottom:8px; flex-wrap:wrap}
+.lp-title{font-size:13px; font-weight:600}
+.lp-head .btn{margin-left:auto}
+.batch-matrix{
+  width:100%; box-sizing:border-box; resize:vertical; padding:8px 10px;
+  border:1px solid var(--rule); background:var(--paper); color:var(--ink);
+  font-family:var(--mono); font-size:12px; border-radius:4px;
+}
+.batch-actions{display:flex; align-items:center; gap:10px; margin:8px 0}
+.batch-item{border-bottom:1px dotted var(--rule); padding:6px 0}
+.batch-head{display:flex; align-items:baseline; gap:10px; cursor:pointer; flex-wrap:wrap}
+.batch-title{font-size:12.5px; font-weight:600}
+.batch-summary{overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:60%}
+.batch-table-wrap{overflow-x:auto; margin:6px 0 10px}
+.batch-table{border-collapse:collapse; font-size:11.5px; min-width:100%}
+.batch-table th{
+  text-align:left; font-weight:600; color:var(--faint); font-size:10px;
+  text-transform:uppercase; letter-spacing:var(--tracking);
+  padding:5px 8px; border-bottom:1px solid var(--rule); white-space:nowrap;
+}
+.batch-table td{padding:5px 8px; border-bottom:1px dotted var(--rule); white-space:nowrap}
+.artifact-item{display:flex; align-items:center; gap:10px; padding:5px 0; border-bottom:1px dotted var(--rule)}
+.artifact-name{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px}
+.artifact-kind{
+  font-size:10px; padding:1px 6px; border-radius:3px;
+  border:1px solid var(--rule); color:var(--faint); flex:none;
+}
+.artifact-kind.k-model{border-color:var(--accent); color:var(--accent)}
+.artifact-kind.k-figure{border-color:#8a6d3b; color:#8a6d3b}

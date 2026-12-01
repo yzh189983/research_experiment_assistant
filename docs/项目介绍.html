@@ -323,7 +323,7 @@ body{padding-left:var(--nav-w)}
       <div class="step"><div class="n">01</div><h3>创新点</h3><p>手写或拖入本地文稿（md / txt / docx / pdf）</p><div class="en">IDEA</div></div>
       <div class="step"><div class="n">02</div><h3>实验方案</h3><p>拆成假设、指标、基线、消融与判据</p><div class="en">PLAN</div></div>
       <div class="step"><div class="n">03</div><h3>生成代码</h3><p>可编辑的多文件实验代码，遵循上报协议</p><div class="en">CODE</div></div>
-      <div class="step"><div class="n">04</div><h3>部署运行</h3><p>SSH 传文件、建环境、后台无人值守执行</p><div class="en">DEPLOY</div></div>
+      <div class="step"><div class="n">04</div><h3>部署运行</h3><p>本机或 SSH：传文件、建环境、后台无人值守执行</p><div class="en">DEPLOY</div></div>
       <div class="step"><div class="n">05</div><h3>实时监控</h3><p>日志、指标曲线、GPU、进程状态实时推送</p><div class="en">MONITOR</div></div>
       <div class="step"><div class="n">06</div><h3>自动总结与核验</h3><p>结论 + 数字回查，导出 Word / PDF 与复现包</p><div class="en">SUMMARY</div></div>
     </div>
@@ -451,6 +451,22 @@ body{padding-left:var(--nav-w)}
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 0 0-12 0c0 7-2 8-2 8h16s-2-1-2-8"/><path d="M10 21h4"/></svg></div>
         <h3>通知订阅与 GPU 预约对账</h3><p>实验完成、失败、护栏触发与失败自动处置都可按用户订阅邮件 + Webhook，同一 run 只发一次。GPU 预约新增对账：按「窗口内是否真有 run 在跑」算实际使用率，未使用记爽约、跑过窗口记超时占用；近 30 天爽约 ≥2 次时，下次预约单窗口自动限制为 2 小时。</p>
+      </div>
+      <div class="card">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="14" height="10" rx="1.5"/><path d="M2 17h14M6 17v3m6-3v3"/><path d="M19 6v12a2 2 0 0 1-2 2h-1"/></svg></div>
+        <h3>本机执行（零服务器）</h3><p>没有 GPU 机器也能把链路走完：创建实验时「跑在哪」选「本机」，代码直接跑在部署本服务的这台机器上，传文件、建环境、日志与指标采集与 SSH 模式一模一样。实验页顶部徽标显示「跑在本机」，点一下可临时切到某台服务器（只影响这一次）；每个账号的本机目录隔离在 <code>data/local-runs/u&lt;uid&gt;</code>，多人共用一个服务也不串。本机不提供网页终端，点进去会提示改连服务器。</p>
+      </div>
+      <div class="card">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v5m0 0 2.5-2.5M12 16l-2.5-2.5"/></svg></div>
+        <h3>运行产物与断点续跑</h3><p>run 收尾自动扫工作目录，把 <code>metrics.csv</code>、<code>curves.png</code>、<code>*.pt/.safetensors</code>、<code>predictions.csv</code> 按模型 / 图表 / 数据 / 日志分类列进实验页「产物」面板，点「下载」即取，大文件流式转发不落中转盘，手工补了文件可点「重新扫描」。下次起跑若扫到上次的断点，会先问一句「从断点续跑 / 从头重跑」；选续跑只把路径通过 <code>REKIT_PARAM_RESUME_FROM</code> 交给脚本，不改训练循环。</p>
+      </div>
+      <div class="card">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2v20"/><path d="M17 6H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></div>
+        <h3>成本预估与数据漂移</h3><p>点「运行实验」先给一句话预估：按该主机历史卡时（优先本实验，样本不足退到全主机）算区间，填了卡时单价才带金额（如「预计 1.7–2.1 小时，约 ¥3.5–4.2」），只提示不拦截。开跑后对比本次与上一次 run 的数据版本与内容指纹，变了就在页内提示、写站内通知并推 Webhook，省得把不同数据口径的数字并排比较。</p>
+      </div>
+      <div class="card">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg></div>
+        <h3>时间线批注</h3><p>每个 run 下面可以直接记一条批注：为什么这样调参、下一步打算做什么。批注绑定当前 run，进时间线与审计轨迹，导出报告时进附录；写 <code>@成员</code> 会给他发站内通知。与分享页给访客看的批注分开，只记录团队自己的判断。</p>
       </div>
     </div>
   </section>
@@ -716,13 +732,28 @@ body{padding-left:var(--nav-w)}
           <li><b style="color:var(--accent)">✓ 代办改密（已完成）</b>：管理员可直接为成员重置登录密码，支持随机生成 12 位强密码，即时生效并写审计；普通成员访问 /admin 与数据接口一律 403</li>
         </ul>
       </div>
+      <div class="rgroup p2 road-full">
+        <div class="rank">P3 · 执行、产物与观测收口（2026-12-01 已完成）</div>
+        <h3>执行位置、产物与协作细节</h3>
+        <ul>
+          <li><b style="color:var(--accent)">✓ 本机（零服务器）执行（已完成）</b>：创建实验时选「跑在本机」，代码跑在部署机本地进程上，上传 / 建环境 / 日志 / 指标 / 产物与 SSH 模式同一套；每账号目录隔离在 <code>data/local-runs/u&lt;uid&gt;</code>，实验页徽标可临时切到服务器，网页终端对本机给降级提示</li>
+          <li><b style="color:var(--accent)">✓ 参数网格批量运行（已完成）</b>：实验页填 JSON 参数矩阵 → 串行起跑每组参数，批次面板出逐 run 对比表，跟随实验的执行位置</li>
+          <li><b style="color:var(--accent)">✓ 运行产物与断点续跑（已完成）</b>：run 收尾自动扫工作目录，模型 / 图表 / 数据 / 日志分类列进「产物」面板，下载走流式转发不落中转盘；下次起跑检测到断点先问是否续跑，续跑只注入 <code>REKIT_PARAM_RESUME_FROM</code></li>
+          <li><b style="color:var(--accent)">✓ 起跑前成本预估（已完成）</b>：按该主机历史卡时中位数给区间（填了卡时单价才带金额），只提示不拦截</li>
+          <li><b style="color:var(--accent)">✓ 数据指纹漂移提示（已完成）</b>：起跑对比本次与上次 run 的数据版本 / 内容指纹，变了页内提示 + 站内通知 + Webhook</li>
+          <li><b style="color:var(--accent)">✓ 时间线批注（已完成）</b>：绑定当前 run 的记录，进时间线、审计与报告附录，写 <code>@成员</code> 会发通知</li>
+          <li><b style="color:var(--accent)">✓ 全局搜索换 FTS5（已完成）</b>：中文短词与模糊命中更准，无命中自动回退 <code>LIKE</code></li>
+          <li><b style="color:var(--accent)">✓ 工程收口（已完成）</b>：写盘路径校验、回收站物理删除同时清磁盘、迁移原子化 + 快照、卡卡上下文压缩、GPU 采样 30 秒 / 240 行批量落库并按天归档、指标解析拒 nan/inf</li>
+          <li><b style="color:var(--accent)">✓ app.py 拆分（已完成）</b>：7652 行 → 122 行装配入口，页面 / 实验 / 运行 / 终端 / 社交等按域拆进 <code>web/</code>，339 条路由与前端调用保持不变</li>
+        </ul>
+      </div>
     </div>
-    <p class="note">※ 完整优化清单（含现状、问题、具体做法、预期收益与参考竞品）见 <code>docs/已完成/项目优化建议7.md</code>：质量层 T1–T36 与功能层 F1–F24 均已落地并附验收记录；第 9 版同行协作 R1–R7 见 <code>docs/已完成/项目优化建议9.md</code>；更早的建议同样归档在 <code>docs/已完成/</code>。</p>
+    <p class="note">※ 完整优化清单（含现状、问题、具体做法、预期收益与参考竞品）见 <code>docs/已完成/项目优化建议7.md</code>：质量层 T1–T36 与功能层 F1–F24 均已落地并附验收记录；第 9 版同行协作 R1–R7 见 <code>docs/已完成/项目优化建议9.md</code>；执行位置与产物相关的 16 项见 <code>docs/已完成/功能优化与新功能建议.md</code>；更早的建议同样归档在 <code>docs/已完成/</code>。</p>
   </section>
 
   <footer class="foot">
-    <span>科研实验助手 · rekit　|　项目介绍 v1.6</span>
-    <span class="mono">Updated 2026-11-27 · 本地优先 · 数据不出机</span>
+    <span>科研实验助手 · rekit　|　项目介绍 v1.7</span>
+    <span class="mono">Updated 2026-12-01 · 本地优先 · 数据不出机</span>
   </footer>
 
 </div>

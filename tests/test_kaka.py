@@ -77,7 +77,10 @@ class TestKaka(unittest.TestCase):
         self.assertTrue(db.add_project_message(self.pid, "user", "大家好", uid=self.uid))
 
     def test_collect_and_adopt_datasets(self):
-        r = kaka.collect_datasets(self.pid, "医学 VQA 幻觉检测，使用 MIMIC-CXR 数据集", uid=self.uid)
+        # 关掉外部检索：确保命中内置官方目录，否则联网时链接来自 HuggingFace 等站点，用例不稳定
+        with mock.patch.object(dataset_search, "enabled", return_value=False):
+            r = kaka.collect_datasets(self.pid, "医学 VQA 幻觉检测，使用 MIMIC-CXR 数据集",
+                                      uid=self.uid)
         self.assertTrue(r["ok"])
         names = [c["name"] for c in r["candidates"]]
         self.assertIn("MIMIC-CXR", names)

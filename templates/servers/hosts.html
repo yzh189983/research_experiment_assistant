@@ -8,20 +8,30 @@
     <div>
       <div class="eyebrow">Compute · 运行服务器</div>
       <h1>运行服务器</h1>
-      <p class="page-sub">实验会部署到这些服务器上跑。代码上传到 <span class="mono">workdir/exp&lt;id&gt;_r&lt;run&gt;</span>，用独立 venv，不污染你的环境。</p>
+      <p class="page-sub">实验可以跑在这些服务器上，也可以直接跑在<b>本机</b>（部署本应用的这台机器，不用配 SSH）。代码放在 <span class="mono">workdir/exp&lt;id&gt;_r&lt;run&gt;</span>，用独立 venv，不污染你的环境。</p>
     </div>
   </div>
 
+  {% if request.args.get('notice') %}
+  <div class="card tiny" style="margin-bottom:12px">{{ request.args.get('notice') }}</div>
+  {% endif %}
+
   <div class="card sec">
     <div class="sec-head"><div class="sec-title">已添加的服务器</div>
-      <span class="eyebrow">{{ hosts|length }} <span data-i18n="common.hosts">台</span></span></div>
+      {% set remote_hosts = hosts|rejectattr('kind', 'equalto', 'local')|list %}
+      <span class="eyebrow">{{ remote_hosts|length }} <span data-i18n="common.hosts">台</span>{% if remote_hosts|length == 0 %} · 目前只跑本机{% endif %}</span></div>
     {% if hosts %}
     <div id="host-list">
       {% for h in hosts %}
+      {% set is_local = (h.kind or 'ssh') == 'local' %}
       <div class="host-card" data-id="{{ h.id }}">
         <div class="h-main">
           <b>{{ h.name }}</b>
+          {% if is_local %}
+          <small>部署本应用的这台机器 · 不用 SSH，创建实验时选「本机」即可跑</small>
+          {% else %}
           <small>{{ h.username }}@{{ h.host }}:{{ h.port }} · {{ '密钥' if h.auth_type=='key' else '密码' }}登录</small>
+          {% endif %}
           <div class="host-runs" id="host-runs-{{ h.id }}" data-host="{{ h.id }}">
             <div class="host-run-empty">正在读取运行状态…</div>
           </div>
@@ -29,13 +39,16 @@
             <div class="host-run-empty">正在扫描手动运行的 Python 脚本…</div>
           </div>
         </div>
+        {% if is_local %}<span class="badge">本机</span>{% endif %}
         {% if h.gpu %}<span class="badge ok">GPU</span>{% endif %}
+        {% if not is_local %}
         <span class="tiny faint mono" id="price-{{ h.id }}">{{ '%.2f'|format(h.gpu_price_per_hour or 0) }} 元/卡·时</span>
         <button class="btn sm quiet" onclick="setHostPrice({{ h.id }}, {{ h.gpu_price_per_hour or 0 }})">设单价</button>
+        {% endif %}
         <span class="tiny faint mono" id="test-{{ h.id }}"></span>
-        <a class="btn sm quiet" href="/terminal/{{ h.id }}">终端</a>
-        <button class="btn sm" onclick="testHost({{ h.id }})">测试连接</button>
-        <button class="btn sm danger" onclick="delHost({{ h.id }})">删除</button>
+        {% if not is_local %}<a class="btn sm quiet" href="/terminal/{{ h.id }}">终端</a>{% endif %}
+        <button class="btn sm" onclick="testHost({{ h.id }})">{{ '环境自检' if is_local else '测试连接' }}</button>
+        {% if not is_local %}<button class="btn sm danger" onclick="delHost({{ h.id }})">删除</button>{% endif %}
       </div>
       {% endfor %}
     </div>

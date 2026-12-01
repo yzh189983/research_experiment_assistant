@@ -24,6 +24,12 @@ _states = {}           # run_id -> 每 run 的循环状态（offset / dead_ticks
 _host_workers = {}     # host_id -> worker 线程
 _lock = threading.Lock()
 
+GPU_FLUSH_SEC = 30     # GPU 采样先进缓冲，最多攒 30 秒写一次库
+GPU_FLUSH_ROWS = 240   # 或攒够 240 行就写
+_gpu_buf = []          # 待落库的采样行
+_gpu_buf_lock = threading.Lock()
+_gpu_buf_at = [0.0]    # 上次落库时间
+
 
 def is_watching(run_id):
     with _lock:
@@ -110,6 +116,45 @@ def _forget(run_id):
         _states.pop(run_id, None)
 
 
+def _buffer_gpu(spec, gpus):
+    """把一次 GPU 采样塞进缓冲区，攒够时间或条数再整批写库。"""
+    ts = time.time()
+    rows = []
+    for g in gpus:
+        try:
+            idx = int(g.get("index"))
+        except (TypeError, ValueError):
+            idx = -1
+        rows.append({
+            "run_id": spec["run_id"], "experiment_id": spec["exp_id"],
+            "host_id": spec["host_id"], "gpu_index": idx,
+            "name": g.get("name") or "", "util": g.get("util"),
+            "mem_used_mb": g.get("mem_used"), "mem_total_mb": g.get("mem_total"),
+            "ts": ts,
+        })
+    with _gpu_buf_lock:
+        _gpu_buf.extend(rows)
+        due = (len(_gpu_buf) >= GPU_FLUSH_ROWS
+               or ts - (_gpu_buf_at[0] or ts) >= GPU_FLUSH_SEC)
+    if due:
+        flush_gpu_samples()
+
+
+def flush_gpu_samples():
+    """把缓冲区批量写库；失败只丢这一批，绝不打断监控循环。"""
+    with _gpu_buf_lock:
+        batch = list(_gpu_buf)
+        del _gpu_buf[:]
+        _gpu_buf_at[0] = time.time()
+    if not batch:
+        return 0
+    try:
+        return db.add_gpu_samples(batch)
+    except Exception:
+        traceback.print_exc()
+        return 0
+
+
 def _monitor_cfg(st):
     """monitor 配置带 TTL 缓存：原实现每 run 取一次，现在每 tick 会取，必须缓存。"""
     now = time.time()
@@ -142,7 +187,8 @@ def _tick(spec, st):
 
     client = None
     try:
-        client = ssh_runner.get_cached_client(host, timeout=15)
+        from core.execution import backend
+        client = backend.connect(host, timeout=15)
         st["fail_ticks"] = 0
         sftp = client.open_sftp()
 
@@ -165,6 +211,7 @@ def _tick(spec, st):
                 gpus = ssh_runner.parse_gpu(out)
                 if gpus:
                     bus.gpu(exp_id, gpus, run_id)
+                    _buffer_gpu(spec, gpus)
             except Exception:
                 pass
 
@@ -175,6 +222,7 @@ def _tick(spec, st):
         if exited:
             # 把最后一点日志读完
             _drain(host, remote_dir, st["offset"], exp_id, run_id, st["recent"].append, st["recent"])
+            _collect_artifacts(host, remote_dir, run_id, exp_id)
             status = "finished" if code == "0" else "failed"
             _finish(run_id, exp_id, status, f"进程退出，exit_code={code}", exit_code=code)
             return False
@@ -183,6 +231,7 @@ def _tick(spec, st):
             st["dead_ticks"] += 1
             if st["dead_ticks"] >= DEAD_CONFIRM_TICKS:
                 _drain(host, remote_dir, st["offset"], exp_id, run_id, st["recent"].append, st["recent"])
+                _collect_artifacts(host, remote_dir, run_id, exp_id)
                 _finish(run_id, exp_id, "failed", "进程已消失且没有写入退出码（可能被 OOM 杀掉或异常中断）")
                 return False
         else:
@@ -413,7 +462,8 @@ def _maybe_auto_heal(run_id, exp_id):
 
 def _drain(host, remote_dir, offset, exp_id, run_id, sink, recent):
     try:
-        client = ssh_runner.get_cached_client(host, timeout=15)
+        from core.execution import backend
+        client = backend.connect(host, timeout=15)
         sftp = client.open_sftp()
         for _ in range(3):
             offset = ssh_runner._stream_log(sftp, remote_dir, "run.log", offset, exp_id, run_id, sink)
@@ -424,7 +474,32 @@ def _drain(host, remote_dir, offset, exp_id, run_id, sink, recent):
         ssh_runner.flush_tail(run_id, list(recent))
 
 
+def _collect_artifacts(host, remote_dir, run_id, exp_id):
+    """run 收尾时扫一遍远端产物目录并登记；扫描失败不影响收尾流程。"""
+    try:
+        from core.integration import artifacts as artifacts_mod
+        from core.execution import backend
+        client = backend.connect(host, timeout=15)
+        sftp = client.open_sftp()
+        try:
+            items = artifacts_mod.scan_sftp(sftp, remote_dir)
+        finally:
+            try:
+                sftp.close()
+            except Exception:
+                pass
+        if not items:
+            return
+        # 监控跑在后台线程，上下文里可能没有登录用户：按实验归属回填，别落到默认 admin
+        owner = (db.get_experiment(exp_id) or {}).get("user_id") or config.current_uid()
+        artifacts_mod.register(run_id, exp_id, items, uid=owner)
+        db.add_event(exp_id, run_id, "已登记产物 %d 个" % len(items), kind="stage")
+    except Exception:
+        pass          # 产物是增强能力，扫不到不能影响 run 收尾
+
+
 def _finish(run_id, exp_id, status, message, exit_code=None):
+    flush_gpu_samples()               # run 收尾时把缓冲里的采样先落库
     fields = {"status": status, "finished_at": db.now()}
     if exit_code is not None:
         fields["exit_code"] = str(exit_code)

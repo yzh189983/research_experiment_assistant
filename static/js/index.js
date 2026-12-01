@@ -273,6 +273,7 @@ document.getElementById('btn-batch-create').onclick = async () => {
         params: params,
         // F21：模板占位符先填空表单；参数矩阵里同名键逐组覆盖
         template_params: collectTemplateParams(),
+        ...execTargetPayload(),
         title_prefix: document.getElementById('batch-prefix').value.trim(),
       }
     });
@@ -471,7 +472,8 @@ document.getElementById('btn-create').onclick = async () => {
       method: 'POST',
       body: { title, innovation, template_id: templateSel.value,
               project_id: Number(projectSel.value) || 0,
-              template_params: collectTemplateParams() }
+              template_params: collectTemplateParams(),
+              ...execTargetPayload() }
     });
     if (baselineFiles.length) {
       btn.textContent = '上传 baseline…';
@@ -638,6 +640,7 @@ document.getElementById('btn-create').onclick = async () => {
         <div class="home-exp-top">
           <span class="home-exp-icon" data-i18n-raw>${esc(String(e.title || '·').slice(0, 1))}</span>
           <span class="badge ${esc(e.status_cls || 'idle')}"><i class="dot"></i>${esc(e.status_label || e.status)}</span>
+          ${e.exec_target === 'local' ? '<span class="badge" title="跑在部署本应用的这台机器上">本机</span>' : ''}
         </div>
         <b data-i18n-raw>${esc(e.title)}</b>
         <small>No. ${String(e.id).padStart(3, '0')} · ${e.run_count || 0} <span data-i18n="common.runs">次运行</span> · ${esc(e.project_role || '')}</small>
@@ -763,4 +766,41 @@ document.getElementById('btn-create').onclick = async () => {
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && document.body.classList.contains('pick-mode')) exit();
   });
+})();
+
+/* ---------- 创建实验：选「跑在哪」（本机 / 服务器） ---------- */
+function execTargetPayload() {
+  const local = document.getElementById('exec-local');
+  const hostSel = document.getElementById('exec-host');
+  if (local && local.checked) return { exec_target: 'local' };
+  return { exec_target: 'ssh',
+           default_host_id: (hostSel && hostSel.value) ? Number(hostSel.value) : 0 };
+}
+
+(function initExecTarget() {
+  const local = document.getElementById('exec-local');
+  const ssh = document.getElementById('exec-ssh');
+  const hostSel = document.getElementById('exec-host');
+  const tip = document.getElementById('exec-tip');
+  if (!local || !ssh || !hostSel) return;
+  const hasSsh = hostSel.options.length > 0;
+  if (!hasSsh) {
+    // 一台服务器都没配：默认本机，别让新用户卡在选择上
+    local.checked = true;
+    ssh.disabled = true;
+  } else {
+    ssh.checked = true;
+  }
+  const sync = () => {
+    const isLocal = local.checked;
+    hostSel.disabled = isLocal || !hasSsh;
+    tip.textContent = isLocal
+      ? '在本机直接运行，不用配 SSH；适合调代码和小规模实验，之后可在实验页临时切到服务器。'
+      : (hasSsh ? '点运行时默认落到这台服务器，实验页可临时切换。'
+                : '还没有服务器，先选「本机」跑起来；需要 GPU 时再去「主机」页添加。');
+  };
+  local.addEventListener('change', sync);
+  ssh.addEventListener('change', sync);
+  hostSel.addEventListener('change', sync);
+  sync();
 })();

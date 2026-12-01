@@ -162,7 +162,8 @@ class AdminAuditTest(unittest.TestCase):
         self.assertEqual(len(lines), 2)          # 表头 + 1 条
 
     def test_csv_escapes_formula_injection(self):
-        raw = app_module._audit_csv([{
+        from web.settings import _audit_csv
+        raw = _audit_csv([{
             "ts": 0, "username": "au_admin", "action": "=cmd|' /C calc'!A0",
             "decision": "+1", "detail": {},
         }]).decode("utf-8-sig")

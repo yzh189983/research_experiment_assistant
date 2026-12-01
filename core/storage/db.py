@@ -7,8 +7,10 @@
 import hashlib
 import json
 import logging
+import math
 import os
 import secrets
+import shutil
 import sqlite3
 import threading
 import time
@@ -83,6 +85,7 @@ CREATE TABLE IF NOT EXISTS hosts (
     python_bin TEXT DEFAULT 'python3',
     gpu INTEGER DEFAULT 0,               -- 是否需要采集 GPU 状态
     gpu_price_per_hour REAL DEFAULT 0,   -- F14 单卡单价（元/卡·小时），0 表示不计费
+    kind TEXT DEFAULT 'ssh',             -- ssh | local（local = 跑在部署本应用这台机器上）
     created_at REAL
 );
 
@@ -108,6 +111,8 @@ CREATE TABLE IF NOT EXISTS experiments (
     forked_from_run_id INTEGER,          -- 派生自哪次运行（对应 git commit）
     guard_json TEXT DEFAULT '',          -- F4 指标护栏规则
     auto_heal INTEGER DEFAULT 0,         -- F9 失败是否按诊断自动处置
+    exec_target TEXT DEFAULT 'ssh',      -- 创建时选的执行位置：ssh | local
+    default_host_id INTEGER DEFAULT 0,   -- 选 ssh 时默认落在哪台主机，0 表示运行时再挑
     deleted_at REAL DEFAULT 0,           -- E5 回收站：>0 表示已软删除
     deleted_by INTEGER DEFAULT 0,        -- E5 删除人（用于回收站展示）
     created_at REAL,
@@ -1257,25 +1262,283 @@ def _migrate_to_v12(conn):
     conn.commit()
 
 
+_FTS_TRIGGERS = [
+    """CREATE TRIGGER IF NOT EXISTS trg_fts_exp_ai AFTER INSERT ON experiments BEGIN
+           INSERT INTO search_fts(kind, ref_id, title, body)
+           VALUES('experiment', new.id, COALESCE(new.title,''), COALESCE(new.innovation,''));
+       END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_fts_exp_au AFTER UPDATE ON experiments BEGIN
+           DELETE FROM search_fts WHERE kind='experiment' AND ref_id=old.id;
+           INSERT INTO search_fts(kind, ref_id, title, body)
+           VALUES('experiment', new.id, COALESCE(new.title,''), COALESCE(new.innovation,''));
+       END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_fts_exp_ad AFTER DELETE ON experiments BEGIN
+           DELETE FROM search_fts WHERE kind='experiment' AND ref_id=old.id;
+       END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_fts_prj_ai AFTER INSERT ON projects BEGIN
+           INSERT INTO search_fts(kind, ref_id, title, body)
+           VALUES('project', new.id, COALESCE(new.name,''), COALESCE(new.description,''));
+       END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_fts_prj_au AFTER UPDATE ON projects BEGIN
+           DELETE FROM search_fts WHERE kind='project' AND ref_id=old.id;
+           INSERT INTO search_fts(kind, ref_id, title, body)
+           VALUES('project', new.id, COALESCE(new.name,''), COALESCE(new.description,''));
+       END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_fts_prj_ad AFTER DELETE ON projects BEGIN
+           DELETE FROM search_fts WHERE kind='project' AND ref_id=old.id;
+       END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_fts_con_ai AFTER INSERT ON conclusions BEGIN
+           INSERT INTO search_fts(kind, ref_id, title, body)
+           VALUES('conclusion', new.id, COALESCE(new.title,''), COALESCE(new.body,''));
+       END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_fts_con_au AFTER UPDATE ON conclusions BEGIN
+           DELETE FROM search_fts WHERE kind='conclusion' AND ref_id=old.id;
+           INSERT INTO search_fts(kind, ref_id, title, body)
+           VALUES('conclusion', new.id, COALESCE(new.title,''), COALESCE(new.body,''));
+       END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_fts_con_ad AFTER DELETE ON conclusions BEGIN
+           DELETE FROM search_fts WHERE kind='conclusion' AND ref_id=old.id;
+       END""",
+]
+
+
+def _search_fts_rebuild(conn):
+    """用主表数据全量重建 FTS 索引（迁移期与手动重建共用）。"""
+    try:
+        conn.execute("DELETE FROM search_fts")
+        rows = []
+        for r in conn.execute(
+                "SELECT id, COALESCE(title,'') AS t, COALESCE(innovation,'') AS b FROM experiments"
+        ).fetchall():
+            rows.append(("experiment", r["id"], r["t"], r["b"]))
+        for r in conn.execute(
+                "SELECT id, COALESCE(name,'') AS t, COALESCE(description,'') AS b FROM projects"
+        ).fetchall():
+            rows.append(("project", r["id"], r["t"], r["b"]))
+        for r in conn.execute(
+                "SELECT id, COALESCE(title,'') AS t, COALESCE(body,'') AS b FROM conclusions"
+        ).fetchall():
+            rows.append(("conclusion", r["id"], r["t"], r["b"]))
+        conn.executemany(
+            "INSERT INTO search_fts(kind, ref_id, title, body) VALUES(?,?,?,?)", rows)
+        return len(rows)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("重建 FTS 索引失败：%s", exc)
+        return 0
+
+
+def _migrate_to_v13(conn):
+    """v13：全局搜索 FTS5。
+
+   中文优先用 trigram 分词（支持子串匹配），老 SQLite 不支持时退回 unicode61；
+    两种都建不出来就把 schema_meta.search_fts 置 0，搜索自动走 LIKE。
+    """
+    table = False
+    for tokenizer in ("trigram", "unicode61"):
+        try:
+            conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5("
+                         "kind, ref_id UNINDEXED, title, body, tokenize='%s')" % tokenizer)
+            table = True
+            break
+        except Exception:
+            continue
+    if not table:
+        conn.execute("CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("INSERT INTO schema_meta(key, value) VALUES('search_fts','0') "
+                     "ON CONFLICT(key) DO UPDATE SET value='0'")
+        conn.commit()
+        return
+    for sql in _FTS_TRIGGERS:
+        try:
+            conn.execute(sql)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("创建 FTS 触发器失败：%s", exc)
+    n = _search_fts_rebuild(conn)
+    conn.execute("CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT)")
+    conn.execute("INSERT INTO schema_meta(key, value) VALUES('search_fts','1') "
+                 "ON CONFLICT(key) DO UPDATE SET value='1'")
+    conn.commit()
+    logging.getLogger(__name__).info("search_fts 就绪，索引 %s 条", n)
+
+
+def _migrate_to_v14(conn):
+    """v14：GPU 采样落库 + 按天聚合归档。
+
+    采样只在内存里缓冲、几十秒批量写一次；超过保留期后压成按天聚合再删原始行，
+    曲线精度与库体积之间取平衡。
+    """
+    conn.execute("""CREATE TABLE IF NOT EXISTS gpu_samples (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id INTEGER,
+        experiment_id INTEGER,
+        host_id INTEGER,
+        gpu_index INTEGER,
+        name TEXT DEFAULT '',
+        util REAL,
+        mem_used_mb INTEGER,
+        mem_total_mb INTEGER,
+        ts REAL
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_gpu_samples_run ON gpu_samples(run_id, ts)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_gpu_samples_ts ON gpu_samples(ts)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS gpu_samples_daily (
+        run_id INTEGER, day TEXT, gpu_index INTEGER,
+        samples INTEGER, util_avg REAL, util_max REAL, mem_max_mb INTEGER,
+        PRIMARY KEY (run_id, day, gpu_index)
+    )""")
+    conn.commit()
+
+
+def _migrate_to_v15(conn):
+    """v15：参数网格批量运行 + 产物登记。
+
+    run_batches 记一次批量提交的矩阵；每个子 run 用 runs.batch_id 归属，
+    参数快照存 runs.params_json（跑完也不必再回头查矩阵）。
+    artifacts 存 run 结束后扫到的产物（模型 / 图表 / 日志），下载走远端流式读取。
+    """
+    conn.execute("""CREATE TABLE IF NOT EXISTS run_batches (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL DEFAULT 1,
+        experiment_id INTEGER NOT NULL,
+        host_id INTEGER,
+        matrix_json TEXT DEFAULT '',
+        total INTEGER DEFAULT 0,
+        started INTEGER DEFAULT 0,
+        note TEXT DEFAULT '',
+        created_at REAL
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_run_batches_exp "
+                 "ON run_batches(experiment_id, id)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS artifacts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL DEFAULT 1,
+        experiment_id INTEGER NOT NULL,
+        run_id INTEGER DEFAULT 0,
+        kind TEXT DEFAULT 'other',
+        name TEXT DEFAULT '',
+        path TEXT DEFAULT '',
+        size INTEGER DEFAULT 0,
+        sha256 TEXT DEFAULT '',
+        created_at REAL
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_artifacts_exp ON artifacts(experiment_id, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(run_id, id)")
+    for col, ddl in (("batch_id", "INTEGER DEFAULT 0"), ("params_json", "TEXT DEFAULT ''")):
+        if col not in _columns(conn, "runs"):
+            conn.execute(f"ALTER TABLE runs ADD COLUMN {col} {ddl}")
+    conn.commit()
+
+
+def _migrate_to_v16(conn):
+    """v16：本机（零服务器）执行。
+
+    hosts.kind 区分「SSH 主机」和「本机」；每个已有用户补一条本机记录，
+    这样 runs.host_id 的语义完全不变，只是多了一种执行后端。
+    experiments.exec_target / default_host_id 记录创建实验时选的执行位置。
+    """
+    if "kind" not in _columns(conn, "hosts"):
+        conn.execute("ALTER TABLE hosts ADD COLUMN kind TEXT DEFAULT 'ssh'")
+    conn.execute("UPDATE hosts SET kind='ssh' WHERE kind IS NULL OR kind=''")
+    for col, ddl in (("exec_target", "TEXT DEFAULT 'ssh'"),
+                     ("default_host_id", "INTEGER DEFAULT 0")):
+        if col not in _columns(conn, "experiments"):
+            conn.execute(f"ALTER TABLE experiments ADD COLUMN {col} {ddl}")
+    conn.commit()
+    # 给已有用户补本机记录（迁移里不能用 _uid()，它依赖请求上下文）
+    for row in conn.execute("SELECT id FROM users").fetchall():
+        uid = row["id"] if hasattr(row, "keys") else row[0]
+        if not conn.execute("SELECT id FROM hosts WHERE user_id=? AND kind='local'",
+                            (uid,)).fetchone():
+            _insert_local_host(conn, uid)
+
+
 _MIGRATIONS = {2: _migrate_to_v2, 3: _migrate_to_v3, 4: _migrate_to_v4,
                5: _migrate_to_v5, 6: _migrate_to_v6, 7: _migrate_to_v7,
                8: _migrate_to_v8, 9: _migrate_to_v9, 10: _migrate_to_v10,
-               11: _migrate_to_v11, 12: _migrate_to_v12}
+               11: _migrate_to_v11, 12: _migrate_to_v12, 13: _migrate_to_v13,
+               14: _migrate_to_v14, 15: _migrate_to_v15, 16: _migrate_to_v16}
+
+
+def _pre_migration_snapshot(conn):
+    """迁移前给库文件留一份快照；迁移中途失败时用它原地回滚。
+
+    迁移函数内部各自 commit，SQLite 无法跨 commit 回滚，所以改成文件级快照。
+    非 SQLite 文件型库直接跳过（返回空串），失败时只能靠备份恢复。
+    """
+    src = getattr(config, "DB_PATH", "")
+    if not src or not os.path.exists(src):
+        return ""
+    dst = "%s.pre-v%s" % (src, migrations.version_of(conn))
+    try:
+        tmp = sqlite3.connect(dst)
+        try:
+            conn.backup(tmp)
+        finally:
+            tmp.close()
+        return dst
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            "schema 迁移前快照失败，将继续迁移：%s", exc)
+        return ""
+
+
+def _restore_snapshot(conn, path):
+    """用迁移前快照覆盖当前库文件；返回是否恢复成功。"""
+    src = getattr(config, "DB_PATH", "")
+    if not path or not src or not os.path.exists(path):
+        return False
+    try:
+        conn.close()
+    except Exception:
+        pass
+    try:
+        tmp_conn = getattr(_local, "conn", None)
+        if tmp_conn is not None:
+            _local.conn = None
+    except Exception:
+        pass
+    try:
+        # 库是 WAL 模式：不删残留的 -wal/-shm，覆盖回主文件后会与新日志冲突
+        for suffix in ("-wal", "-shm"):
+            leftover = src + suffix
+            if os.path.exists(leftover):
+                try:
+                    os.remove(leftover)
+                except OSError:
+                    pass
+        shutil.copyfile(path, src)
+        return True
+    except Exception as exc:
+        logging.getLogger(__name__).error("恢复迁移前快照失败：%s", exc)
+        return False
 
 
 def init_db():
-    """建表 + 按版本执行迁移（T17：已是最新版本则不做任何探测）。"""
+    """建表 + 按版本执行迁移（T17：已是最新版本则不做任何探测）。
+
+    迁移中途失败会回滚到迁移前的库文件快照，不会留下半迁移库。
+    """
     conn = get_conn()
     conn.executescript(SCHEMA)
     conn.commit()
     version = migrations.version_of(conn)
     if version < migrations.CURRENT_VERSION:
-        for v in range(version + 1, migrations.CURRENT_VERSION + 1):
-            fn = _MIGRATIONS.get(v)
-            if fn:
-                fn(conn)
-                conn.commit()
-        migrations.set_version(conn, migrations.CURRENT_VERSION)
+        snap = _pre_migration_snapshot(conn)
+        try:
+            for v in range(version + 1, migrations.CURRENT_VERSION + 1):
+                fn = _MIGRATIONS.get(v)
+                if fn:
+                    fn(conn)
+                    conn.commit()
+            migrations.set_version(conn, migrations.CURRENT_VERSION)
+            conn.commit()
+        except Exception:
+            restored = _restore_snapshot(conn, snap)
+            logging.getLogger(__name__).error(
+                "schema 迁移 v%s -> v%s 失败，%s", version, migrations.CURRENT_VERSION,
+                "已回滚到迁移前快照" if restored else "快照不可用，请用备份恢复",
+                exc_info=True)
+            raise
         logging.getLogger(__name__).info(
             "schema migrated: v%s -> v%s", version, migrations.CURRENT_VERSION)
     for sql in USER_INDEXES:
@@ -2439,6 +2702,7 @@ def add_user(username, password_hash, role="member", email=""):
         "INSERT INTO users(username,password_hash,role,email,created_at) VALUES(?,?,?,?,?)",
         (username, password_hash, role, email, now()))
     ensure_personal_project(uid)
+    ensure_local_host(uid)          # 新用户默认就有「本机」可选，不必先配 SSH
     return uid
 
 
@@ -2494,7 +2758,67 @@ def delete_user(uid):
 
 # ---------- hosts ----------
 _HOST_PUBLIC_COLS = ("id", "user_id", "name", "host", "port", "username", "auth_type",
-                     "workdir", "python_bin", "gpu", "created_at")
+                     "workdir", "python_bin", "gpu", "gpu_price_per_hour", "kind",
+                     "created_at")
+
+# 本机执行：hosts 里每个用户固定一条 kind='local' 的记录，跑在部署本应用这台机器上
+LOCAL_HOST_NAME = "本机（这台服务器）"
+
+
+def local_workdir(uid=None):
+    """本机执行的运行目录：放在 data/ 下，按用户分目录，随项目一起备份、也方便清理。
+
+    按用户隔离是安全底线：本机共享一个目录的话，谁都能在文件浏览器里
+    看到别人的运行目录（代码 / 日志 / 模型文件）。
+    """
+    return os.path.join(config.DATA_DIR, "local-runs", "u%d" % _uid(uid))
+
+
+def _local_username():
+    return (os.environ.get("USER") or os.environ.get("LOGNAME")
+            or os.environ.get("USERNAME") or "local")
+
+
+def _has_nvidia_smi():
+    try:
+        return bool(shutil.which("nvidia-smi"))
+    except Exception:
+        return False
+
+
+def _insert_local_host(conn, uid):
+    """插入一条本机主机记录（迁移里也要用，所以走原生 conn）。"""
+    import sys
+    cur = conn.execute(
+        """INSERT INTO hosts(user_id,name,host,port,username,auth_type,password,key_path,
+                             workdir,python_bin,gpu,gpu_price_per_hour,kind,created_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (int(uid), LOCAL_HOST_NAME, "127.0.0.1", 0, _local_username(), "none", "", "",
+         local_workdir(uid), sys.executable or "python3",
+         1 if _has_nvidia_smi() else 0, 0.0, "local", now()))
+    return cur.lastrowid
+
+
+def ensure_local_host(uid=None):
+    """确保当前用户有本机记录，返回其 id（幂等）。"""
+    u = _uid(uid)
+    row = q1("SELECT id FROM hosts WHERE user_id=? AND kind='local' ORDER BY id LIMIT 1", (u,))
+    if row:
+        return row["id"]
+    conn = get_conn()
+    hid = _insert_local_host(conn, u)
+    conn.commit()
+    return hid
+
+
+def is_local_host(host):
+    """host 可以是 id、行 dict 或 None。"""
+    if host is None:
+        return False
+    if isinstance(host, int):
+        row = q1("SELECT kind FROM hosts WHERE id=?", (host,))
+        return bool(row and (row.get("kind") or "ssh") == "local")
+    return (host.get("kind") or "ssh") == "local"
 
 
 # ---------- github remote credentials ----------
@@ -2649,7 +2973,12 @@ def migrate_host_secrets():
 
 
 def delete_host(hid, uid=None):
+    """删主机；本机记录不允许删（它不是用户配的，删了实验就没法本地跑）。"""
+    row = q1("SELECT kind FROM hosts WHERE id=? AND user_id=?", (hid, _uid(uid)))
+    if row and (row.get("kind") or "ssh") == "local":
+        return False
     ex("DELETE FROM hosts WHERE id=? AND user_id=?", (hid, _uid(uid)))
+    return True
 
 
 def set_host_price(hid, price, uid=None):
@@ -2832,15 +3161,19 @@ def get_experiment(eid, uid=None, include_deleted=False):
               + _accessible_exp_sql("e") + alive, (eid, u, u))
 
 
-def create_experiment(title, innovation, uid=None, template_id="", project_id=0):
+def create_experiment(title, innovation, uid=None, template_id="", project_id=0,
+                      exec_target="ssh", default_host_id=0):
     u = _uid(uid)
     pid = int(project_id or 0) or ensure_personal_project(u)
     if not role_allows(get_project_role(pid, u), "write"):
         return None
     t = now()
-    return ex("""INSERT INTO experiments(user_id,project_id,title,innovation,status,template_id,created_at,updated_at)
-                 VALUES(?,?,?,?,?,?,?,?)""",
-              (u, pid, title, innovation, "draft", template_id or "", t, t))
+    target = "local" if str(exec_target or "").strip() == "local" else "ssh"
+    return ex("""INSERT INTO experiments(user_id,project_id,title,innovation,status,template_id,
+                                      exec_target,default_host_id,created_at,updated_at)
+                 VALUES(?,?,?,?,?,?,?,?,?,?)""",
+              (u, pid, title, innovation, "draft", template_id or "",
+               target, int(default_host_id or 0), t, t))
 
 
 def update_experiment(eid, uid=None, **fields):
@@ -2866,6 +3199,15 @@ def delete_experiment(eid, uid=None):
     return True
 
 
+def _purge_local_files(eid):
+    """物理删除时一并清掉本地工作区（含 baseline / 复现包缓存），避免磁盘残留。"""
+    try:
+        from core.infra import workspace
+        workspace.cleanup(eid)
+    except Exception as exc:      # 清磁盘失败不影响数据库删除
+        logging.warning("清理实验 %s 本地工作区失败：%s", eid, exc)
+
+
 def purge_experiment(eid):
     """物理删除（回收站到期清理 / 管理员彻底删除）；不做权限判断，调用方负责。"""
     ex("DELETE FROM metrics WHERE run_id IN (SELECT id FROM runs WHERE experiment_id=?)", (eid,))
@@ -2882,8 +3224,20 @@ def purge_experiment(eid):
             ex(f"DELETE FROM {table} WHERE experiment_id=?", (eid,))
         except Exception:
             pass          # 老库可能没有这些表，删不掉不影响主流程
+    try:
+        ex("DELETE FROM gpu_samples_daily WHERE run_id IN "
+           "(SELECT id FROM runs WHERE experiment_id=?)", (eid,))
+        ex("DELETE FROM gpu_samples WHERE experiment_id=?", (eid,))
+    except Exception:
+        pass          # 老库可能还没跑到 v14 迁移
+    try:
+        ex("DELETE FROM artifacts WHERE experiment_id=?", (eid,))
+        ex("DELETE FROM run_batches WHERE experiment_id=?", (eid,))
+    except Exception:
+        pass          # 老库可能还没跑到 v15 迁移
     ex("DELETE FROM runs WHERE experiment_id=?", (eid,))
     ex("DELETE FROM experiments WHERE id=?", (eid,))
+    _purge_local_files(eid)
 
 
 def restore_experiment(eid, uid=None):
@@ -2934,10 +3288,71 @@ def purge_expired_trash(days=30, uid=None):
 
 
 # ---------- runs ----------
-def create_run(experiment_id, host_id, remote_dir, local_dir, uid=None, git_sha=""):
-    return ex("""INSERT INTO runs(user_id,experiment_id,host_id,remote_dir,local_dir,status,started_at,git_sha)
-                 VALUES(?,?,?,?,?,?,?,?)""",
-              (_uid(uid), experiment_id, host_id, remote_dir, local_dir, "pending", now(), git_sha or ""))
+def _parse_dataset_json(run):
+    try:
+        row = run if isinstance(run, dict) else dict(run or {})
+        data = json.loads(row.get("dataset_json") or "[]")
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def dataset_drift_by_run(experiment_id):
+    """逐个 run 对比「当时绑定的数据指纹」与「项目当前指纹」。
+
+    runs.dataset_json 本身就是 run 级快照（F1），这里只补上"事后核对"这一层。
+    """
+    e = q1("SELECT project_id FROM experiments WHERE id=?", (experiment_id,))
+    if not e or not e["project_id"]:
+        return []
+    current = {x["name"]: (x["version"] or "", x["content_hash"] or "") for x in q(
+        "SELECT name, version, content_hash FROM project_datasets WHERE project_id=?",
+        (e["project_id"],))}
+    out = []
+    for run in q("SELECT id, dataset_json FROM runs WHERE experiment_id=? ORDER BY id",
+                 (experiment_id,)):
+        changed = []
+        for d in _parse_dataset_json(run):
+            cur = current.get(d.get("name"))
+            if cur is None:
+                changed.append({"name": d.get("name"),
+                                "at_run": d.get("version") or (d.get("hash") or "")[:8],
+                                "now": "已从项目移除"})
+            elif (d.get("hash") or "") != cur[1]:
+                changed.append({"name": d.get("name"),
+                                "at_run": d.get("version") or (d.get("hash") or "")[:8],
+                                "now": cur[0] or cur[1][:8]})
+        if changed:
+            out.append({"run_id": run["id"], "changed": changed})
+    return out
+
+
+def dataset_fingerprint_history(project_id):
+    """项目里每个数据集出现过的指纹版本（按首次使用的 run 排序）。"""
+    agg = {}
+    for run in q("""SELECT r.id AS run_id, r.dataset_json FROM runs r
+                    JOIN experiments e ON e.id=r.experiment_id
+                    WHERE e.project_id=? ORDER BY r.id""", (int(project_id),)):
+        for d in _parse_dataset_json(run):
+            key = (d.get("name") or "", d.get("hash") or "")
+            item = agg.get(key)
+            if not item:
+                agg[key] = {"name": key[0], "version": d.get("version") or "v1",
+                            "hash": key[1], "first_run": run["run_id"],
+                            "last_run": run["run_id"], "runs": 1}
+            else:
+                item["last_run"] = run["run_id"]
+                item["runs"] += 1
+    return sorted(agg.values(), key=lambda x: (x["name"], x["first_run"]))
+
+
+def create_run(experiment_id, host_id, remote_dir, local_dir, uid=None, git_sha="",
+               batch_id=0, params=None):
+    return ex("""INSERT INTO runs(user_id,experiment_id,host_id,remote_dir,local_dir,status,started_at,
+                 git_sha,batch_id,params_json) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+              (_uid(uid), experiment_id, host_id, remote_dir, local_dir, "pending", now(),
+               git_sha or "", int(batch_id or 0),
+               json.dumps(params or {}, ensure_ascii=False) if params else ""))
 
 
 def get_run(rid, uid=None):
@@ -2985,6 +3400,231 @@ def update_run(rid, uid=None, **fields):
         return
     cols = ", ".join(f"{k}=?" for k in fields)
     ex(f"UPDATE runs SET {cols} WHERE id=?", list(fields.values()) + [rid])
+
+
+# ---------- 参数网格批量运行 ----------
+def create_run_batch(experiment_id, host_id, matrix, total, note="", uid=None):
+    return ex("""INSERT INTO run_batches(user_id,experiment_id,host_id,matrix_json,total,
+                 started,note,created_at) VALUES(?,?,?,?,?,?,?,?)""",
+              (_uid(uid), int(experiment_id), host_id,
+               json.dumps(matrix or {}, ensure_ascii=False), int(total), 0,
+               str(note or "")[:200], now()))
+
+
+def update_run_batch(batch_id, uid=None, **fields):
+    if not fields:
+        return
+    _ = _uid(uid)
+    cols = ", ".join(f"{k}=?" for k in fields)
+    ex(f"UPDATE run_batches SET {cols} WHERE id=?", list(fields.values()) + [int(batch_id)])
+
+
+def get_run_batch(batch_id, uid=None):
+    row = q1("SELECT * FROM run_batches WHERE id=?", (int(batch_id),))
+    if not row:
+        return None
+    b = dict(row)
+    if not get_experiment(b["experiment_id"], uid=uid):
+        return None
+    try:
+        b["matrix"] = json.loads(b.get("matrix_json") or "{}")
+    except Exception:
+        b["matrix"] = {}
+    return b
+
+
+def list_run_batches(experiment_id, limit=20):
+    out = []
+    for r in q("SELECT * FROM run_batches WHERE experiment_id=? ORDER BY id DESC LIMIT ?",
+               (int(experiment_id), max(1, int(limit)))):
+        d = dict(r)
+        try:
+            d["matrix"] = json.loads(d.get("matrix_json") or "{}")
+        except Exception:
+            d["matrix"] = {}
+        out.append(d)
+    return out
+
+
+def batch_runs(batch_id):
+    """批量里的子 run：参数快照 + 每个指标的最后一点（用于横向对比）。"""
+    rows = [dict(r) for r in q(
+        """SELECT id,status,exit_code,started_at,finished_at,params_json
+           FROM runs WHERE batch_id=? ORDER BY id""", (int(batch_id),))]
+    out = []
+    for r in rows:
+        try:
+            params = json.loads(r.get("params_json") or "{}")
+        except Exception:
+            params = {}
+        last = {}
+        for m in q("""SELECT name, value FROM metrics WHERE id IN
+                      (SELECT MAX(id) FROM metrics WHERE run_id=? GROUP BY name)""",
+                   (r["id"],)):
+            last[m["name"]] = m["value"]
+        out.append({"id": r["id"], "status": r["status"], "exit_code": r["exit_code"],
+                    "params": params, "metrics": last,
+                    "started_at": r["started_at"], "finished_at": r["finished_at"]})
+    return out
+
+
+# ---------- 产物管理 ----------
+_ARTIFACT_KINDS = (
+    ((".pt", ".pth", ".ckpt", ".safetensors", ".onnx", ".h5", ".pkl"), "model"),
+    ((".png", ".jpg", ".jpeg", ".svg", ".pdf", ".gif"), "figure"),
+    ((".csv", ".tsv", ".jsonl", ".json", ".parquet", ".npy", ".npz"), "data"),
+    ((".log", ".txt", ".md"), "log"),
+)
+
+
+def artifact_kind(name):
+    low = str(name or "").lower()
+    for exts, kind in _ARTIFACT_KINDS:
+        if low.endswith(exts):
+            return kind
+    return "other"
+
+
+def add_artifacts(experiment_id, run_id, items, uid=None):
+    """登记一批产物（items: [{path,size,sha256,name,kind}]），按 path 去重更新。"""
+    eid, rid = int(experiment_id), int(run_id or 0)
+    u = _uid(uid)
+    n = 0
+    for it in items or []:
+        path = str(it.get("path") or "").strip()
+        if not path:
+            continue
+        name = str(it.get("name") or path.rsplit("/", 1)[-1])[:200]
+        kind = it.get("kind") or artifact_kind(name)
+        row = q1("SELECT id FROM artifacts WHERE experiment_id=? AND run_id=? AND path=?",
+                 (eid, rid, path))
+        if row:
+            ex("UPDATE artifacts SET size=?, sha256=?, kind=?, name=? WHERE id=?",
+               (int(it.get("size") or 0), str(it.get("sha256") or "")[:64], kind, name, row["id"]))
+        else:
+            ex("""INSERT INTO artifacts(user_id,experiment_id,run_id,kind,name,path,size,sha256,created_at)
+                  VALUES(?,?,?,?,?,?,?,?,?)""",
+               (u, eid, rid, kind, name, path, int(it.get("size") or 0),
+                str(it.get("sha256") or "")[:64], now()))
+        n += 1
+    return n
+
+
+def list_artifacts(experiment_id, run_id=None, limit=200):
+    args = [int(experiment_id)]
+    sql = "SELECT * FROM artifacts WHERE experiment_id=?"
+    if run_id:
+        sql += " AND run_id=?"
+        args.append(int(run_id))
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(max(1, int(limit)))
+    return [dict(r) for r in q(sql, tuple(args))]
+
+
+def get_artifact(artifact_id, uid=None):
+    row = q1("SELECT * FROM artifacts WHERE id=?", (int(artifact_id),))
+    if not row:
+        return None
+    if not get_experiment(row["experiment_id"], uid=uid):
+        return None
+    return dict(row)
+
+
+def clear_run_artifacts(run_id):
+    ex("DELETE FROM artifacts WHERE run_id=?", (int(run_id),))
+
+
+# ---------- 实验血缘图谱 ----------
+def experiment_lineage(experiment_id, depth=3, uid=None):
+    """以 fork 关系构图：向上找祖先、向下找后代，返回 nodes / edges。
+
+    节点带最新 run 的 git_sha 与状态，边标「基线 / 改参数 / 修 bug」
+    （从子实验的 fork_note / 标题差异里取，取不到就给默认「派生」）。
+    """
+    root = get_experiment(experiment_id, uid=uid)
+    if not root:
+        return {"nodes": [], "edges": [], "current": int(experiment_id)}
+    depth = max(1, min(8, int(depth)))
+
+    def _row(eid):
+        return q1("""SELECT id,user_id,title,status,forked_from_experiment_id,
+                            forked_from_run_id,created_at FROM experiments WHERE id=?""", (int(eid),))
+
+    seen, nodes, edges = {}, [], []
+    cur = _row(experiment_id)
+    if not cur:
+        return {"nodes": [], "edges": [], "current": int(experiment_id)}
+    # 向上收集祖先（最多 depth 层，防环）
+    chain = [dict(cur)]
+    guard = {int(experiment_id)}
+    for _ in range(depth):
+        parent_id = int(chain[0].get("forked_from_experiment_id") or 0)
+        if not parent_id or parent_id in guard:
+            break
+        p = _row(parent_id)
+        if not p:
+            break
+        guard.add(parent_id)
+        chain.insert(0, dict(p))
+    # 向下收集后代（BFS，最多 depth 层）
+    frontier = [experiment_id]
+    down = []
+    for _ in range(depth):
+        if not frontier:
+            break
+        marks = ",".join("?" * len(frontier))
+        rows = q(f"""SELECT id,user_id,title,status,forked_from_experiment_id,
+                            forked_from_run_id,created_at FROM experiments
+                     WHERE forked_from_experiment_id IN ({marks}) ORDER BY id""",
+                 tuple(frontier))
+        frontier = []
+        for r in rows:
+            if r["id"] in seen or r["id"] == experiment_id:
+                continue
+            seen[r["id"]] = True
+            down.append(dict(r))
+            frontier.append(r["id"])
+
+    all_rows = {r["id"]: r for r in chain + down}
+    for eid, r in all_rows.items():
+        if int(eid) != int(experiment_id) and uid is not None \
+                and not get_experiment(eid, uid=uid):
+            continue          # 祖先/后代可能属于别人，没权限的节点不出现
+        latest = latest_run(eid)
+        nodes.append({
+            "id": eid, "title": r["title"], "status": r["status"],
+            "parent": r["forked_from_experiment_id"] or 0,
+            "fork_run": r["forked_from_run_id"] or 0,
+            "sha": ((latest or {}).get("git_sha") or "")[:8],
+            "created_at": r["created_at"],
+            "current": eid == int(experiment_id),
+        })
+        if r["forked_from_experiment_id"] and r["forked_from_experiment_id"] in all_rows:
+            edges.append({"from": r["forked_from_experiment_id"], "to": eid,
+                          "label": _fork_label(r["forked_from_run_id"])})
+    return {"nodes": sorted(nodes, key=lambda n: n["id"]), "edges": edges,
+            "current": int(experiment_id)}
+
+
+def _fork_label(run_id):
+    """派生原因：优先取 fork 时记的审计备注，否则给「派生」。"""
+    if not run_id:
+        return "派生"
+    try:
+        row = q1("""SELECT detail_json FROM audit_log
+                    WHERE run_id=? AND action LIKE '%fork%' ORDER BY id DESC LIMIT 1""",
+                 (int(run_id),))
+    except Exception:
+        row = None
+    if row:
+        try:
+            d = json.loads(row["detail_json"] or "{}")
+            note = str(d.get("note") or d.get("reason") or "").strip()
+            if note:
+                return note[:20]
+        except Exception:
+            pass
+    return "派生"
 
 
 def active_runs(uid=None):
@@ -3080,6 +3720,55 @@ def stale_running_runs(heartbeat_timeout=90, uid=None):
 
 
 # ---------- audit / usage ----------
+def add_note(experiment_id, body, run_id=None, mentions=None, uid=None):
+    """时间线批注：写进审计轨迹（stage='note'），和运行记录放在同一条时间轴上。
+
+    与分享页的访客批注（share_comments）分开：这里是本人/成员对实验的判断记录，
+    会进审计与报告附录。
+    """
+    body = (body or "").strip()
+    if not body:
+        raise ValueError("批注内容不能为空")
+    detail = {"body": body[:2000]}
+    if run_id:
+        detail["run_id"] = int(run_id)
+    if mentions:
+        ids = []
+        for m in mentions[:20]:
+            try:
+                ids.append(int(m))
+            except (TypeError, ValueError):
+                continue
+        if ids:
+            detail["mentions"] = ids
+    nid = add_audit(experiment_id, "note", "批注", detail=detail,
+                    run_id=run_id, uid=uid)
+    for m in detail.get("mentions") or []:
+        try:
+            add_notification(m, "批注里提到了你", kind="mention",
+                             body="%s：%s" % ("实验 %s" % experiment_id, body[:80]),
+                             link="/exp/%d" % int(experiment_id))
+        except Exception:
+            pass
+    return nid
+
+
+def experiment_notes(experiment_id, limit=50):
+    """某实验的时间线批注（新→旧）。"""
+    out = []
+    for r in q("""SELECT id, run_id, actor, detail_json, ts FROM audit_log
+                  WHERE experiment_id=? AND stage='note' ORDER BY id DESC LIMIT ?""",
+               (int(experiment_id), max(1, int(limit)))):
+        try:
+            d = json.loads(r["detail_json"] or "{}")
+        except Exception:
+            d = {}
+        out.append({"id": r["id"], "run_id": r["run_id"], "actor": r["actor"] or "",
+                    "body": d.get("body") or "", "mentions": d.get("mentions") or [],
+                    "ts": r["ts"]})
+    return out
+
+
 def add_audit(experiment_id, stage, action, detail=None, decision="", run_id=None,
               actor="", uid=None):
     return ex(
@@ -5067,6 +5756,66 @@ def _run_cards(run_id):
     return max(1, int(dict(row).get("n") or 0) if row else 1)
 
 
+def _median(vals):
+    s = sorted(vals)
+    n = len(s)
+    if not n:
+        return 0.0
+    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2.0
+
+
+def _percentile(vals, p):
+    s = sorted(vals)
+    if not s:
+        return 0.0
+    k = min(len(s) - 1, max(0, int(round((len(s) - 1) * p))))
+    return s[k]
+
+
+def predict_run_cost(host_id, experiment_id=None):
+    """跑前成本预估：按同主机历史卡时给区间，只提示不拦截。
+
+    优先用「本实验在该主机的历史 run」（≥3 次），否则退到该主机全部历史，
+    都没有就按 1 小时保守估，并在 basis 里说明依据，避免让人误以为是模型预测。
+    """
+    host = q1("SELECT id, name, COALESCE(gpu_price_per_hour,0) AS price FROM hosts WHERE id=?",
+              (int(host_id),))
+    if not host:
+        return {}
+    price = float(host["price"] or 0)
+    hist = q("""SELECT id, started_at, finished_at, experiment_id FROM runs
+                WHERE host_id=? AND finished_at IS NOT NULL AND COALESCE(started_at,0)>0
+                  AND status IN ('finished','failed')
+                ORDER BY id DESC LIMIT 80""", (int(host_id),))
+    pairs, same = [], []
+    for r in hist:
+        h = (float(r["finished_at"]) - float(r["started_at"])) / 3600.0
+        if not (0 < h <= 240):      # 明显异常（挂了一周、秒退）不参与统计
+            continue
+        pairs.append(h)
+        if experiment_id and r["experiment_id"] == int(experiment_id):
+            same.append(h)
+    if len(same) >= 3:
+        pool, basis = same, "本实验在该主机的 %d 次运行" % len(same)
+    elif pairs:
+        pool, basis = pairs, "该主机近 %d 次运行" % len(pairs)
+    else:
+        pool, basis = [], "无同机历史，按 1 小时保守估"
+
+    p50 = _median(pool) if pool else 1.0
+    p90 = max(p50, _percentile(pool, 0.9)) if pool else 2.0
+    last = q1("SELECT id FROM runs WHERE host_id=? ORDER BY id DESC LIMIT 1", (int(host_id),))
+    cards = _run_cards(last["id"]) if last else 1
+    return {
+        "host_id": int(host_id), "host_name": host["name"] or "",
+        "price": price, "cards": cards,
+        "hours_p50": round(p50, 2), "hours_p90": round(p90, 2),
+        "cost_p50": round(p50 * cards * price, 2),
+        "cost_p90": round(p90 * cards * price, 2),
+        "billable": price > 0, "basis": basis, "samples": len(pool),
+    }
+
+
 def gpu_cost_rows(project_id=None, experiment_id=None, days=None):
     """F14：逐 run 算 GPU 花费。
 
@@ -5187,6 +5936,74 @@ def project_gpu_cost(project_id, days=None):
 
 # ---------- 数据保留（T24） ----------
 _RETENTION_DONE_STATUS = ("finished", "failed", "lost", "canceled", "cancelled")
+
+_GPU_SAMPLE_FIELDS = ("run_id", "experiment_id", "host_id", "gpu_index",
+                      "name", "util", "mem_used_mb", "mem_total_mb", "ts")
+
+
+def add_gpu_samples(rows):
+    """批量写入 GPU 采样（monitor 在内存里攒一批再落库）。返回写入条数。"""
+    if not rows:
+        return 0
+    payload = []
+    for r in rows:
+        try:
+            util = float(r.get("util")) if r.get("util") is not None else None
+        except (TypeError, ValueError):
+            util = None
+        if util is not None and not math.isfinite(util):
+            util = None
+        payload.append(tuple([
+            r.get("run_id"), r.get("experiment_id"), r.get("host_id"),
+            r.get("gpu_index"), str(r.get("name") or ""), util,
+            r.get("mem_used_mb"), r.get("mem_total_mb"), r.get("ts") or now(),
+        ]))
+    conn = get_conn()
+    conn.executemany(
+        "INSERT INTO gpu_samples(run_id, experiment_id, host_id, gpu_index, name, "
+        "util, mem_used_mb, mem_total_mb, ts) VALUES(?,?,?,?,?,?,?,?,?)", payload)
+    conn.commit()
+    return len(payload)
+
+
+def gpu_series(run_id, limit=600):
+    """某个 run 的 GPU 采样（时间升序，最多 limit 条）。"""
+    rows = q("SELECT gpu_index, name, util, mem_used_mb, mem_total_mb, ts "
+             "FROM gpu_samples WHERE run_id=? ORDER BY ts DESC LIMIT ?",
+             (int(run_id), max(1, int(limit))))
+    return [dict(r) for r in reversed(rows)]
+
+
+def gpu_daily(run_id):
+    """某 run 归档后的按天聚合（原始采样被清理后仍能看趋势）。"""
+    return [dict(r) for r in q(
+        "SELECT day, gpu_index, samples, util_avg, util_max, mem_max_mb "
+        "FROM gpu_samples_daily WHERE run_id=? ORDER BY day", (int(run_id),))]
+
+
+def compact_gpu_samples(keep_days=7):
+    """超过保留期的采样压成按天聚合再删除原始行，返回 (聚合行数, 删除行数)。"""
+    cutoff = now() - max(1, int(keep_days)) * 86400
+    rows = q("""SELECT run_id, date(ts,'unixepoch','localtime') AS day, gpu_index,
+                       COUNT(*) AS samples, AVG(util) AS util_avg,
+                       MAX(util) AS util_max, MAX(mem_used_mb) AS mem_max_mb
+                FROM gpu_samples WHERE ts < ?
+                GROUP BY run_id, day, gpu_index""", (cutoff,))
+    if not rows:
+        return (0, 0)
+    conn = get_conn()
+    conn.executemany(
+        """INSERT INTO gpu_samples_daily(run_id, day, gpu_index, samples,
+                                         util_avg, util_max, mem_max_mb)
+           VALUES(?,?,?,?,?,?,?)
+           ON CONFLICT(run_id, day, gpu_index) DO UPDATE SET
+             samples=excluded.samples, util_avg=excluded.util_avg,
+             util_max=excluded.util_max, mem_max_mb=excluded.mem_max_mb""",
+        [(r["run_id"], r["day"], r["gpu_index"], r["samples"], r["util_avg"],
+          r["util_max"], r["mem_max_mb"]) for r in rows])
+    deleted = conn.execute("DELETE FROM gpu_samples WHERE ts < ?", (cutoff,)).rowcount
+    conn.commit()
+    return (len(rows), int(deleted or 0))
 
 
 def archive_metrics_before(keep_days=180, archive_dir=None, uid=None):
@@ -5903,40 +6720,110 @@ def _like(keyword):
     return f"%{k}%"
 
 
+_FTS_FLAG = {"checked": False, "ok": False}
+
+
+def fts_enabled():
+    """FTS5 索引是否可用（迁移里建表失败时为 False，搜索走 LIKE）。"""
+    if _FTS_FLAG["checked"]:
+        return _FTS_FLAG["ok"]
+    ok = False
+    try:
+        row = q1("SELECT value FROM schema_meta WHERE key='search_fts'")
+        ok = bool(row) and str(row.get("value")) == "1"
+    except Exception:
+        ok = False
+    _FTS_FLAG["checked"], _FTS_FLAG["ok"] = True, ok
+    return ok
+
+
+def rebuild_search_index():
+    """手动重建 FTS 索引，返回索引条数。"""
+    conn = get_conn()
+    n = _search_fts_rebuild(conn)
+    conn.commit()
+    return n
+
+
+def _fts_ids(keyword, kind, limit=200):
+    """FTS 召回主键（按相关度排序）；不可用、短词或无命中都返回 None 表示走 LIKE。"""
+    kw = str(keyword or "").strip()
+    if not fts_enabled() or len(kw) < 3:
+        return None
+    expr = '"' + kw.replace('"', '""') + '"'
+    try:
+        rows = q("SELECT ref_id FROM search_fts WHERE search_fts MATCH ? AND kind=? "
+                 "ORDER BY rank LIMIT ?", (expr, kind, max(20, int(limit))))
+    except Exception as exc:
+        logging.getLogger(__name__).warning("FTS 查询失败，回退 LIKE：%s", exc)
+        return None
+    ids = [int(r["ref_id"]) for r in rows]
+    # 无命中时同样回落 LIKE：unicode61 对中文整串分词，可能漏掉子串匹配
+    return ids or None
+
+
+def _order_by_ids(rows, ids, n):
+    """按 FTS 的相关度顺序整理结果，并截到 n 条。"""
+    by_id = {r["id"]: dict(r) for r in rows}
+    return [by_id[i] for i in ids if i in by_id][:n]
+
+
 def search_all(uid=None, keyword="", limit=6):
     """⌘K 全局搜索：实验 / 项目 / 结论 / run 各取前 limit 条。
 
-    只用一条 SQL 管一类对象，命中字段与列表页的搜索保持一致（title、name、description）。
+    有 FTS5 时先用它召回主键（相关度排序），再回主表做权限过滤；
+    索引不可用或查询短于 3 字时退回 LIKE。返回结构保持不变。
     """
-    q_ = _like(keyword)
-    if not str(keyword or "").strip():
+    kw = str(keyword or "").strip()
+    if not kw:
         return {"experiments": [], "projects": [], "conclusions": [], "runs": []}
+    q_ = _like(kw)
     u = _uid(uid)
     n = max(1, min(20, int(limit or 6)))
-    exps = []
-    for r in q(f"""SELECT e.id, e.title, e.status, COALESCE(p.name,'') AS project_name
+
+    exp_ids = _fts_ids(kw, "experiment")
+    prj_ids = _fts_ids(kw, "project")
+    con_ids = _fts_ids(kw, "conclusion")
+
+    exps_sql = f"""SELECT e.id, e.title, e.status, COALESCE(p.name,'') AS project_name
                    FROM experiments e LEFT JOIN projects p ON p.id=e.project_id
                    WHERE {_accessible_exp_sql('e')}
-                     AND COALESCE(e.deleted_at,0)=0 AND COALESCE(p.deleted_at,0)=0
-                     AND (e.title LIKE ? ESCAPE '\\' OR COALESCE(e.innovation,'') LIKE ? ESCAPE '\\')
-                   ORDER BY e.id DESC LIMIT ?""", (u, u, q_, q_, n)):
-        exps.append(dict(r))
-    projects = []
-    for r in q(f"""SELECT p.id, p.name, COALESCE(p.description,'') AS description
+                     AND COALESCE(e.deleted_at,0)=0 AND COALESCE(p.deleted_at,0)=0 AND """
+    if exp_ids:
+        ph = ",".join("?" * len(exp_ids))
+        exps = _order_by_ids(q(exps_sql + f"e.id IN ({ph})", (u, u) + tuple(exp_ids)),
+                             exp_ids, n)
+    else:
+        exps = [dict(r) for r in q(
+            exps_sql + "(e.title LIKE ? ESCAPE '\\' OR COALESCE(e.innovation,'') LIKE ? ESCAPE '\\') "
+            "ORDER BY e.id DESC LIMIT ?", (u, u, q_, q_, n))]
+
+    prj_sql = f"""SELECT p.id, p.name, COALESCE(p.description,'') AS description
                    FROM projects p JOIN project_members pm ON pm.project_id=p.id
                    WHERE pm.user_id=? AND COALESCE(p.archived,0)=0
-                     AND COALESCE(p.deleted_at,0)=0
-                     AND (p.name LIKE ? ESCAPE '\\' OR COALESCE(p.description,'') LIKE ? ESCAPE '\\')
-                   ORDER BY p.id DESC LIMIT ?""", (u, q_, q_, n)):
-        projects.append(dict(r))
-    concls = []
-    for r in q(f"""SELECT c.id, c.source_experiment_id AS experiment_id,
+                     AND COALESCE(p.deleted_at,0)=0 AND """
+    if prj_ids:
+        ph = ",".join("?" * len(prj_ids))
+        projects = _order_by_ids(q(prj_sql + f"p.id IN ({ph})", (u,) + tuple(prj_ids)),
+                                 prj_ids, n)
+    else:
+        projects = [dict(r) for r in q(
+            prj_sql + "(p.name LIKE ? ESCAPE '\\' OR COALESCE(p.description,'') LIKE ? ESCAPE '\\') "
+            "ORDER BY p.id DESC LIMIT ?", (u, q_, q_, n))]
+
+    con_sql = f"""SELECT c.id, c.source_experiment_id AS experiment_id,
                           c.title, COALESCE(c.body,'') AS body, e.title AS exp_title
                    FROM conclusions c JOIN experiments e ON e.id=c.source_experiment_id
-                   WHERE {_accessible_exp_sql('e')} AND COALESCE(e.deleted_at,0)=0
-                     AND (c.title LIKE ? ESCAPE '\\' OR COALESCE(c.body,'') LIKE ? ESCAPE '\\')
-                   ORDER BY c.id DESC LIMIT ?""", (u, u, q_, q_, n)):
-        concls.append(dict(r))
+                   WHERE {_accessible_exp_sql('e')} AND COALESCE(e.deleted_at,0)=0 AND """
+    if con_ids:
+        ph = ",".join("?" * len(con_ids))
+        concls = _order_by_ids(q(con_sql + f"c.id IN ({ph})", (u, u) + tuple(con_ids)),
+                               con_ids, n)
+    else:
+        concls = [dict(r) for r in q(
+            con_sql + "(c.title LIKE ? ESCAPE '\\' OR COALESCE(c.body,'') LIKE ? ESCAPE '\\') "
+            "ORDER BY c.id DESC LIMIT ?", (u, u, q_, q_, n))]
+
     runs = []
     for r in q(f"""SELECT r.id, r.status, r.experiment_id, e.title AS exp_title
                    FROM runs r JOIN experiments e ON e.id=r.experiment_id
