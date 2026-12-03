@@ -200,8 +200,27 @@ def server_alive(timeout=1.5):
         return False
 
 
-def ensure_server(quiet=False):
-    """服务没起就在后台拉起来，等它可用。"""
+def _gunicorn_cmd():
+    """A8：生产模式用 gunicorn；没装就返回 None，交给调用方回退。"""
+    import importlib.util
+    if not importlib.util.find_spec("gunicorn"):
+        return None
+    workers = os.environ.get("REKIT_GUNICORN_WORKERS") or "4"
+    threads = os.environ.get("REKIT_GUNICORN_THREADS") or "8"
+    klass = os.environ.get("REKIT_GUNICORN_WORKER_CLASS") or "gthread"
+    cmd = [sys.executable, "-m", "gunicorn", "-w", str(workers),
+           "-k", str(klass), "--threads", str(threads), "--timeout", "120",
+           "--access-logfile", "-", "-b", f"{HOST}:{PORT}"]
+    if SCHEME == "https":
+        cert = os.path.join(ROOT, "data", "certs", "local-cert.pem")
+        key = os.path.join(ROOT, "data", "certs", "local-key.pem")
+        if os.path.exists(cert) and os.path.exists(key):
+            cmd += ["--certfile", cert, "--keyfile", key]
+    return cmd + ["app:app"]
+
+
+def ensure_server(quiet=False, prod=False):
+    """服务没起就在后台拉起来，等它可用。prod=True 优先用 gunicorn（REKIT_ROLE=web）。"""
     if server_alive():
         return True
     if not quiet:
@@ -209,10 +228,17 @@ def ensure_server(quiet=False):
     os.makedirs(os.path.join(ROOT, "data"), exist_ok=True)
     log = open(SERVER_LOG, "a", buffering=1)
     env = dict(os.environ, PORT=str(PORT))
+    cmd = [sys.executable, os.path.join(ROOT, "app.py")]
+    if prod:
+        gcmd = _gunicorn_cmd()
+        if gcmd:
+            cmd = gcmd
+            env["REKIT_ROLE"] = "web"     # 执行与巡检交给 python -m core.execution.daemon
+        elif not quiet:
+            hint("未安装 gunicorn，已回退到单进程模式（pip install gunicorn 后可用 --prod）")
     try:
         p = subprocess.Popen(
-            [sys.executable, os.path.join(ROOT, "app.py")],
-            cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
+            cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL, start_new_session=True, env=env,
         )
         with open(SERVER_PID, "w") as f:
@@ -438,6 +464,20 @@ def _check_dependencies(fix=False):
             err("依赖安装失败，请手动执行上面的命令")
 
 
+def cmd_worker(args):
+    """独立执行器：轮询 pending run，靠租约保证同一 run 只被一个进程执行。"""
+    from core.execution import worker as executor
+    title("执行器")
+    say(f"owner = {executor.owner_id()}")
+    say(f"轮询间隔 = {getattr(args, 'poll', 5.0)}s（Ctrl-C 退出）")
+    executor.Executor(poll=getattr(args, "poll", 5.0)).start()
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        say("已停止")
+
+
 def cmd_doctor(args):
     title("环境体检")
     _check_dependencies(fix=getattr(args, "fix", False))
@@ -623,7 +663,7 @@ def _wait_job(eid, kind, label, timeout=300):
 
 def cmd_plan(args):
     ensure_server()
-    d = exp_or_die(args.id)
+    exp_or_die(args.id)
     api("POST", f"/api/experiments/{args.id}/plan", {"feedback": args.feedback or ""})
     p = _wait_job(args.id, "plan", "生成方案")
     say()
@@ -1078,9 +1118,10 @@ def cmd_host_test(args):
 
 def cmd_server(args):
     act = getattr(args, "server_cmd", None) or "status"
+    prod = bool(getattr(args, "prod", False))
 
     if act == "start":
-        ensure_server()
+        ensure_server(prod=prod)
         return
     if act == "stop":
         stop_server()
@@ -1089,7 +1130,7 @@ def cmd_server(args):
         say(c("重启服务", C.B))
         stop_server()
         time.sleep(0.6)
-        ensure_server()
+        ensure_server(prod=prod)
         return
     if act == "logs":
         if not os.path.exists(SERVER_LOG):
@@ -1417,6 +1458,10 @@ def build_parser():
     sp = sub.add_parser("doctor", help="体检：依赖、服务、大模型、服务器")
     sp.add_argument("--fix", action="store_true", help="自动安装缺失的 Python 依赖")
     sp.set_defaults(fn=cmd_doctor)
+
+    sp = sub.add_parser("worker", help="独立执行器：只跑 pending 队列（REKIT_ROLE=worker）")
+    sp.add_argument("--poll", type=float, default=5.0, help="轮询间隔秒（默认 5）")
+    sp.set_defaults(fn=cmd_worker)
     sub.add_parser("list", help="实验列表").set_defaults(fn=cmd_list)
 
     sp = sub.add_parser("show", help="查看实验详情")
@@ -1502,7 +1547,10 @@ def build_parser():
     ssub = sp.add_subparsers(dest="server_cmd")
     sp.set_defaults(fn=cmd_server)
     ssub.add_parser("status", help="查看状态").set_defaults(fn=cmd_server)
-    ssub.add_parser("start", help="启动").set_defaults(fn=cmd_server)
+    sp_start = ssub.add_parser("start", help="启动")
+    sp_start.add_argument("--prod", action="store_true",
+                          help="用 gunicorn 多进程启动（需 pip install gunicorn）")
+    sp_start.set_defaults(fn=cmd_server)
     ssub.add_parser("stop", help="停止").set_defaults(fn=cmd_server)
     ssub.add_parser("restart", help="重启").set_defaults(fn=cmd_server)
     sl = ssub.add_parser("logs", help="看服务日志")

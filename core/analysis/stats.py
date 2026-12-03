@@ -86,11 +86,17 @@ def _mann_whitney_u(a, b):
 
 
 def metric_values(metric_name, runs, aggregate="last"):
-    """从多个 run 的 metrics_json 中取某指标的代表值。"""
+    """从多个 run 的 metrics_json 中取某指标的代表值。
+
+    兼容两种落库格式：
+    - 时序点：``{"name": "x", "value": 0.9}``（历史格式 / 测试构造）
+    - 汇总态：``{"name": "x", "last": 0.9, "best": 0.88}``（run 结束后由 db 写回，
+      线上数据的实际格式）——缺 ``value`` 时回落到 ``last``，不让统计链路在真实数据上取空。
+    """
+    import json
     vals = []
     for r in runs:
         try:
-            import json
             data = json.loads(r.get("metrics_json") or "[]")
         except Exception:
             continue
@@ -99,7 +105,18 @@ def metric_values(metric_name, runs, aggregate="last"):
         series = [m for m in data if isinstance(m, dict) and m.get("name") == metric_name]
         if not series:
             continue
-        nums = [float(m["value"]) for m in series if m.get("value") is not None]
+        if aggregate == "best":
+            bests = [m.get("best") for m in series if m.get("best") is not None]
+            if bests:
+                vals.append(max(bests) if _higher_better(metric_name) else min(bests))
+                continue
+        nums = []
+        for m in series:
+            v = m.get("value")
+            if v is None:
+                v = m.get("last")
+            if v is not None:
+                nums.append(float(v))
         if not nums:
             continue
         if aggregate == "best":
@@ -276,9 +293,15 @@ def power_report(n, sd, effect=None, alpha=0.05, power=0.8):
     return out
 
 
-def experiment_stats(eid, aggregate="last"):
-    """某实验所有完成 run 的各指标汇总。"""
-    runs = [r for r in db.list_runs(eid) if r.get("status") == "finished"]
+def experiment_stats(eid, aggregate="last", runs=None):
+    """某实验所有完成 run 的各指标汇总。
+
+    `runs` 可显式传入（报告导出时只统计可比子集），不传则取该实验全部已完成 run。
+    """
+    if runs is None:
+        runs = [r for r in db.list_runs(eid) if r.get("status") == "finished"]
+    else:
+        runs = [r for r in runs if r.get("status") == "finished"]
     names = set()
     for r in runs:
         try:

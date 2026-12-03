@@ -55,7 +55,7 @@
     <details class="action-more">
       <summary class="btn sm">更多</summary>
       <div class="action-more-menu">
-        <a class="action-item" id="btn-observe" href="{{ url_for('observe_page', token=observe_token) }}" title="快速只读分享链接，7 天有效">只读观察</a>
+        <a class="action-item" id="btn-observe" href="{{ url_for('pages.observe_page', token=observe_token) }}" title="快速只读分享链接，7 天有效">只读观察</a>
         <a class="action-item" id="btn-review" href="/review/new?exp={{ exp.id }}" target="_blank"
            title="请好友看判据 / 统计 / 复现，意见会写进报告">请好友复核…</a>
         <button class="action-item" id="btn-share-settings" title="设置带密码/有效期/批注的分享链接">分享设置…</button>
@@ -65,12 +65,16 @@
       </div>
     </details>
     <button class="btn sm btn-primary-action" id="btn-run">运行实验</button>
+    <button class="btn ghost sm" id="btn-exec-target"
+            title="这次运行落在哪台机器，点一下可以临时切换">跑在本机</button>
     <label class="tiny faint" style="margin-left:8px;display:inline-flex;align-items:center;gap:4px"
            title="全局并发到上限时排队，有空位会自动启动">
       <input type="checkbox" id="run-queue-toggle"> 排队运行
     </label>
   </div>
 </div>
+
+<div id="precheck-box" class="precheck-box" style="display:none" role="status" aria-live="polite"></div>
 
 <div id="run-queue" class="run-queue" style="display:none"></div>
 
@@ -105,10 +109,11 @@
   <details class="stage-more">
     <summary>证据与设置 ▾</summary>
     <div class="stage-more-menu">
-      <button type="button" class="stage-link" data-panel="trust"><span>05</span>AI 可信</button>
+      <button type="button" class="stage-link" data-panel="hypotheses"><span>05</span>假设台账</button>
       <button type="button" class="stage-link" data-panel="criteria"><span>06</span>预注册判据</button>
-      <button type="button" class="stage-link" data-panel="audit"><span>07</span>过程审计</button>
-      <button type="button" class="stage-link" data-panel="usage"><span>08</span>成本与复现</button>
+      <button type="button" class="stage-link" data-panel="trust"><span>07</span>AI 可信</button>
+      <button type="button" class="stage-link" data-panel="audit"><span>08</span>过程审计</button>
+      <button type="button" class="stage-link" data-panel="usage"><span>09</span>成本与复现</button>
     </div>
   </details>
 </nav>
@@ -116,8 +121,9 @@
 <div class="work-toolbar">
   <span class="tiny faint">主线四步直接看；证据、判据、审计、成本点右侧按钮弹出查看。</span>
   <div class="work-toolbar-actions">
-    <button class="btn ghost sm" data-panel="trust" title="AI 每条输出的可信分级与依据">AI 可信</button>
+    <button class="btn ghost sm" data-panel="hypotheses" title="这条假设被支持了吗">假设台账</button>
     <button class="btn ghost sm" data-panel="criteria" title="先锁定的通过标准">预注册判据</button>
+    <button class="btn ghost sm" data-panel="trust" title="AI 每条输出的可信分级与依据">AI 可信</button>
     <button class="btn ghost sm" data-panel="audit" title="关键动作的时间线记录">过程审计</button>
     <button class="btn ghost sm" data-panel="usage" title="模型调用成本与复现环境">成本与复现</button>
     <button class="btn ghost sm" id="btn-expand-all">展开主流程</button>
@@ -190,7 +196,50 @@
       <div class="work-body" data-work-body="code" style="display:none">
         <div class="section-intro card-pad" style="padding-top:0">代码与运行前快照绑定；修改后记得保存，谱系里可回溯每一次运行。</div>
         <div id="code-body" data-i18n-raw></div>
-        <div id="lineage-panel" class="lineage-panel"></div>
+        <div id="lineage-panel" class="lineage-panel">
+          <div id="lineage-graph" class="lineage-graph"></div>
+          <div id="lineage-git"></div>
+        </div>
+        <div id="batch-panel" class="lineage-panel batch-panel">
+          <div class="lp-head">
+            <span class="lp-title">参数网格批量运行</span>
+            <span class="tiny faint">一次提交多组参数，串行跑完自动汇总对比</span>
+          </div>
+          <textarea id="batch-matrix" class="batch-matrix" rows="3"
+                    placeholder='{"lr": ["1e-3", "1e-4"], "batch_size": [32, 64]}'></textarea>
+          <div class="batch-actions">
+            <button class="btn sm" id="btn-batch-run">提交批量运行</button>
+            <span class="tiny faint">最多 24 组；参数按 REKIT_PARAM_&lt;KEY&gt; 注入运行环境</span>
+          </div>
+          <div id="batch-list" class="batch-list"></div>
+          <!-- N5 步骤流水线：预处理 → 训练 → 评测这类有依赖的链路（最多 5 步） -->
+          <details id="pipeline-panel" class="pipeline-panel" style="margin-top:10px">
+            <summary class="plan-label" style="cursor:pointer">步骤流水线（run 依赖）</summary>
+            <textarea id="pipeline-steps" class="batch-matrix" rows="4"
+                      placeholder='[{"name":"prepare","entry":"prepare.py"},{"name":"train","entry":"train.py","depends_on":["prepare"]},{"name":"eval","entry":"eval.py","depends_on":["train"]}]'></textarea>
+            <div class="batch-actions">
+              <button class="btn sm" id="btn-pipeline-run">提交流水线</button>
+              <span class="tiny faint">缺 depends_on 时按输入顺序串起来；前一步失败，后面标「跳过」且不产生 run</span>
+            </div>
+          </details>
+          <!-- N4 参数敏感性：哪个参数在起作用、下一轮往哪收缩（只给建议，不自动提交） -->
+          <div id="sensitivity-panel" class="sensitivity-panel">
+            <div class="lp-head">
+              <span class="lp-title">参数敏感性</span>
+              <span class="tiny faint">相关性，不是因果；样本 ≥ 6 组才给建议</span>
+              <button class="btn ghost sm" id="btn-sensitivity">分析</button>
+            </div>
+            <div id="sensitivity-body"><div class="tiny faint">点「分析」看哪个参数在起作用。</div></div>
+          </div>
+        </div>
+        <div id="artifacts-panel" class="lineage-panel artifacts-panel">
+          <div class="lp-head">
+            <span class="lp-title">产物</span>
+            <span class="tiny faint">run 结束后自动登记远端输出目录里的模型 / 图表 / 数据</span>
+            <button class="btn ghost sm" id="btn-artifact-rescan">重新扫描</button>
+          </div>
+          <div id="artifact-list" class="artifact-list"><div class="tiny faint">暂无产物</div></div>
+        </div>
       </div>
     </section>
 
@@ -202,6 +251,8 @@
           <button class="btn ghost sm" id="btn-summarize" style="display:none">重新总结</button>
           <button class="btn ghost sm" id="btn-review" style="display:none">AI 自审</button>
           <button class="btn ghost sm" id="btn-save-conclusion" style="display:none">存为结论卡</button>
+          <a class="btn ghost sm" id="btn-export-runs" href="/api/experiments/{{ exp.id }}/runs.csv"
+             title="每个 run 的状态、参数、数据版本、退出码与耗时">run 清单 CSV</a>
           <button class="btn ghost sm" id="btn-export" style="display:none">导出 Markdown</button>
           <button class="btn ghost sm" id="btn-export-docx" style="display:none">导出 Word</button>
           <a class="btn ghost sm" id="btn-export-pdf" style="display:none" target="_blank">打印 / PDF</a>
@@ -214,6 +265,16 @@
         <div id="summary-body" data-i18n-raw></div>
         <div id="review-body"></div>
         <div id="stats-compare" class="stats-compare"></div>
+        <!-- N8 成本-收益：本实验花了多少、值不值（只展示，不参与判定） -->
+        <div id="cost-line" class="cost-line"></div>
+        <div class="paper-kit" id="paper-kit">
+          <div class="pk-head">
+            <b>论文素材包</b>
+            <span class="tiny faint">分节 tex + 主表 + 图源 + 复现脚本 + 自查清单</span>
+            <button type="button" class="btn sm" id="pk-download">生成并下载 ZIP</button>
+          </div>
+          <div id="pk-checklist" class="pk-checklist"></div>
+        </div>
       </div>
     </section>
 
@@ -245,6 +306,20 @@
         </div>
         <div id="gpu-box" style="display:none;margin-bottom:12px"></div>
         <div class="charts" id="charts"></div>
+        <div class="overlay-bar" id="overlay-bar">
+          <button type="button" class="btn ghost sm" id="overlay-toggle"
+                  title="把本实验历次 run 的同一指标画在一张图上，颜色区分 run">叠加历史 run</button>
+          <select id="overlay-x" class="log-tool" title="横轴：训练步或墙钟时间" aria-label="叠加图横轴">
+            <option value="step">按 step</option>
+            <option value="wall">按时间(秒)</option>
+          </select>
+          <label class="tiny faint ov-diff" title="末值差异小于 0.5% 的曲线会折叠，只留两条">
+            <input type="checkbox" id="overlay-diff"> 只看差异明显
+          </label>
+          <span class="tiny faint" id="overlay-hint"></span>
+        </div>
+        <div class="charts" id="charts-overlay"></div>
+        <div class="ov-cmp" id="ov-compare" style="display:none"></div>
         <div class="mon-export">
           <span class="tiny faint">导出指标</span>
           <a class="btn ghost sm" href="/api/experiments/{{ exp.id }}/metrics-wide.csv"
@@ -303,6 +378,43 @@
         </div>
       </section>
 
+      <!-- N1 假设台账：模板里的假设变成一行一条，跑完给「建议判定」，采纳才落 final -->
+      <section class="card work-card" id="hypotheses-card" data-work-card="hypotheses" hidden>
+        <div class="sec-head">
+          <div class="sec-title"><span class="sec-num">05</span>假设台账</div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <span class="eyebrow" id="hyp-summary"></span>
+            <button class="btn sm" id="btn-add-hypothesis">新增假设</button>
+            <button class="work-toggle" data-work-toggle="hypotheses" aria-expanded="false">查看 →</button>
+          </div>
+        </div>
+        <div class="work-preview" id="preview-hypotheses"></div>
+        <div class="work-body" data-work-body="hypotheses" style="display:none">
+          <div class="section-intro card-pad" style="padding-top:0">每条假设绑定一个指标与方向；跑完只给「建议判定」，采纳或改判才写进审计。</div>
+          <div id="hypotheses-body"></div>
+          <div id="hypothesis-form" class="card-pad" style="display:none;border-top:1px solid var(--line)">
+            <div class="tiny faint" style="margin-bottom:6px">新增一条假设</div>
+            <input id="hyp-text" maxlength="200" placeholder="例：改进方法在 val/acc 上较对照 run 提升 ≥ 2pp"
+                   style="width:100%;margin-bottom:6px">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+              <input id="hyp-metric" maxlength="40" placeholder="指标名，如 val/acc" style="width:150px">
+              <select id="hyp-direction" style="width:96px">
+                <option value="higher">越高越好</option>
+                <option value="lower">越低越好</option>
+              </select>
+              <select id="hyp-compare" style="width:132px">
+                <option value="threshold">对比阈值</option>
+                <option value="baseline">对比对照 run</option>
+              </select>
+              <input id="hyp-threshold" placeholder="阈值（对比阈值时必填）" style="width:180px">
+              <button class="btn sm" id="btn-save-hypothesis">保存</button>
+              <button class="btn ghost sm" id="btn-cancel-hypothesis">取消</button>
+            </div>
+            <div class="tiny faint" id="hyp-form-tip" style="margin-top:6px"></div>
+          </div>
+        </div>
+      </section>
+
       <!-- 6 预注册判据 -->
       <section class="card work-card" id="criteria-card" data-work-card="criteria" hidden>
         <div class="sec-head">
@@ -332,6 +444,15 @@
         <div class="work-preview" id="preview-audit"></div>
         <div class="work-body" data-work-body="audit" style="display:none">
           <div class="section-intro card-pad" style="padding-top:0">关键动作按时间顺序记录，可回溯到阶段、操作与结果。</div>
+          <div class="card-pad" style="padding-top:0">
+            <textarea id="note-body" rows="2" maxlength="2000"
+                      placeholder="记一条批注：这个 run 为什么这样调、下一步打算做什么…（会进审计轨迹）"
+                      style="width:100%;resize:vertical"></textarea>
+            <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
+              <button class="btn ghost sm" id="btn-note">添加批注</button>
+              <span class="tiny faint">批注会绑定当前 run，并随审计轨迹出现在报告附录</span>
+            </div>
+          </div>
           <div id="audit-body"></div>
         </div>
       </section>
@@ -387,6 +508,7 @@
 window.__EXP__ = {{ boot | tojson }};
 window.__HOSTS__ = {{ hosts | tojson }};
 window.__LLM_OK__ = {{ 'true' if llm_ok else 'false' }};
+window.__EXP_ROLE__ = {{ (perm.get('role') or '') | tojson }};
 </script>
 <script>
 (function () {

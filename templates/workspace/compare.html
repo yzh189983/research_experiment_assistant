@@ -71,10 +71,19 @@
       </div>
       <div class="cmp-check-vals">
         {% for k, v in c.detail.items() %}
-        <span><em>{{ ('#' ~ k) if k.isdigit() else k }}</em> {{ v or '—' }}</span>
+        <span><em>{{ ('#' ~ k) if k.isdigit() else k }}</em> {{ v or '—' }}
+          {# A2：别让人对着两串 hash 干瞪眼，能跳的都给个入口 #}
+          {% if k.isdigit() and c.key == 'git_sha' and c.unchecked == False and not c.ok %}
+          <a class="tiny" href="/exp/{{ k }}#lineage-panel" title="打开该实验的快照谱系，可直接 Diff 两个 commit">对比快照 ↗</a>
+          {% elif k.isdigit() and c.key == 'runs' %}
+          <a class="tiny" href="/exp/{{ k }}#lineage-panel">看 run ↗</a>
+          {% endif %}
+        </span>
         {% endfor %}
       </div>
-      {% if c.note %}<p class="cmp-check-note">{{ c.note }}</p>{% endif %}
+      {% if c.note %}<p class="cmp-check-note">{{ c.note }}
+        {% if c.key == 'dataset' and not c.ok %}<a class="tiny" href="/knowledge">数据集版本对比 ↗</a>{% endif %}
+      </p>{% endif %}
     </div>
     {% endfor %}
   </div>

@@ -273,6 +273,7 @@ document.getElementById('btn-batch-create').onclick = async () => {
         params: params,
         // F21：模板占位符先填空表单；参数矩阵里同名键逐组覆盖
         template_params: collectTemplateParams(),
+        ...execTargetPayload(),
         title_prefix: document.getElementById('batch-prefix').value.trim(),
       }
     });
@@ -302,6 +303,75 @@ function cmpValue(row, name) {
   if (!m) return null;
   const v = m.mean != null ? m.mean : m.last;
   return (v == null || !Number.isFinite(Number(v))) ? null : Number(v);
+}
+
+/* ---------- A4：散点（两个指标） + 平行坐标（多维） ---------- */
+function cmpScatterSvg(rows, xName, yName, tops) {
+  const pts = (rows || []).map(r => ({ r, x: cmpValue(r, xName), y: cmpValue(r, yName) }))
+    .filter(p => p.x != null && p.y != null);
+  if (pts.length < 2) return '';
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs);
+  const y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const W = 420, H = 190, pad = { l: 44, r: 12, t: 12, b: 30 };
+  const px = v => pad.l + ((v - x0) / ((x1 - x0) || 1)) * (W - pad.l - pad.r);
+  const py = v => pad.t + (1 - (v - y0) / ((y1 - y0) || 1)) * (H - pad.t - pad.b);
+  const dots = pts.map(p => {
+    const top = tops.indexOf(p.r.id) >= 0;
+    return `<circle cx="${px(p.x).toFixed(1)}" cy="${py(p.y).toFixed(1)}" r="${top ? 5 : 3.4}"
+        fill="${top ? '#0F5F46' : '#8AA79B'}" fill-opacity="${top ? 0.95 : 0.6}"
+        stroke="${top ? '#0F5F46' : 'none'}" stroke-width="1">
+        <title>${esc(p.r.title)}：${esc(xName)}=${esc(p.x)} / ${esc(yName)}=${esc(p.y)}</title></circle>`;
+  }).join('');
+  return `<figure class="cmp-chart">
+    <figcaption class="tiny faint">散点：横轴 ${esc(xName)} · 纵轴 ${esc(yName)}（深色为 Top-3，悬停看实验名）</figcaption>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="指标散点图">
+      <line x1="${pad.l}" y1="${H - pad.b}" x2="${W - pad.r}" y2="${H - pad.b}" stroke="#E9E7DE"/>
+      <line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${H - pad.b}" stroke="#E9E7DE"/>
+      <text x="${pad.l}" y="${H - 8}" font-size="9" fill="#7A7A72">${esc(x0.toFixed(3))}</text>
+      <text x="${W - pad.r}" y="${H - 8}" font-size="9" fill="#7A7A72" text-anchor="end">${esc(x1.toFixed(3))}</text>
+      <text x="${pad.l - 4}" y="${H - pad.b}" font-size="9" fill="#7A7A72" text-anchor="end">${esc(y0.toFixed(3))}</text>
+      <text x="${pad.l - 4}" y="${pad.t + 8}" font-size="9" fill="#7A7A72" text-anchor="end">${esc(y1.toFixed(3))}</text>
+      ${dots}
+    </svg>
+  </figure>`;
+}
+
+function cmpParallelSvg(rows, names, tops) {
+  const dims = (names || []).slice(0, 5);
+  if (dims.length < 2 || (rows || []).length < 2) return '';
+  const W = 420, H = 170, pad = { l: 8, r: 8, t: 14, b: 22 };
+  const ranges = dims.map(n => {
+    const vs = (rows || []).map(r => cmpValue(r, n)).filter(v => v != null);
+    return { n, lo: Math.min(...vs), hi: Math.max(...vs), any: vs.length };
+  }).filter(d => d.any);
+  if (ranges.length < 2) return '';
+  const stepX = (W - pad.l - pad.r) / (ranges.length - 1);
+  const posX = i => pad.l + i * stepX;
+  const posY = (i, v) => {
+    const d = ranges[i];
+    const t = (v - d.lo) / ((d.hi - d.lo) || 1);
+    return pad.t + (1 - t) * (H - pad.t - pad.b);
+  };
+  const axis = ranges.map((d, i) => {
+    const x = posX(i);
+    const label = `<text x="${x}" y="${H - 6}" font-size="9" fill="#7A7A72"
+        text-anchor="${i === 0 ? 'start' : (i === ranges.length - 1 ? 'end' : 'middle')}">${esc(d.n)}</text>`;
+    return `<line x1="${x}" y1="${pad.t}" x2="${x}" y2="${H - pad.b}" stroke="#E9E7DE"/>${label}`;
+  }).join('');
+  const lines = (rows || []).map(r => {
+    const vals = ranges.map((d, i) => ({ i, v: cmpValue(r, d.n) })).filter(o => o.v != null);
+    if (vals.length < 2) return '';
+    const top = tops.indexOf(r.id) >= 0;
+    const d = vals.map((o, k) => `${k ? 'L' : 'M'}${posX(o.i).toFixed(1)},${posY(o.i, o.v).toFixed(1)}`).join(' ');
+    return `<path d="${d}" fill="none" stroke="${top ? '#0F5F46' : '#B9C7C0'}"
+      stroke-width="${top ? 1.8 : 1.1}" stroke-opacity="${top ? 0.95 : 0.8}">
+      <title>${esc(r.title)}</title></path>`;
+  }).join('');
+  return `<figure class="cmp-chart">
+    <figcaption class="tiny faint">平行坐标：每根竖轴一个指标（各自归一化），一条线一个实验；深色为 Top-3</figcaption>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="多指标平行坐标图">${axis}${lines}</svg>
+  </figure>`;
 }
 
 function cmpTopIds() {
@@ -353,8 +423,27 @@ function renderCompare() {
       <td>${Object.keys(r.params || {}).length ? `<button class="btn ghost sm cmp-reuse" data-eid="${r.id}">复用组合</button>` : ''}</td>
     </tr>`;
   }).join('');
+  // A2：批量对比同样过可比性门禁——不可比时不假装「最优组」有意义
+  const comp = cmpData.comparability || {};
+  const bad = comp.level === 'blocker';
+  const factors = (comp.factors || []).filter(f => !f.ok && f.severity !== 'info');
+  const compHtml = (comp.level === 'blocker' || comp.level === 'warn')
+    ? `<div class="dv-warn" role="status" style="margin:0 0 10px">
+         <b>${bad ? '⚠ 这些实验不可直接比较' : '⚠ 可比性有保留'}</b>
+         ${cmpData.blocked_reason ? `<div class="tiny">${esc(cmpData.blocked_reason)}</div>` : ''}
+         ${factors.slice(0, 6).map(f => `<div class="tiny">${esc(f.label)}：${esc(f.why || '')}
+           <span class="faint">→ ${esc(f.suggestion || '')}</span></div>`).join('')}
+         ${bad ? '<div class="tiny faint">表格与排名照常展示，但不做显著性结论：不可比的数字排名只会误导。</div>' : ''}
+       </div>`
+    : '';
+  // A4：表格之外再给两个能看清「分布 / 多维权衡」的视图
+  const xSel = document.getElementById('cmp-xmetric');
+  const xName = (xSel && xSel.value) || names.find(n => n !== target) || target;
+  const chartsHtml = names.length >= 2
+    ? `<div class="cmp-charts">${cmpScatterSvg(visible, xName, target, tops)}${cmpParallelSvg(visible, names, tops)}</div>`
+    : '';
   body.innerHTML = names.length || rows.length
-    ? `<table class="mt"><thead>${head}</thead><tbody>${rows}</tbody></table>`
+    ? `${compHtml}${chartsHtml}<table class="mt"><thead>${head}</thead><tbody>${rows}</tbody></table>`
     : '<div class="empty">这些实验还没有可比对的指标，先运行几次再看。</div>';
   body.querySelectorAll('.cmp-reuse').forEach(btn => {
     btn.onclick = async () => {
@@ -414,18 +503,39 @@ if (btnCompare) btnCompare.onclick = async () => {
     cmpData = d;
     const names = d.metric_names || [];
     document.getElementById('cmp-metric').innerHTML = names.map(n => `<option>${esc(n)}</option>`).join('');
+    const xSel = document.getElementById('cmp-xmetric');
+    if (xSel) {
+      xSel.innerHTML = names.map(n => `<option>${esc(n)}</option>`).join('');
+      if (names.length > 1) xSel.value = names[1];
+    }
     cmpTools.style.display = names.length ? 'flex' : 'none';
     renderCompare();
   } catch (e) { body.innerHTML = `<div class="empty" style="color:var(--err)">${esc(e.message)}</div>`; }
 };
-['cmp-metric', 'cmp-dir'].forEach(id => {
-  document.getElementById(id).addEventListener('change', () => { if (cmpData) renderCompare(); });
+['cmp-metric', 'cmp-dir', 'cmp-xmetric'].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener('change', () => { if (cmpData) renderCompare(); });
 });
 document.getElementById('cmp-top3').onclick = () => {
   cmpTopOnly = !cmpTopOnly;
   document.getElementById('cmp-top3').classList.toggle('active', cmpTopOnly);
   renderCompare();
 };
+// U9：对比图导出（不新增模板节点，直接挂到工具栏）
+if (cmpTools && !document.getElementById('cmp-export')) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'btn sm quiet';
+  b.id = 'cmp-export';
+  b.textContent = '导出图';
+  b.title = '把当前对比图存成 PNG';
+  b.onclick = () => {
+    const cv = document.querySelector('#cmp-body canvas');
+    if (cv && typeof exportCanvasPng === 'function') exportCanvasPng(cv, 'compare');
+    else toast('当前没有可导出的图', true);
+  };
+  cmpTools.appendChild(b);
+}
 function closeCompare() {
   cmpModal.style.display = 'none';
   // 打开它的按钮可能已随勾选状态隐藏，退回焦到仍然可见的那个
@@ -471,7 +581,8 @@ document.getElementById('btn-create').onclick = async () => {
       method: 'POST',
       body: { title, innovation, template_id: templateSel.value,
               project_id: Number(projectSel.value) || 0,
-              template_params: collectTemplateParams() }
+              template_params: collectTemplateParams(),
+              ...execTargetPayload() }
     });
     if (baselineFiles.length) {
       btn.textContent = '上传 baseline…';
@@ -638,6 +749,7 @@ document.getElementById('btn-create').onclick = async () => {
         <div class="home-exp-top">
           <span class="home-exp-icon" data-i18n-raw>${esc(String(e.title || '·').slice(0, 1))}</span>
           <span class="badge ${esc(e.status_cls || 'idle')}"><i class="dot"></i>${esc(e.status_label || e.status)}</span>
+          ${e.exec_target === 'local' ? '<span class="badge" title="跑在部署本应用的这台机器上">本机</span>' : ''}
         </div>
         <b data-i18n-raw>${esc(e.title)}</b>
         <small>No. ${String(e.id).padStart(3, '0')} · ${e.run_count || 0} <span data-i18n="common.runs">次运行</span> · ${esc(e.project_role || '')}</small>
@@ -763,4 +875,41 @@ document.getElementById('btn-create').onclick = async () => {
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && document.body.classList.contains('pick-mode')) exit();
   });
+})();
+
+/* ---------- 创建实验：选「跑在哪」（本机 / 服务器） ---------- */
+function execTargetPayload() {
+  const local = document.getElementById('exec-local');
+  const hostSel = document.getElementById('exec-host');
+  if (local && local.checked) return { exec_target: 'local' };
+  return { exec_target: 'ssh',
+           default_host_id: (hostSel && hostSel.value) ? Number(hostSel.value) : 0 };
+}
+
+(function initExecTarget() {
+  const local = document.getElementById('exec-local');
+  const ssh = document.getElementById('exec-ssh');
+  const hostSel = document.getElementById('exec-host');
+  const tip = document.getElementById('exec-tip');
+  if (!local || !ssh || !hostSel) return;
+  const hasSsh = hostSel.options.length > 0;
+  if (!hasSsh) {
+    // 一台服务器都没配：默认本机，别让新用户卡在选择上
+    local.checked = true;
+    ssh.disabled = true;
+  } else {
+    ssh.checked = true;
+  }
+  const sync = () => {
+    const isLocal = local.checked;
+    hostSel.disabled = isLocal || !hasSsh;
+    tip.textContent = isLocal
+      ? '在本机直接运行，不用配 SSH；适合调代码和小规模实验，之后可在实验页临时切到服务器。'
+      : (hasSsh ? '点运行时默认落到这台服务器，实验页可临时切换。'
+                : '还没有服务器，先选「本机」跑起来；需要 GPU 时再去「主机」页添加。');
+  };
+  local.addEventListener('change', sync);
+  ssh.addEventListener('change', sync);
+  hostSel.addEventListener('change', sync);
+  sync();
 })();

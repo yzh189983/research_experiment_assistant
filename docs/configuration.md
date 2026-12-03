@@ -132,6 +132,34 @@ Restart with `./rekit server restart`, verify with `./rekit server status`.
 ### What lives where
 
 - In the database: business data — experiments, runs, metrics, messages, ...
-- Under `data/`: avatars, generated code, secrets, config and certificates.
+- Under `data/`: avatars, generated code, secrets, config, certificates, and **local-run outputs** (`data/local-runs/u<uid>/`).
 
 So back up `data/` even after moving to an external database. Before switching, run `./rekit backup` to snapshot the current database and keys.
+
+---
+
+## 4. Where runs execute: this machine vs SSH hosts
+
+Every experiment has an execution target; both paths share the same deploy / log / metric pipeline.
+
+### Local (no server needed)
+
+- Each user gets an auto-created host row with `kind=local` (idempotent, visible on the Servers page, not deletable).
+- Jobs run on **the machine hosting this service** — not on the computer where your browser runs. CPU, RAM and disk come from that host.
+- Outputs are isolated per user: `data/local-runs/u<uid>/<experiment>/<run>/`.
+- No SSH required; the web terminal shows a fallback notice for local hosts (connect an SSH host for an interactive shell).
+- GPU price defaults to `0`, so the cost estimate only reports hours; set a price on the Servers page to see money.
+
+### SSH host
+
+- Add a host on the Servers page (address / port / auth / interpreter / workdir), then click "Test connection". See [deployment.md](deployment.md).
+- Each run records the git commit, `pip freeze` and `nvidia-smi` for reproducibility and artifact traceability.
+
+### Choosing and switching
+
+| Situation | What to do |
+|---|---|
+| First try / CPU-only work | Pick "this machine" when creating the experiment |
+| Real GPU training | Pick an SSH host at creation; existing experiments can switch for one run via the badge at the top of the page |
+| Parameter grid on one experiment | The grid batch follows the experiment's target; no host picker for local experiments |
+| Change the default target | Switch via the badge and save, or recreate; stored as `experiments.exec_target` / `default_host_id` (migration v16; existing rows keep their SSH host) |

@@ -91,6 +91,18 @@
       </div>
     </div>
     {% if role == 'owner' %}
+    <div class="project-exports">
+      <a class="btn ghost sm" href="/api/projects/{{ project.id }}/audit?format=csv&days=30"
+         title="成员变更、权限调整、删除动作都在里面">项目审计 CSV（近 30 天）</a>
+    </div>
+    {% endif %}
+    {% if perms.can_manage %}
+    <div class="approvals-panel" id="command-approvals" hidden>
+      <div class="plan-label" style="margin-top:16px">待审批命令<span id="approvals-count" class="tiny faint"></span></div>
+      <div id="approvals-list" class="approvals-list"></div>
+    </div>
+    {% endif %}
+    {% if role == 'owner' %}
     <div class="project-edit-form">
       <div class="plan-label">项目设置</div>
       <div class="project-create-fields">
@@ -179,6 +191,51 @@
 
 <section class="card detail-panel" data-detail-panel="experiments" style="display:none">
   <div class="sec-head"><div class="sec-title" data-i18n="project.experiments">项目内实验</div><span class="eyebrow">{{ experiments|length }} <span data-i18n="common.items">项</span></span></div>
+  <!-- N2 组合矩阵：一屏看清每个实验的主指标、花费、判据达成与缺件 -->
+  <div class="card-pad" id="portfolio-box" hidden>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <div class="plan-label" style="margin:0">组合矩阵</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <select class="log-tool" id="portfolio-filter" aria-label="筛选实验">
+          <option value="all">全部</option>
+          <option value="unmet">未达标</option>
+          <option value="failed">有失败</option>
+          <option value="week">本周有更新</option>
+        </select>
+        <button class="btn ghost sm" id="btn-portfolio-reload">刷新</button>
+      </div>
+    </div>
+    <div class="tiny faint" id="portfolio-summary" style="margin:6px 0"></div>
+    <div style="overflow:auto">
+      <table class="grid-table" id="portfolio-table" style="width:100%;min-width:760px">
+        <thead><tr>
+          <th>实验</th><th data-sort="status">状态</th><th data-sort="primary_value">主指标</th>
+          <th data-sort="delta">Δ 对照</th><th data-sort="runs_total">run</th>
+          <th data-sort="criteria_hit">判据</th><th data-sort="hyp_supported">假设</th>
+          <th data-sort="conclusions">结论</th><th data-sort="cost">花费</th>
+          <th data-sort="cost_per_point">元/点</th><th data-sort="last_run_at">最近</th>
+        </tr></thead>
+        <tbody><tr><td colspan="11" class="tiny faint">加载中…</td></tr></tbody>
+      </table>
+    </div>
+    <div class="tiny faint" id="roi-box" style="margin-top:8px"></div>
+    <div class="tiny faint" style="margin-top:4px">「元/点」= 花费 ÷ 相对首个完成 run 的提升（百分点），仅供参考，不构成取舍依据。</div>
+  </div>
+  <!-- N3 失败聚类：同一类错误合成一行，可批量重排 / 标记忽略 / 看诊断 -->
+  <details class="card-pad" id="failure-clusters-box" style="margin-top:10px">
+    <summary class="plan-label" style="cursor:pointer;margin:0">失败聚类 <span class="tiny faint" id="fc-summary"></span></summary>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:8px 0">
+      <select class="log-tool" id="fc-days" aria-label="失败聚类时间范围">
+        <option value="7">近 7 天</option>
+        <option value="30" selected>近 30 天</option>
+        <option value="90">近 90 天</option>
+        <option value="0">全部</option>
+      </select>
+      <button class="btn ghost sm" id="btn-fc-reload">刷新</button>
+      <span class="tiny faint">同一错误只回答「还出现在哪」，不会自动修复。</span>
+    </div>
+    <div id="fc-list"><div class="tiny faint">展开后加载…</div></div>
+  </details>
   {% if experiments %}
   <div class="exp-list">
     {% for e in experiments %}
@@ -371,6 +428,21 @@
       <div class="side-empty">还没有结论卡。打开实验页，在总结里点「存为结论卡」即可沉淀。</div>
       {% endfor %}
     </div>
+    <!-- N7 跨实验合并：k≥2 个实验同一对比，固定效应加权；结果可一键写入结论 -->
+    <details id="meta-box" style="margin-top:14px">
+      <summary class="plan-label" style="cursor:pointer;margin:0">跨实验合并（meta）</summary>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:8px 0">
+        <input class="log-tool" id="meta-metric" placeholder="指标名（留空=最多见）" style="width:180px">
+        <select class="log-tool" id="meta-direction" aria-label="方向">
+          <option value="higher">越高越好</option>
+          <option value="lower">越低越好</option>
+        </select>
+        <button class="btn ghost sm" id="btn-meta-run">合并所选实验</button>
+        <span class="tiny faint">至少 2 个实验；A/B 都勾＝该实验前一半 run 作 A 组、后一半作 B 组。</span>
+      </div>
+      <div id="meta-groups"><div class="tiny faint">先到「实验」页签加载实验，再勾选参与合并的实验。</div></div>
+      <div id="meta-result"></div>
+    </details>
   </div>
 </section>
 

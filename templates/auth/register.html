@@ -36,7 +36,7 @@
     </div>
     <div class="auth-body">
       {% if error %}<div class="auth-error">{{ error }}</div>{% endif %}
-      <form method="post" action="{{ url_for('register_page', next=next) }}">
+      <form method="post" action="{{ url_for('pages.register_page', next=next) }}">
         <div class="auth-field">
           <label class="auth-label" for="u">用户名</label>
           <input class="auth-input" id="u" name="username" autocomplete="username" required autofocus minlength="2" maxlength="32">
@@ -57,7 +57,7 @@
         <button class="btn primary auth-submit" type="submit" data-i18n="auth.register">注册并进入</button>
       </form>
     </div>
-    <div class="auth-foot"><span data-i18n="auth.hasAccount">已有账号？</span><a href="{{ url_for('login_page') }}" data-i18n="auth.backToLogin">返回登录</a></div>
+    <div class="auth-foot"><span data-i18n="auth.hasAccount">已有账号？</span><a href="{{ url_for('pages.login_page') }}" data-i18n="auth.backToLogin">返回登录</a></div>
   </div>
 </main>
 <script src="{{ asset('js/i18n.js') }}"></script>

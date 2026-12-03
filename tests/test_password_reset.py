@@ -85,11 +85,11 @@ class TestMailConfig(unittest.TestCase):
         self.assertFalse(mail.is_enabled())
 
     def test_normalize_email_in_app(self):
-        import app
-        self.assertEqual(app._normalize_email("  A@B.COM "), "a@b.com")
-        self.assertEqual(app._normalize_email(""), "")
-        self.assertIsNone(app._normalize_email("bad"))
-        self.assertIsNone(app._normalize_email("@b.com"))
+        from web.deps import _normalize_email
+        self.assertEqual(_normalize_email("  A@B.COM "), "a@b.com")
+        self.assertEqual(_normalize_email(""), "")
+        self.assertIsNone(_normalize_email("bad"))
+        self.assertIsNone(_normalize_email("@b.com"))
 
     def test_mail_password_encrypted_at_rest(self):
         config.save_config({"mail": {"enabled": True, "host": "smtp.ex.com", "password": "s3cr3t"}})

@@ -247,7 +247,7 @@
       {% if error %}<div class="auth-error">{{ error }}</div>{% endif %}
       <input type="hidden" id="auth-next" value="{{ next or request.args.get('next', '') }}">
       <!-- 登录 -->
-      <form method="post" class="auth-pane {{ '' if mode == 'register' else 'on' }}" id="pane-login" action="{{ url_for('login_page', next=next) }}">
+      <form method="post" class="auth-pane {{ '' if mode == 'register' else 'on' }}" id="pane-login" action="{{ url_for('pages.login_page', next=next) }}">
         <input type="hidden" name="mode" value="login">
         <div class="auth-field">
           <label class="auth-label" for="u">用户名</label>
@@ -259,14 +259,14 @@
         </div>
         <div class="auth-row">
           <label><input type="checkbox" name="remember" value="1"> 记住我</label>
-          {% if password_reset_enabled %}<a href="{{ url_for('forgot_password_page') }}">忘记密码？</a>{% endif %}
+          {% if password_reset_enabled %}<a href="{{ url_for('pages.forgot_password_page') }}">忘记密码？</a>{% endif %}
         </div>
         <input type="hidden" name="next" value="{{ next }}">
         <button class="btn primary auth-submit" type="submit" data-i18n="auth.login">登录</button>
       </form>
       <!-- 注册 -->
       {% if can_register %}
-      <form method="post" class="auth-pane {{ 'on' if mode == 'register' else '' }}" id="pane-register" action="{{ url_for('login_page', next=next) }}">
+      <form method="post" class="auth-pane {{ 'on' if mode == 'register' else '' }}" id="pane-register" action="{{ url_for('pages.login_page', next=next) }}">
         <input type="hidden" name="mode" value="register">
         <div class="auth-field">
           <label class="auth-label" for="ru">用户名</label>

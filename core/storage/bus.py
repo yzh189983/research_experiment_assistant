@@ -3,7 +3,6 @@
 每个事件既进内存队列（低延迟推给当前订阅者），也落库到 stream_events（重启 /
 断线后按 id 补发）。内存 buffer 只作为热缓存，不再是唯一真相。
 """
-import json
 import logging
 import queue
 import threading

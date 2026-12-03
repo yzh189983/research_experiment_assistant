@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- macOS 常驻：执行器不监听端口，只跑队列与巡检。
+     路径按实际安装位置改（这里假设 /Users/你/rekit）。 -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.rekit.worker</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/YOU/rekit/.venv/bin/python</string>
+    <string>-m</string>
+    <string>core.execution.daemon</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/YOU/rekit</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>REKIT_ROOT</key><string>/Users/YOU/rekit</string>
+    <key>REKIT_ROLE</key><string>worker</string>
+    <key>REKIT_LOG_FORMAT</key><string>json</string>
+    <key>REKIT_MAX_ACTIVE_RUNS</key><string>2</string>
+    <key>REKIT_LEASE_PATROL_SEC</key><string>5</string>
+  </dict>
+
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key>
+  <string>/Users/YOU/rekit/data/logs/launchd-worker.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/YOU/rekit/data/logs/launchd-worker.err.log</string>
+</dict>
+</plist>

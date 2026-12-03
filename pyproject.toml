@@ -22,6 +22,7 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
+    "ruff>=0.6",
 ]
 # 外部数据库后端：仅当 data/config.json 的 storage.backend 配成对应值时才需要
 postgres = [
@@ -45,6 +46,20 @@ markers = [
     "slow: 需要真实服务或 SSH 的测试",
 ]
 
+# 只开「一定是 bug」的规则，先让 CI 有牙，再逐步加严
+[tool.ruff]
+target-version = "py39"
+line-length = 120
+extend-exclude = ["data", "tests", "deploy"]
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82", "F811", "F821", "F841", "F401"]
+
 [tool.coverage.run]
 source = ["core"]
 omit = ["tests/*", "data/*"]
+
+# 覆盖率地板：当前约 59%，先卡 55%，掉下去说明新代码没带测试
+[tool.coverage.report]
+fail_under = 55
+skip_covered = true

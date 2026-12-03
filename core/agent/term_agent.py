@@ -16,7 +16,7 @@ import time
 
 import config
 from core.ai import llm, term_ask
-from core.execution import ssh_runner
+from core.execution import backend, policy, ssh_runner
 from core.infra import crypto
 from core.storage import db
 
@@ -202,13 +202,32 @@ def advance(task_id, uid):
         return
     steps = db.list_agent_steps(task_id)
     pending = [s for s in steps if s["status"] == "pending"]
+    # A7：策略拒绝的步骤直接作废，不再依赖模型自觉；继续找下一条可执行的
+    while pending:
+        nxt = pending[0]
+        ev = policy.evaluate(nxt["command"], project_id=0, role="owner")
+        if ev["action"] != "deny":
+            break
+        db.update_agent_step(nxt["id"], status="rejected", decision="policy_deny",
+                             decision_note="命令策略拒绝：%s"
+                                           % ((ev.get("rule") or {}).get("note") or "高危命令"),
+                             risk="high", ended_at=time.time(),
+                             reasons=json.dumps(["命中命令策略，已自动拒绝"],
+                                                ensure_ascii=False))
+        pending = pending[1:]
+
     if not pending:
+        steps = db.list_agent_steps(task_id)
         _finish(task_id, uid, steps)
         return
     nxt = pending[0]
     scan = term_ask.scan_command(nxt["command"])
+    ev = policy.evaluate(nxt["command"], project_id=0, role="owner")
+    reasons = list(scan["reasons"])
+    if ev["action"] in ("approve", "confirm"):
+        reasons.append("命令策略：%s" % policy.ACTION_LABELS.get(ev["action"], ev["action"]))
     db.update_agent_step(nxt["id"], status="awaiting", risk=scan["level"],
-                         reasons=json.dumps(scan["reasons"], ensure_ascii=False))
+                         reasons=json.dumps(reasons, ensure_ascii=False))
     db.update_agent_task(task_id, status="awaiting", steps_total=len(steps))
 
 
@@ -229,7 +248,7 @@ def _execute(sid, uid):
         advance(step["task_id"], uid)
         return
     try:
-        client = ssh_runner.get_cached_client(host)
+        client = backend.connect(host)
         code, out, err = ssh_runner.run(client, step["command"], timeout=STEP_TIMEOUT)
         text = out or ""
         if err and err.strip():

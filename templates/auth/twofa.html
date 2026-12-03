@@ -39,7 +39,7 @@
     </div>
     <div class="auth-body">
       {% if error %}<div class="auth-error">{{ error }}</div>{% endif %}
-      <form method="post" action="{{ url_for('login_2fa') }}" autocomplete="off">
+      <form method="post" action="{{ url_for('pages.login_2fa') }}" autocomplete="off">
         <div class="auth-field">
           <label class="auth-label" for="code">动态验证码</label>
           <input class="auth-input" id="code" name="code" type="text" inputmode="numeric"
@@ -51,7 +51,7 @@
       <p class="auth-hint" id="code-hint">动态码每 30 秒刷新一次，允许前后一个时间窗口。手机丢失时，在有本机权限的终端执行
         <code>./rekit totp-reset 账号名</code> 即可关闭两步验证。</p>
     </div>
-    <div class="auth-foot"><a href="{{ url_for('login_page') }}">返回登录</a></div>
+    <div class="auth-foot"><a href="{{ url_for('pages.login_page') }}">返回登录</a></div>
   </div>
 </main>
 <script src="{{ asset('js/i18n.js') }}"></script>

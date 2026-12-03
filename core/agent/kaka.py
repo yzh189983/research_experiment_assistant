@@ -6,7 +6,6 @@
 - 回答找不到证据时明确说“证据不足”，不编造。
 """
 import json
-import re
 import time
 
 import config
@@ -460,6 +459,31 @@ def _scope_parts(scope):
     return "global", 0, 0
 
 
+_COMPRESS_MARK = {}   # eid -> 上次记审计时已压掉的消息条数（降噪用）
+_COMPRESS_STEP = 10   # 每多压 10 条才再记一次审计
+
+
+def _audit_compress(eid, comp, uid=None):
+    """62：上下文压缩事件进实验审计轨迹（只有实验作用域有审计表）。"""
+    if not eid:
+        return
+    dropped = int(comp.get("dropped") or 0)
+    last = int(_COMPRESS_MARK.get(int(eid)) or 0)
+    if last and dropped - last < _COMPRESS_STEP:
+        return
+    _COMPRESS_MARK[int(eid)] = dropped
+    try:
+        db.add_audit(int(eid), "context", "上下文压缩",
+                     detail={"dropped": dropped,
+                             "saved_tokens": comp.get("saved", 0),
+                             "summary_tokens": comp.get("summary_tokens", 0),
+                             "params": comp.get("params") or [],
+                             "todos": comp.get("todos") or []},
+                     uid=uid)
+    except Exception:
+        pass
+
+
 def chat(uid, question, scope="global", conversation_id=None, skill_keys=None,
          extra_context=None):
     """多轮对话：带最近历史向模型提问，回答与问题都落库；失败退回规则。
@@ -471,6 +495,7 @@ def chat(uid, question, scope="global", conversation_id=None, skill_keys=None,
     if not question:
         return {"error": "消息不能为空"}
     from core import kaka_advanced as ka
+    from core import context_usage as cu
 
     kind, eid, pid = _scope_parts(scope)
     # 58 话题路由：指定会话优先，否则按话题相似度续接/新建
@@ -485,7 +510,8 @@ def chat(uid, question, scope="global", conversation_id=None, skill_keys=None,
         topic_info = ka.route_conversation(question, scope, uid=uid)
         conv_id = topic_info["conversation_id"]
 
-    history = db.list_kaka_messages(conv_id, uid=uid, limit=21)[-20:]
+    # 62：多取一段历史，窗口吃紧时由 cu.compress 压成摘要，正常情况仍只用最近 20 条
+    history = db.list_kaka_messages(conv_id, uid=uid, limit=cu.MAX_HISTORY)
     topic_hint = topic_info.get("topic") or ""
     db.add_kaka_message(conv_id, "user", question, uid=uid, topic_hint=topic_hint)
 
@@ -526,8 +552,20 @@ def chat(uid, question, scope="global", conversation_id=None, skill_keys=None,
             "它的路径与内容就在本轮用户消息的【当前正在浏览的服务器与文件】段里。"
             "回答必须以那段内容为依据；严禁回答「没收到文件 / 请粘贴代码 / 请给路径」。")
 
-    from core import context_usage as cu
-    messages = [{"role": h["role"], "content": h["content"]} for h in history]
+    # 62 上下文压缩：窗口占用超过阈值时，较早消息压成「结论 / 参数 / 待办」摘要放进 system，
+    # 原文只保留最近 KEEP_RECENT 条；未超阈值时按老规则取最近 20 条。
+    usage_before = cu.current_usage(uid, scope=scope, conversation_id=conv_id)
+    comp = None
+    if float(usage_before.get("percent") or 0) >= cu.COMPRESS_RATIO * 100:
+        comp = cu.compress(history)
+    if comp and comp.get("summary"):
+        system = (system or "") + (
+            "\n\n【历史摘要】更早的 %d 条对话已压缩成下面这些要点（原始消息仍在会话里可回看）：\n%s"
+            % (comp["dropped"], comp["summary"]))
+        used_history = comp["kept"]
+    else:
+        used_history = history[-20:]
+    messages = [{"role": h["role"], "content": h["content"]} for h in used_history]
     messages.append({"role": "user", "content": f"当前上下文：\n{context}\n\n问题：{question}"})
 
     answer, source, tier, model = "", "rule", "unverified", ""
@@ -563,6 +601,13 @@ def chat(uid, question, scope="global", conversation_id=None, skill_keys=None,
     meta = {"tier": tier, "source": source, "model": model,
             "topic": topic_hint, "skills": [s["key"] for s in used_skills],
             "context_usage": usage_info}
+    if comp and comp.get("dropped"):
+        # 压缩事件随回答落库，前端「上下文占用」悬浮层可展示本次压掉了多少
+        meta["context_compressed"] = {"dropped": comp["dropped"],
+                                      "saved_tokens": comp.get("saved", 0),
+                                      "summary_tokens": comp.get("summary_tokens", 0),
+                                      "kept": len(comp["kept"])}
+        _audit_compress(eid, comp, uid=uid)
     assistant_mid = db.add_kaka_message(conv_id, "assistant", answer, meta, uid=uid,
                                         context=snapshot, topic_hint=topic_hint)
     # 56 经验采集（RSI 关闭时也只轻量记录，供后续开启时分析）

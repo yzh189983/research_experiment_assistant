@@ -9,6 +9,9 @@ document.querySelectorAll('[data-detail-tab]').forEach(tab => tab.onclick = () =
     panel.style.display = panel.dataset.detailPanel === tab.dataset.detailTab ? '' : 'none';
   });
   const t = tab.dataset.detailTab;
+  if (t === 'experiments') loadPortfolio();
+  // N7 合并面板在「结论库」页签，也要先拿到实验清单
+  if (t === 'conclusions' && !PF_DATA) loadPortfolio();
   if (t === 'shares') loadShares();
   if (t === 'discuss') loadChat();
   if (t === 'datasets') loadDatasets();
@@ -138,9 +141,9 @@ async function loadUsage() {
     const people = (u.by_user || []).slice(0, 4)
       .map(p => `${esc(p.username || '成员')} ${Number(p.cost || 0).toFixed(2)}`).join(' · ');
     const warn = u.over_budget
-      ? `<div class="tiny" style="color:var(--danger);margin-top:6px">本月已超预算 ${Math.round((u.ratio - 1) * 100)}%，仅提示，不阻断运行。</div>`
+      ? `<div class="tiny" style="color:var(--danger);margin-top:6px">本月已超预算 ${Math.round((u.ratio - 1) * 100)}%：新任务会被挂起排队，已在跑的不受影响。</div>`
       : (budget > 0
-        ? `<div class="tiny faint" style="margin-top:6px">月度阈值 ${budget.toFixed(2)}，已用 ${Math.round(u.ratio * 100)}%。</div>` : '');
+        ? `<div class="tiny faint" style="margin-top:6px">月度阈值 ${budget.toFixed(2)}，已用 ${Math.round(u.ratio * 100)}%；超出后新任务会挂起。</div>` : '');
     box.innerHTML = `<div class="plan-label">本月用量（${esc(u.month || '')}）</div>
       <div class="tiny" style="margin-top:4px">调用 <b>${u.calls || 0}</b> 次 · token <b>${u.total_tokens || 0}</b> · 费用 <b>${cost}</b>${budget > 0 ? ' / ' + budget.toFixed(2) : ''}</div>
       ${stages ? `<div class="tiny faint" style="margin-top:4px">按阶段：${stages}</div>` : ''}
@@ -284,8 +287,8 @@ async function loadGpuCost() {
       ? `<div class="tiny faint" style="margin-top:4px">${c.unpriced_runs} 次运行的主机还没设单价，金额未计入（去「服务器」页补）。</div>` : '';
     const ratio = budget > 0 ? Number(c.this_month || 0) / budget : 0;
     const over = c.over_budget
-      ? `<div class="tiny" style="color:var(--danger);margin-top:6px">本月 GPU 花费已超预算 ${Math.round((ratio - 1) * 100)}%，仅提示，不阻断运行。</div>`
-      : (budget > 0 ? `<div class="tiny faint" style="margin-top:6px">月度预算 ${budget.toFixed(2)}，本月已用 ${Math.round(ratio * 100)}%。</div>` : '');
+      ? `<div class="tiny" style="color:var(--danger);margin-top:6px">本月 GPU 花费已超预算 ${Math.round((ratio - 1) * 100)}%：新任务会被挂起排队，已在跑的不受影响。</div>`
+      : (budget > 0 ? `<div class="tiny faint" style="margin-top:6px">月度预算 ${budget.toFixed(2)}，本月已用 ${Math.round(ratio * 100)}%；超出后新任务会挂起。</div>` : '');
     box.innerHTML = `<div class="plan-label">GPU 花费（近 30 天）</div>
       <div class="tiny" style="margin-top:4px">共 <b>${c.runs || 0}</b> 次运行 · <b>${c.gpu_hours || 0}</b> GPU·小时 · 花费 <b>${total}</b>${budget > 0 ? ` · 本月 ${month} / 预算 ${budget.toFixed(2)}` : ''}</div>
       ${exps ? `<div class="tiny faint" style="margin-top:4px">按实验：${exps}</div>` : ''}
@@ -1039,3 +1042,456 @@ if (btnReconcile) btnReconcile.onclick = async () => {
 function fmtTs(ts) {
   return fmt.date(ts);
 }
+
+/* ---------------- U6 待审批命令收件箱 ---------------- */
+const approvalsBox = document.getElementById('command-approvals');
+
+function dangerMark(cmd) {
+  const re = /(rm\s+-rf\b[^\s]*|\/dev\/sd[a-z]\d?|drop\s+table\s+\w+|mkfs\.\w+|shutdown|reboot)/gi;
+  return esc(cmd || '').replace(re, m => `<mark class="danger-mark">${m}</mark>`);
+}
+
+async function loadApprovals() {
+  if (!approvalsBox) return;
+  const list = document.getElementById('approvals-list');
+  if (!list) return;
+  try {
+    const d = await api(`/api/projects/${PID}/command-approvals?status=pending`);
+    const rows = d.approvals || [];
+    const cnt = document.getElementById('approvals-count');
+    if (cnt) cnt.textContent = rows.length ? `（${rows.length}）` : '';
+    approvalsBox.hidden = !rows.length;
+    if (!rows.length) { list.innerHTML = ''; return; }
+    list.innerHTML = rows.map(a => {
+      const left = Math.max(0, Math.round(Number(a.expires_at || 0) - Date.now() / 1000));
+      return `<div class="approval-item" data-id="${a.id}" data-exp="${a.expires_at || 0}">
+        <div class="approval-cmd mono">${dangerMark(a.command)}</div>
+        <div class="tiny faint">申请人 #${a.requested_by}${a.requester_role ? ' · ' + esc(a.requester_role) : ''}${a.matched_rule ? ' · 规则：' + esc(a.matched_rule) : ''} · <span class="approval-left">${left ? left + ' 秒后过期' : '已过期'}</span></div>
+        <div class="approval-actions">
+          <button type="button" class="btn sm" data-approve="1">允许一次</button>
+          <button type="button" class="btn sm danger" data-deny="1">拒绝</button>
+        </div>
+      </div>`;
+    }).join('');
+    list.querySelectorAll('.approval-item').forEach(el => {
+      const id = Number(el.dataset.id);
+      const ok = el.querySelector('[data-approve]');
+      const no = el.querySelector('[data-deny]');
+      if (ok) ok.onclick = () => decideApproval(id, true);
+      if (no) no.onclick = () => decideApproval(id, false);
+    });
+  } catch (e) { /* 无权限或接口异常：不渲染，不影响页面其他部分 */ }
+}
+
+async function decideApproval(id, approve) {
+  let note = '';
+  if (approve && !window.confirm('允许执行这条命令？批准后终端会立即执行。')) return;
+  if (!approve) note = window.prompt('拒绝原因（可选，会回显给申请人）：', '') || '';
+  try {
+    await api(`/api/command-approvals/${id}/decide`, { method: 'POST', body: { approve, note } });
+    toast(approve ? '已批准，终端将执行该命令' : '已拒绝');
+    loadApprovals();
+  } catch (e) { toast(e.message, true); }
+}
+
+function tickApprovals() {
+  if (!approvalsBox) return;
+  document.querySelectorAll('#approvals-list .approval-item').forEach(el => {
+    const left = Math.max(0, Math.round(Number(el.dataset.exp || 0) - Date.now() / 1000));
+    const span = el.querySelector('.approval-left');
+    if (span) span.textContent = left ? `${left} 秒后过期` : '已过期';
+    if (!left) el.querySelectorAll('button[data-approve]').forEach(b => { b.disabled = true; });
+  });
+}
+
+if (approvalsBox) {
+  loadApprovals();
+  setInterval(tickApprovals, 1000);
+  setInterval(loadApprovals, 20000);
+}
+
+/* ---------------- N2 组合矩阵 + N8 性价比（第十三版） ---------------- */
+var PF_DATA = null;
+var PF_ROI = null;
+var PF_SORT = { key: "last_run_at", dir: -1 };
+
+function pfNum(v, d = 4) { return v == null ? '—' : Number(v).toFixed(d); }
+
+function pfDelta(v) {
+  if (v == null) return '<span class="tiny faint">—</span>';
+  const cls = v > 0 ? 'ok' : (v < 0 ? 'err' : 'idle');
+  return `<span class="badge ${cls}">${v > 0 ? '+' : ''}${Number(v).toFixed(4)}</span>`;
+}
+
+function pfTime(ts) {
+  if (!ts) return '—';
+  const d = new Date(Number(ts) * 1000);
+  return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')} `
+    + `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function pfRows() {
+  if (!PF_DATA) return [];
+  const sel = document.getElementById('portfolio-filter');
+  const filter = (sel && sel.value) || 'all';
+  const now = Date.now() / 1000;
+  let rows = PF_DATA.experiments.slice();
+  if (filter === 'unmet') rows = rows.filter(r => r.criteria_total > 0 && r.criteria_hit < r.criteria_total);
+  else if (filter === 'failed') rows = rows.filter(r => r.runs_failed > 0);
+  else if (filter === 'week') rows = rows.filter(r => Number(r.last_run_at || r.updated_at || 0) > now - 7 * 86400);
+  const { key, dir } = PF_SORT;
+  rows.sort((a, b) => {
+    const va = a[key], vb = b[key];
+    if (va == null && vb == null) return 0;
+    if (va == null) return 1;                 // 缺值永远排最后，不假装是 0
+    if (vb == null) return -1;
+    return (va > vb ? 1 : va < vb ? -1 : 0) * dir;
+  });
+  return rows;
+}
+
+function renderPortfolio() {
+  const tbody = document.querySelector('#portfolio-table tbody');
+  if (!tbody || !PF_DATA) return;
+  const rows = pfRows();
+  const t = PF_DATA.totals || {};
+  const sum = document.getElementById('portfolio-summary');
+  if (sum) {
+    sum.textContent = `${t.experiments || 0} 个实验 · ${t.runs || 0} 次运行 · 失败 ${t.failed || 0}`
+      + ` · 判据 ${t.criteria_hit || 0}/${t.criteria_total || 0} · 花费 ¥${Number(t.cost || 0).toFixed(2)}`;
+  }
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="11" class="tiny faint">这个筛选下没有实验。</td></tr>';
+    return;
+  }
+  tbody.innerHTML = rows.map(r => `
+    <tr data-eid="${r.id}" style="cursor:pointer">
+      <td><b>${esc(r.title)}</b>${r.archived ? ' <span class="badge idle">已归档</span>' : ''}</td>
+      <td>${esc(r.status || '')}</td>
+      <td class="mono">${r.primary_metric ? esc(r.primary_metric) + ' ' + pfNum(r.primary_value)
+        : '<span class="tiny faint">未运行</span>'}</td>
+      <td>${pfDelta(r.delta)}</td>
+      <td class="mono">${r.runs_finished}/${r.runs_total}${r.runs_failed
+        ? ` <span class="badge err">败 ${r.runs_failed}</span>` : ''}</td>
+      <td>${r.criteria_total ? `${r.criteria_hit}/${r.criteria_total}${r.criteria_locked ? '' : ' <span class="tiny faint">未锁</span>'}`
+        : '<span class="tiny faint">未设判据</span>'}</td>
+      <td>${r.hyp_total ? `${r.hyp_supported}/${r.hyp_total}` : '<span class="tiny faint">—</span>'}</td>
+      <td>${r.conclusions || '<span class="tiny faint">—</span>'}</td>
+      <td class="mono">${r.cost ? '¥' + Number(r.cost).toFixed(2) : '<span class="tiny faint">—</span>'}</td>
+      <td class="mono">${r.cost_per_point == null ? '<span class="tiny faint">—</span>'
+        : '¥' + Number(r.cost_per_point).toFixed(2)}</td>
+      <td class="tiny faint">${pfTime(r.last_run_at || r.updated_at)}</td>
+    </tr>`).join('');
+  tbody.querySelectorAll('tr[data-eid]').forEach(tr => {
+    tr.onclick = () => { location.href = '/exp/' + tr.dataset.eid; };
+  });
+  renderRoiTip();
+}
+
+function renderRoiTip() {
+  const box = document.getElementById('roi-box');
+  if (!box || !PF_DATA) return;
+  const cand = PF_DATA.experiments.filter(r => r.cost_per_point != null)
+    .sort((a, b) => a.cost_per_point - b.cost_per_point).slice(0, 3);
+  let text = cand.length
+    ? '性价比前三：' + cand.map(r => `${r.title}（¥${Number(r.cost_per_point).toFixed(2)}/点）`).join('、')
+    : '还没有可计算的性价比：需要有对照 run、正收益与计价花费。';
+  if (PF_ROI && PF_ROI.tight) {
+    const adv = PF_ROI.advice || [];
+    text += ' · ' + (PF_ROI.advice_note || '预算吃紧，可按性价比优先放行');
+    if (adv.length) text += '：' + adv.map(x => x.title).join(' → ');
+    else text += '（暂时没有可排序的实验）';
+  }
+  box.textContent = text;
+}
+
+async function loadPortfolio(force) {
+  const box = document.getElementById('portfolio-box');
+  if (!box) return;
+  if (PF_DATA && !force) { renderPortfolio(); renderRoiTip(); return; }
+  box.hidden = false;
+  try {
+    const [pf, roi] = await Promise.all([
+      api(`/api/projects/${PID}/portfolio`, { fresh: true }),
+      api(`/api/projects/${PID}/roi`, { fresh: true }).catch(() => null),
+    ]);
+    PF_DATA = pf;
+    PF_ROI = roi;
+    renderPortfolio();
+    renderRoiTip();
+    renderMetaGroups();
+  } catch (e) {
+    const sum = document.getElementById('portfolio-summary');
+    if (sum) sum.textContent = '矩阵加载失败：' + e.message;
+  }
+}
+
+const pfFilter = document.getElementById('portfolio-filter');
+if (pfFilter) pfFilter.onchange = renderPortfolio;
+const pfReload = document.getElementById('btn-portfolio-reload');
+if (pfReload) pfReload.onclick = () => loadPortfolio(true);
+document.querySelectorAll('#portfolio-table th[data-sort]').forEach(th => {
+  th.style.cursor = 'pointer';
+  th.onclick = () => {
+    const key = th.dataset.sort;
+    PF_SORT = { key, dir: PF_SORT.key === key ? -PF_SORT.dir : -1 };
+    renderPortfolio();
+  };
+});
+
+/* ---------------- N3 失败聚类（第十三版） ---------------- */
+var FC_DATA = null;
+var FC_OPEN = {};
+
+function fcTime(ts) {
+  if (!ts) return '—';
+  const d = new Date(Number(ts) * 1000);
+  return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')} `
+    + `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function fcCluster(c) {
+  const opened = !!FC_OPEN[c.signature];
+  const runs = c.runs || [];
+  const rows = runs.map(r => `
+    <div class="tiny" style="padding:2px 0">
+      <a href="/exp/${r.experiment_id}" class="link">#${r.id}</a>
+      ${esc(r.experiment_title || '')}
+      · ${esc(r.status || '')}
+      ${r.exit_code ? `· exit ${esc(r.exit_code)}` : ''}
+      · <span class="faint">${fcTime(r.at)}</span>
+    </div>`).join('');
+  const expList = (c.experiments || []).map(e => esc(e.title || ('#' + e.id))).join('、');
+  return `<div class="fc-cluster" data-sig="${esc(c.signature)}"
+       style="border:1px solid var(--line,#e5e5e5);border-radius:8px;padding:8px;margin:8px 0">
+    <div style="display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap">
+      <div style="flex:1;min-width:220px">
+        <b>${esc(c.label || '未识别')}</b>
+        ${c.ignored ? `<span class="badge idle">已忽略${c.ignored_by ? ' · ' + esc(c.ignored_by) : ''}</span>` : ''}
+        ${c.severity === 'high' ? '<span class="badge err">高</span>' : ''}
+        <div class="tiny faint" style="margin:2px 0">${esc(c.sample || '')}</div>
+        <div class="tiny faint">
+          ${c.run_count} 次运行 · ${c.experiment_count} 个实验 · 首现 ${fcTime(c.first_at)}
+          · 最近 ${fcTime(c.last_at)}${c.exit_codes && c.exit_codes.length
+            ? ' · exit ' + c.exit_codes.map(esc).join('/') : ''}
+        </div>
+        ${c.cause ? `<div class="tiny" style="margin-top:2px">判断：${esc(c.cause)}${c.heal && c.heal.note ? '（' + esc(c.heal.note) + '）' : ''}</div>` : ''}
+        ${c.fixes && c.fixes.length ? `<div class="tiny faint">建议：${c.fixes.map(esc).join('；')}</div>` : ''}
+        ${expList ? `<div class="tiny faint">涉及实验：${expList}</div>` : ''}
+      </div>
+      <div style="display:flex;gap:4px;flex-wrap:wrap">
+        <button class="btn ghost sm" data-fc-toggle="${esc(c.signature)}">${opened ? '收起' : '看 run'}</button>
+        ${CAN_WRITE ? `<button class="btn ghost sm" data-fc-requeue="${esc(c.signature)}">重排</button>` : ''}
+        ${CAN_WRITE ? `<button class="btn ghost sm" data-fc-ignore="${esc(c.signature)}">${c.ignored ? '取消忽略' : '标记忽略'}</button>` : ''}
+      </div>
+    </div>
+    ${opened ? `<div style="margin-top:6px;max-height:220px;overflow:auto">${rows || '<div class="tiny faint">没有 run 明细</div>'}</div>` : ''}
+  </div>`;
+}
+
+function renderFailures() {
+  const box = document.getElementById('fc-list');
+  if (!box || !FC_DATA) return;
+  const sum = document.getElementById('fc-summary');
+  const clusters = FC_DATA.clusters || [];
+  const t = FC_DATA.totals || {};
+  if (sum) {
+    sum.textContent = clusters.length
+      ? ` · ${t.clusters || 0} 类 / ${t.runs || 0} 个失败 run${t.ignored ? ` · 已忽略 ${t.ignored}` : ''}`
+      : ' · 没有失败记录';
+  }
+  if (!clusters.length) {
+    box.innerHTML = '<div class="tiny faint">这段时间没有失败的 run。'
+      + '换更长的范围试试，或去实验页看失败诊断。</div>';
+    return;
+  }
+  box.innerHTML = clusters.map(fcCluster).join('');
+  box.querySelectorAll('[data-fc-toggle]').forEach(b => {
+    b.onclick = () => {
+      const sig = b.dataset.fcToggle;
+      FC_OPEN[sig] = !FC_OPEN[sig];
+      renderFailures();
+    };
+  });
+  box.querySelectorAll('[data-fc-ignore]').forEach(b => {
+    b.onclick = async () => {
+      const sig = b.dataset.fcIgnore;
+      const c = (FC_DATA.clusters || []).find(x => x.signature === sig) || {};
+      try {
+        await api(`/api/projects/${PID}/failures/` + (c.ignored ? 'unignore' : 'ignore'),
+          { method: 'POST', body: { signature: sig } });
+        toast(c.ignored ? '已取消忽略' : '已标记忽略（数据仍在，下次聚类还会出现）');
+        loadFailures(true);
+      } catch (e) { toast(e.message, 'err'); }
+    };
+  });
+  box.querySelectorAll('[data-fc-requeue]').forEach(b => {
+    b.onclick = async () => {
+      const sig = b.dataset.fcRequeue;
+      const c = (FC_DATA.clusters || []).find(x => x.signature === sig) || {};
+      const ids = (c.runs || []).map(r => r.id);
+      if (!ids.length) return toast('这一类没有可重排的 run', 'err');
+      if (!confirm(`把这一类 ${ids.length} 个 run 按原主机重新排队？\n（只入队，不会立刻启动）`)) return;
+      try {
+        const r = await api(`/api/projects/${PID}/failures/requeue`,
+          { method: 'POST', body: { run_ids: ids } });
+        toast(`已入队 ${r.queued.length} 个，跳过 ${r.skipped.length} 个`);
+      } catch (e) { toast(e.message, 'err'); }
+    };
+  });
+}
+
+async function loadFailures(force) {
+  const box = document.getElementById('failure-clusters-box');
+  if (!box) return;
+  if (FC_DATA && !force) { renderFailures(); return; }
+  box.open = true;
+  const sel = document.getElementById('fc-days');
+  const days = (sel && sel.value) || '30';
+  try {
+    FC_DATA = await api(`/api/projects/${PID}/failures/clusters?days=${days}`, { fresh: true });
+    renderFailures();
+  } catch (e) {
+    const list = document.getElementById('fc-list');
+    if (list) list.innerHTML = `<div class="tiny faint">失败聚类加载失败：${esc(e.message)}</div>`;
+  }
+}
+
+/* ---------------- N7 跨实验合并（meta） ---------------- */
+function renderMetaGroups() {
+  const box = document.getElementById('meta-groups');
+  if (!box) return;
+  const exps = (PF_DATA && PF_DATA.experiments) || [];
+  if (!exps.length) {
+    box.innerHTML = '<div class="tiny faint">还没有实验，先跑起来再说合并。</div>';
+    return;
+  }
+  // 每个实验都可以同时贡献 A/B：前一半 finished run 作 A 组、后一半作 B 组
+  box.innerHTML = exps.map(e => {
+    const n = (e.finished_run_ids || []).length;
+    return `<div class="meta-row">
+      <span class="tiny">${esc(e.title || ('#' + e.id))}
+        <span class="faint">（${n} 个完成的 run）</span></span>
+      <label class="tiny"><input type="checkbox" class="meta-ab" data-id="${e.id}"
+        data-g="A" ${n >= 2 ? 'checked' : ''}> A 组</label>
+      <label class="tiny"><input type="checkbox" class="meta-ab" data-id="${e.id}"
+        data-g="B" ${n >= 2 ? 'checked' : ''}> B 组</label>
+    </div>`;
+  }).join('');
+}
+
+function metaSkipped(list) {
+  if (!list || !list.length) return '';
+  return `<div class="tiny faint" style="margin-top:6px">未纳入：`
+    + list.map(x => `${esc(x.title)}（${esc(x.reason)}）`).join('；') + '</div>';
+}
+
+function renderMetaResult(r) {
+  const box = document.getElementById('meta-result');
+  if (!box) return;
+  if (!r || !r.available) {
+    box.innerHTML = `<div class="tiny faint" style="margin-top:8px">${esc((r && r.reason) || '还不能合并')}</div>`
+      + metaSkipped(r && r.skipped);
+    return;
+  }
+  const rows = (r.experiments || []).map(x => `<tr>
+      <td>${esc(x.title)}</td>
+      <td>${x.n_a}/${x.n_b}</td>
+      <td>${Number(x.d).toFixed(2)}</td>
+      <td>${(Number(x.weight_pct || 0) * 100).toFixed(0)}%</td>
+    </tr>`).join('');
+  box.innerHTML = `<div class="meta-out">
+      <div style="margin-top:8px"><b>${esc(r.summary)}</b>
+        <span class="tiny faint">· ${esc(r.interpretation)}效应 · I²=${(Number(r.i2) * 100).toFixed(0)}%
+        · 固定效应 · k=${r.k}</span></div>
+      <table class="lineage-table" style="margin-top:6px">
+        <thead><tr><th>实验</th><th>n（A/B）</th><th>d</th><th>权重</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <div class="tiny faint">${esc(r.note || '')}</div>
+      ${metaSkipped(r.skipped)}
+      ${CAN_WRITE ? '<button class="btn ghost sm" id="btn-meta-save" style="margin-top:8px">写入结论</button>' : ''}
+    </div>`;
+  const save = document.getElementById('btn-meta-save');
+  if (save) save.onclick = () => saveMetaConclusion(r);
+}
+
+async function saveMetaConclusion(r) {
+  const expText = (r.experiments || []).map(x =>
+    `${x.title}（n=${x.n_a}/${x.n_b}，d=${Number(x.d).toFixed(2)}）`).join('；');
+  const body = `${r.summary}。\n合并方法：固定效应，k=${r.k}，I²=${(Number(r.i2) * 100).toFixed(0)}%。\n`
+    + `逐实验：${expText}。\n（只合并做过这组对比的实验，不外推。）`;
+  const skipped = (r.skipped || []).map(x => `${x.title}：${x.reason}`).join('；');
+  try {
+    await api(`/api/projects/${PID}/conclusions`, {
+      method: 'POST',
+      body: {
+        title: `跨实验合并（k=${r.k}）：${r.metric}`,
+        body,
+        conditions: `仅适用于已纳入的 ${r.k} 个实验；指标 ${r.metric}`,
+        counterexamples: skipped,
+        tags: 'meta,跨实验合并',
+      },
+    });
+    toast('已写入结论库');
+    if (typeof loadConclusions === 'function') loadConclusions();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function runMeta() {
+  const picks = { A: [], B: [] };
+  const picked = {};
+  document.querySelectorAll('.meta-ab:checked').forEach(cb => {
+    const id = Number(cb.dataset.id);
+    (picked[id] = picked[id] || new Set()).add(cb.dataset.g);
+  });
+  (PF_DATA && PF_DATA.experiments || []).forEach(e => {
+    const g = picked[e.id];
+    if (!g) return;
+    const ids = e.finished_run_ids || [];
+    if (g.has('A') && g.has('B')) {
+      const half = Math.floor(ids.length / 2);
+      picks.A.push({ experiment_id: e.id, run_ids: ids.slice(0, half) });
+      picks.B.push({ experiment_id: e.id, run_ids: ids.slice(half) });
+    } else if (g.has('A')) {
+      picks.A.push({ experiment_id: e.id, run_ids: [] });
+    } else {
+      picks.B.push({ experiment_id: e.id, run_ids: [] });
+    }
+  });
+  if (!picks.A.length || !picks.B.length) {
+    return toast('A 组和 B 组都至少要选 1 个实验', true);
+  }
+  const metric = (document.getElementById('meta-metric').value || '').trim();
+  const direction = document.getElementById('meta-direction').value;
+  const box = document.getElementById('meta-result');
+  try {
+    const r = await api(`/api/projects/${PID}/meta`,
+      { method: 'POST', body: { metric, direction, groups: picks } });
+    renderMetaResult(r);
+  } catch (e) {
+    const comp = e && e.data && e.data.comparability;
+    if (comp) {
+      const facs = (comp.factors || []).filter(f => !f.ok)
+        .map(f => `<li><b>${esc(f.label)}</b>：${esc(f.why || '')} → ${esc(f.suggestion || '')}</li>`)
+        .join('');
+      box.innerHTML = `<div class="meta-block">
+        <b>${esc(e.message)}</b>
+        <div class="tiny faint">${esc(comp.summary || '')}</div>
+        <ul class="diff-list">${facs || '<li>未给出具体因素</li>'}</ul>
+      </div>`;
+    } else {
+      box.innerHTML = `<div class="tiny faint">${esc(e.message)}</div>`;
+    }
+  }
+}
+
+const metaBtn = document.getElementById('btn-meta-run');
+if (metaBtn) metaBtn.onclick = runMeta;
+
+const fcBox = document.getElementById('failure-clusters-box');
+if (fcBox) fcBox.addEventListener('toggle', () => { if (fcBox.open) loadFailures(); });
+const fcDays = document.getElementById('fc-days');
+if (fcDays) fcDays.onchange = () => loadFailures(true);
+const fcReload = document.getElementById('btn-fc-reload');
+if (fcReload) fcReload.onclick = () => loadFailures(true);

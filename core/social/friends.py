@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import json
 import time
 
 from core.storage import db
@@ -119,28 +120,52 @@ def search(me: int, term: str, limit: int = 10, skill: str = "") -> list:
     if len(term) < 2 and not skill:
         return []
 
-    sql = "SELECT id, username FROM users WHERE id<>?"
-    args = [int(me)]
+    # M1：一条 SQL 把「用户 + 资料 + 与我的关系」一起取回，避免每人 3 次回库。
+    sql = ("SELECT u.id, u.username, u.profile_json,"
+           " f.requester_id AS rel_requester, f.status AS rel_status"
+           " FROM users u LEFT JOIN friendships f"
+           "   ON (f.requester_id=? AND f.addressee_id=u.id)"
+           "   OR (f.addressee_id=? AND f.requester_id=u.id)"
+           " WHERE u.id<>?")
+    args = [int(me), int(me), int(me)]
     if len(term) >= 2:
-        sql += " AND username LIKE ?"
+        sql += " AND u.username LIKE ?"
         args.append(term + "%")
-    sql += " ORDER BY username LIMIT ?"
-    # 技能筛选要读 profile_json，先多取一些候选再在内存里过滤
-    args.append(int(limit) * (6 if skill else 1) or 10)
+    sql += " ORDER BY u.username LIMIT ?"
+    # 技能/可见性在内存里过滤，先多取一些候选
+    args.append((int(limit) * (6 if skill else 1)) or 10)
 
     out = []
     from core.social import skills as skills_mod
     for r in db.q(sql, tuple(args)):
-        if not _discoverable(r["id"]):
+        try:
+            profile = json.loads(r["profile_json"] or "{}") or {}
+        except Exception:
+            profile = {}
+        if str(profile.get("discoverable", "1")) in ("0", "false", "False"):
             continue
-        if skill and not skills_mod.matches(r["id"], skill):
+        if skill and not skills_mod.matches_profile(profile, skill):
             continue
-        info = _user_public(r["id"])
-        info["relation"] = relation(me, r["id"])["status"]
-        out.append(info)
+        out.append({
+            "id": r["id"],
+            "username": r["username"] or "",
+            "research_fields": str(profile.get("research_fields") or "")[:80],
+            "skills": skills_mod.of_profile(profile),
+            "relation": _status_from_row(me, r),
+        })
         if len(out) >= int(limit):
             break
     return out
+
+
+def _status_from_row(me: int, row) -> str:
+    """把联表查出的关系行翻译成与 `relation()` 一致的状态文案。"""
+    status = row["rel_status"]
+    if not status:
+        return "none"
+    if status == "pending":
+        return "pending_out" if int(row["rel_requester"] or 0) == int(me) else "pending_in"
+    return str(status)
 
 
 def _discoverable(uid: int) -> bool:

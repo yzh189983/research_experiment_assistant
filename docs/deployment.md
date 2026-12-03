@@ -18,6 +18,8 @@ Open `https://127.0.0.1:7788` and accept the certificate warning ("Advanced" →
 
 The web terminal uses WSS, so do not switch the scheme to plain HTTP: sessions and terminal traffic would be readable on the same network, and the session cookie loses its `Secure` flag.
 
+> **Note on local execution**: choosing "this machine" as the execution target runs jobs under the OS account hosting the service, with access to `data/`; outputs land in `data/local-runs/u<uid>/`. If you expose this instance to other people or devices, only share it with people you trust — local execution is equivalent to letting them run code on that host. When disk fills up, clean finished run directories under `data/local-runs/` first.
+
 ## LAN (other computers / phones on the same network)
 
 1. Add this to `data/config.json`:

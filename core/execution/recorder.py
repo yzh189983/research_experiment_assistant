@@ -33,11 +33,16 @@ def strip_ansi(text):
 class TerminalRecorder:
     """一条终端会话的录制器；write() 线程安全由调用方（WS 单线程）保证。"""
 
-    def __init__(self, uid, host_id, title="", read_only=False):
+    def __init__(self, uid, host_id, title="", read_only=False,
+                 step_id=0, task_id=0):
         self.uid = int(uid)
         self.host_id = int(host_id)
         self.title = str(title or "")[:200]
         self.read_only = read_only
+        # A7：终端从某条 agent 步骤打开时，帧上带 step_id / task_id，
+        # 审计页可以直接跳到「这条命令执行的那一刻」。
+        self.step_id = int(step_id or 0)
+        self.task_id = int(task_id or 0)
         self.started_at = time.time()
         self.bytes = 0
         self.frames = 0
@@ -62,10 +67,13 @@ class TerminalRecorder:
             size = len(text.encode("utf-8", "replace"))
         self.frames += 1
         self.bytes += size
+        frame = {"t": round(time.time() - self.started_at, 3), "d": text}
+        if self.step_id:
+            frame["step_id"] = self.step_id
+        if self.task_id:
+            frame["task_id"] = self.task_id
         try:
-            self._fh.write(json.dumps(
-                {"t": round(time.time() - self.started_at, 3), "d": text},
-                ensure_ascii=False) + "\n")
+            self._fh.write(json.dumps(frame, ensure_ascii=False) + "\n")
             if self.frames % 40 == 0:
                 self._fh.flush()
         except OSError:

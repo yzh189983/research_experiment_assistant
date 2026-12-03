@@ -1,0 +1,211 @@
+"""主机路由：/api/hosts*（增删改查、连通性自检、单价、GPU 进程）。
+
+从 app.py 拆出的第六批之二。密码/私钥等敏感字段在 core.storage.db 的
+_host_public 白名单里就被过滤掉了，这里拿到的永远是脱敏后的 dict。
+"""
+import re
+import threading
+
+from flask import Blueprint, jsonify, request
+
+from core import crypto, db, ssh_runner
+from web.deps import _elapsed_text, _fail, _host_activity_by_host, own_host_or_404
+
+bp = Blueprint("hosts", __name__)
+
+
+@bp.get("/api/hosts/<int:hid>/cost-estimate")
+def api_host_cost_estimate(hid):
+    """跑前成本预估：按该主机历史卡时给区间（不拦截启动）。"""
+    own_host_or_404(hid)
+    try:
+        eid = int(request.args.get("experiment_id") or 0)
+    except (TypeError, ValueError):
+        eid = 0
+    est = db.predict_run_cost(hid, eid or None)
+    return jsonify(est)
+
+
+@bp.get("/api/hosts")
+def api_hosts():
+    return jsonify(db.list_hosts())
+
+
+def _scan_python_processes(host):
+    """SSH 到目标机器扫 Python 进程；结果短缓存，避免页面轮询频繁连 SSH。"""
+    key = (host["id"], host["host"], host["port"], host["username"])
+    now_ts = db.now()
+    with _PROCESS_CACHE_LOCK:
+        cached = _PROCESS_CACHE.get(key)
+        if cached and now_ts - cached["ts"] < _PROCESS_CACHE_TTL:
+            return cached["items"]
+
+    client = ssh_runner.connect(host, timeout=8)
+    try:
+        code, out, err = ssh_runner.run(
+            client, "ps -eo pid,ppid,etimes,pcpu,pmem --no-headers", timeout=12)
+        if code != 0:
+            raise RuntimeError((err or "远程 ps 执行失败").strip())
+
+        metas, pids = [], []
+        for line in out.splitlines():
+            parts = line.strip().split()
+            if len(parts) < 5 or not parts[0].isdigit() or not parts[1].isdigit():
+                continue
+            pid, ppid, etimes, cpu, mem = parts[:5]
+            metas.append((pid, ppid, etimes, cpu, mem))
+            pids.append(pid)
+
+        # ps 的 args 在非 UTF-8 locale 下会把中文路径变成 "?"；
+        # /proc/<pid>/cmdline 是原始字节，能正确保留中文路径。
+        cmds = {}
+        if pids:
+            cmdline_cmd = ("for p in " + " ".join(pids) +
+                           "; do printf '%s\\t' \"$p\"; "
+                           "tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null || true; echo; done")
+            code2, out2, _ = ssh_runner.run(client, cmdline_cmd, timeout=12)
+            if code2 == 0:
+                for ln in out2.splitlines():
+                    if "\t" in ln:
+                        pid, cmd = ln.split("\t", 1)
+                        cmds[pid.strip()] = cmd.strip()
+            if not cmds:
+                code3, out3, _ = ssh_runner.run(
+                    client, "LANG=C.UTF-8 LC_ALL=C.UTF-8 ps -eo pid,args --no-headers",
+                    timeout=12)
+                if code3 == 0:
+                    for ln in out3.splitlines():
+                        parts = ln.strip().split(None, 1)
+                        if len(parts) == 2 and parts[0].isdigit():
+                            cmds[parts[0]] = parts[1]
+    finally:
+        client.close()
+
+    items = []
+    for pid, ppid, etimes, cpu, mem in metas:
+        cmd = cmds.get(pid, "")
+        if not cmd:
+            continue
+        low = cmd.lower()
+        if not _PY_CMD_RE.search(cmd):
+            continue
+        if ".py" not in cmd and " -m " not in low:
+            continue
+        if any(x in low for x in ("ps -eo", "grep ", "bash -lc", "sshd:")):
+            continue
+        if any(x in low for x in _LIBRARY_PATH_HINTS):
+            continue
+        script = _extract_script(cmd)
+        try:
+            cpu_s = f"{float(cpu):.1f}%"
+            mem_s = f"{float(mem):.1f}%"
+        except ValueError:
+            cpu_s = mem_s = "—"
+        items.append((float(etimes or 0), {
+            "pid": pid,
+            "ppid": ppid,
+            "script": script[:200],
+            "command": cmd[:300],
+            "elapsed": _elapsed_text(now_ts - float(etimes or 0), now_ts),
+            "cpu": cpu_s,
+            "mem": mem_s,
+            "progress": {"percent": None, "text": "手动脚本，进度未知",
+                         "source": "进程扫描"},
+        }))
+    items.sort(key=lambda x: x[0])
+    items = [item for _, item in items][:20]
+
+    with _PROCESS_CACHE_LOCK:
+        _PROCESS_CACHE[key] = {"ts": db.now(), "items": items}
+    return items
+
+
+@bp.get("/api/hosts/activity")
+def api_hosts_activity():
+    """服务器页轮询用：按 host 返回当前运行脚本与进度。"""
+    return jsonify({"hosts": _host_activity_by_host(), "server_now": db.now()})
+
+
+@bp.get("/api/hosts/<int:hid>/processes")
+def api_host_processes(hid):
+    """扫描目标服务器上手动运行的 Python 脚本，不写入数据库。"""
+    own_host_or_404(hid)
+    host = db.get_host(hid, include_secrets=True)
+    try:
+        return jsonify({"ok": True, "processes": _scan_python_processes(host),
+                        "scanned_at": db.now()})
+    except Exception as e:
+        return _fail(crypto.redact(str(e)), 502, processes=[])
+
+
+@bp.post("/api/hosts")
+def api_add_host():
+    d = request.get_json(force=True)
+    for k in ("name", "host", "username"):
+        if not (d.get(k) or "").strip():
+            return jsonify({"error": f"{k} 不能为空"}), 400
+    if d.get("auth_type") == "key" and not d.get("key_path"):
+        return jsonify({"error": "使用密钥登录需要填写私钥路径"}), 400
+    if d.get("auth_type") != "key" and not d.get("password"):
+        return jsonify({"error": "使用密码登录需要填写密码"}), 400
+    try:
+        price = float(d.get("gpu_price_per_hour") or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "GPU 单价需为数字"}), 400
+    if price < 0:
+        return jsonify({"error": "GPU 单价不能为负"}), 400
+    hid = db.add_host(d)
+    return jsonify({"id": hid})
+
+
+@bp.delete("/api/hosts/<int:hid>")
+def api_del_host(hid):
+    own_host_or_404(hid)
+    if not db.delete_host(hid):
+        return jsonify({"error": "「本机」是内置执行位置，不能删除"}), 400
+    return jsonify({"ok": True})
+
+
+@bp.post("/api/hosts/<int:hid>/price")
+def api_host_price(hid):
+    """F14：设置单卡单价，成本核算的输入。"""
+    own_host_or_404(hid)
+    d = request.get_json(force=True) or {}
+    if not db.set_host_price(hid, d.get("price")):
+        return jsonify({"error": "单价需为不小于 0 的数字"}), 400
+    return jsonify({"ok": True, "price": float(d.get("price"))})
+
+
+@bp.post("/api/hosts/<int:hid>/test")
+def api_test_host(hid):
+    own_host_or_404(hid)
+    host = db.get_host(hid, include_secrets=True)
+    try:
+        info = ssh_runner.test_connection(host)
+        return jsonify({"ok": True, "info": info})
+    except Exception as e:
+        return _fail(crypto.redact(str(e)), 502)
+
+
+_PROCESS_CACHE = {}
+_PROCESS_CACHE_TTL = 15
+_PROCESS_CACHE_LOCK = threading.Lock()
+_PY_CMD_RE = re.compile(r"(^|[\s/])python([0-9.]*)($|\s)", re.I)
+_PY_SCRIPT_RE = re.compile(r"""(?:^|\s)(['"]?)([^\s'"]+\.py)\1""")
+_LIBRARY_PATH_HINTS = (
+    "site-packages/", "dist-packages/", "torch/_inductor/", "compile_worker",
+    "multiprocessing.spawn", "multiprocessing.resource_tracker",
+    "/init/jupyter/", "jupyter_config.py", "ipykernel_launcher",
+)
+
+
+def _extract_script(cmd):
+    for m in _PY_SCRIPT_RE.finditer(cmd):
+        token = m.group(2)
+        if token.startswith("-") or "=" in token:
+            continue
+        return token
+    m = re.search(r"-m\s+([^\s]+)", cmd, re.I)
+    if m:
+        return "module:" + m.group(1)
+    return cmd.split()[0] if cmd.split() else "python"

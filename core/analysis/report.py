@@ -30,6 +30,31 @@ def _commit_label(run, markdown=False):
     return f"[{sha}]({url})" if markdown else f"{sha}（{url}）"
 
 
+def _comparability_lines(r):
+    """A2：报告里的「可比性声明」——只在不完全可比或被排除 run 时出现。"""
+    comp = r.get("comparability") or {}
+    excluded = r.get("excluded_runs") or []
+    if not comp:
+        return []
+    level = comp.get("level") or "ok"
+    if level == "ok" and not excluded:
+        return []
+    label = {"ok": "可比", "warn": "可比但有保留",
+             "blocker": "不可比"}.get(level, level)
+    lines = ["**可比性声明**（%s）" % label, ""]
+    if comp.get("summary"):
+        lines.append("- 结论：%s" % comp["summary"])
+    if excluded:
+        lines.append("- 未纳入统计的 run：%s" % "、".join(
+            "#%s（%s）" % (e.get("run_id"), e.get("why")) for e in excluded))
+    for f in (comp.get("factors") or []):
+        if not f.get("ok") and f.get("severity") in ("blocker", "warn"):
+            lines.append("- %s：%s → %s" % (f.get("label"), f.get("why"),
+                                            f.get("suggestion")))
+    lines.append("")
+    return lines
+
+
 def build(eid, limit_audits=200):
     """构建完整报告数据字典（调用方已校验归属）。"""
     # 归属校验由调用方负责（见 docstring），这里直接取，
@@ -48,6 +73,11 @@ def build(eid, limit_audits=200):
     audits = db.list_audits(eid, limit_audits)
     usage = db.usage_summary(eid)
     env = _load(latest.get("env_json"), {}) if latest else {}
+    # A2：只把彼此可比的 run 放进统计表，其余在「可比性声明」里说明为什么被排除
+    from core.analysis import comparability
+    finished = [r for r in runs if r.get("status") == "finished"]
+    split = comparability.split_comparable(
+        finished, grid_whitelist=db.batch_param_keys([r["id"] for r in finished]))
     return {
         "id": eid,
         "title": exp["title"],
@@ -67,7 +97,9 @@ def build(eid, limit_audits=200):
         "runs": runs,
         "latest": latest,
         "verification": (summary or {}).get("verification") or {},
-        "stats": _experiment_stats(eid),
+        "stats": _experiment_stats(eid, runs=split["kept"]),
+        "comparability": split["comparability"],
+        "excluded_runs": split["excluded"],
         "review": json.loads((latest or {}).get("review_json") or "{}") if latest else {},
         "ai_outputs": db.list_ai_outputs(experiment_id=eid, limit=80),
         # F1：本次运行绑定的数据版本（含指纹），报告里要能一眼看出「用的哪版数据」
@@ -96,10 +128,10 @@ def _peer_reviews(eid):
              "reviewer": r["reviewer_name"] or ""} for r in rows]
 
 
-def _experiment_stats(eid):
+def _experiment_stats(eid, runs=None):
     try:
         from core import stats as stats_mod
-        return stats_mod.experiment_stats(eid)
+        return stats_mod.experiment_stats(eid, runs=runs)
     except Exception:
         return {}
 
@@ -293,6 +325,8 @@ def markdown(r):
                            f"范围 [{m['min']}, {m['max']}]，n={m['n']}")
         out += ["- 说明：统计量为近似计算；不同参数组的显著性比较请用批量对比面板。", ""]
 
+    out += _comparability_lines(r)
+
     ai_outputs = r.get("ai_outputs") or []
     out += ["### 6.1 AI 可信分级与证据", ""]
     if ai_outputs:
@@ -438,6 +472,10 @@ def docx_bytes(r):
         if s.get("paper_paragraph"):
             doc.add_heading("五、论文结果段落", level=1)
             doc.add_paragraph(s["paper_paragraph"])
+
+    # A2：可比性声明（Word 版与 Markdown 同源）
+    for line in _comparability_lines(r):
+        doc.add_paragraph(line.replace("**", ""))
 
     # F1：数据与代码快照
     doc.add_paragraph("数据与代码快照：")

@@ -52,9 +52,13 @@ def normalize(value):
     return out, None
 
 
-def of(uid: int) -> list:
-    """读某人的技能标签；兼容历史上存成字符串的旧数据。"""
-    profile = db.get_profile(int(uid)) or {}
+def of_profile(profile: dict) -> list:
+    """从已取到的 profile 里解析技能标签。
+
+    好友发现页一次会看 10–60 个人，逐个 `get_profile()` 就是 N+1；
+    调用方批量把 `users.profile_json` 读出来后用这个函数解析，不再回库。
+    """
+    profile = profile or {}
     raw = profile.get("skills")
     if isinstance(raw, list):
         return [str(x)[:MAX_LEN] for x in raw if isinstance(x, str) and str(x).strip()][:MAX_SKILLS]
@@ -63,6 +67,18 @@ def of(uid: int) -> list:
         if not err:
             return tags
     return []
+
+
+def of(uid: int) -> list:
+    """读某人的技能标签；兼容历史上存成字符串的旧数据。"""
+    return of_profile(db.get_profile(int(uid)) or {})
+
+
+def matches_profile(profile: dict, tag: str) -> bool:
+    tag = str(tag or "").strip().lower()
+    if not tag:
+        return True
+    return any(s.lower() == tag for s in of_profile(profile))
 
 
 def matches(uid: int, tag: str) -> bool:

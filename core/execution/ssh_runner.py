@@ -5,8 +5,9 @@
 - 每个 poll 新建一条 SSH 连接（3 秒一次，开销可接受），避免长时间空闲被中断。
 - 日志用 sftp 按 offset 增量读，不会把整个日志反复拉回来。
 """
-import hashlib
 import json
+import logging
+import math
 import os
 import posixpath
 import random
@@ -26,6 +27,10 @@ KV_RE = re.compile(r"(\w+)\s*=\s*\"?([^\s\"]+)\"?")
 FALLBACK_METRIC_RE = re.compile(
     r"\b(loss|acc|accuracy|f1|auc|precision|recall|bleu|rouge-?[lL1]|exact_match|em|map)\b"
     r"\s*[:=]\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)", re.I)
+
+MAX_LINE_CHARS = 4096                     # 单行日志上限，超出截断
+_PARSE_WARN = {}                          # run_id -> 解析告警次数
+_PARSE_WARN_LOCK = threading.Lock()
 
 
 class SSHError(Exception):
@@ -192,12 +197,18 @@ def run(client, cmd, timeout=60, login_shell=True):
         raise SSHError("远程命令超时")
 
 
+def _connect_any(host, timeout=20):
+    """按执行后端取连接：SSH 走连接池，本机返回本地 client（延迟导入避免循环依赖）。"""
+    from core.execution import backend as _backend
+    return _backend.connect(host, timeout=timeout)
+
+
 def test_connection(host):
-    """连通性自检，返回环境信息。"""
-    client = connect(host)
+    """连通性自检，返回环境信息（本机走本地执行，命令保持一致）。"""
+    client = _connect_any(host)
     try:
         info = {}
-        code, out, _ = run(client, "uname -srm; echo '---'; nproc 2>/dev/null || echo '?'; "
+        code, out, _ = run(client, "uname -srm; echo '---'; nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo '?'; "
                                    "echo '---'; free -g 2>/dev/null | head -2; echo '---'; "
                                    f"{host.get('python_bin') or 'python3'} --version 2>&1; echo '---'; "
                                    "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null || echo 'no-gpu'")
@@ -279,6 +290,7 @@ PY=".venv/bin/python"
 echo "$$" > .run.pid
 date +%s > .run.start
 export SEED=__SEED__
+__PARAMS__
 echo "[run] $(date '+%F %T') 启动 $PY __ENTRY__ seed=$SEED"
 "$PY" -u __ENTRY__
 code=$?
@@ -302,12 +314,43 @@ def launch_cmd(script, log_file):
     )
 
 
-def deploy_and_launch(run_id, host_id, experiment_id, code, seed=None):
-    """整个部署流程。同步执行，由调用方放到线程里跑。"""
-    host = db.get_host(host_id, include_secrets=True)
+def _param_env_name(key):
+    """参数名 → 环境变量名：lr → REKIT_PARAM_LR，batch-size → REKIT_PARAM_BATCH_SIZE。"""
+    name = "".join(ch if ch.isalnum() else "_" for ch in str(key)).strip("_").upper()
+    return "REKIT_PARAM_" + (name or "X")
+
+
+def _param_env_block(params):
+    """把批量运行的一组参数变成 run.sh 里的 export，外加一份 params.json 便于脚本读取。"""
+    lines = []
+    for k, v in (params or {}).items():
+        lines.append("export %s=%s" % (_param_env_name(k), shlex.quote(str(v))))
+        lines.append('echo "[params] %s=%s"' % (k, v))
+    return "\n".join(lines)
+
+
+def deploy_and_launch(run_id, host_id, experiment_id, code, seed=None, params=None):
+    """整个部署流程。同步执行，由调用方放到线程里跑。
+
+    params：批量运行的这一组参数，按 REKIT_PARAM_<KEY> 注入 run.sh 环境，
+    同时写一份 params.json 到远端目录，方便脚本自己读（不接管用户的训练框架）。
+    """
+    # 后台线程没有请求上下文，get_host 会按「当前用户」过滤而查不到别人的主机，
+    # 所以先按实验归属回填用户再取（本机记录同理）。
     exp = db.get_experiment(experiment_id)
+    owner = (exp or {}).get("user_id")
+    host = db.get_host(host_id, include_secrets=True, uid=owner) if owner else None
+    if not host:
+        host = db.get_host(host_id, include_secrets=True)
+    if not host:
+        raise RuntimeError(f"找不到运行主机（host_id={host_id}），可能已被删除，请在实验页重新选择执行位置")
     cfg = config.load_config()
     interval = cfg["monitor"]["interval_sec"]
+    if not params:
+        try:
+            params = json.loads((db.get_run(run_id) or {}).get("params_json") or "{}")
+        except Exception:
+            params = {}
 
     def emit(msg, level="info"):
         bus_log(experiment_id, msg, run_id)
@@ -321,15 +364,19 @@ def deploy_and_launch(run_id, host_id, experiment_id, code, seed=None):
 
     client = None
     try:
-        emit(f"连接 {host['username']}@{host['host']}:{host.get('port') or 22}")
-        client = connect_with_retry(host)
-        emit("SSH 连接成功")
+        from core.execution import backend as backend_mod
+        if backend_mod.is_local(host):
+            emit(f"本机执行，工作目录 {remote_dir}")
+        else:
+            emit(f"连接 {host['username']}@{host['host']}:{host.get('port') or 22}")
+        client = backend_mod.connect_fresh(host)
+        emit("本机就绪" if backend_mod.is_local(host) else "SSH 连接成功")
 
         rc, _, err = run(client, f"mkdir -p {shlex.quote(remote_dir)}")
         if rc != 0:
-            raise SSHError(f"创建远程目录失败：{err}")
+            raise SSHError(f"创建运行目录失败：{err}")
 
-        # 上传
+        # 上传（本机是直接复制）
         sftp = client.open_sftp()
         files = [f["path"] for f in code.get("files", [])]
         for rel in files:
@@ -340,18 +387,22 @@ def deploy_and_launch(run_id, host_id, experiment_id, code, seed=None):
             parent = posixpath.dirname(remote_path)
             if parent and parent != remote_dir:
                 run(client, f"mkdir -p {shlex.quote(parent)}")
-            upload_file(sftp, local_path, remote_path, emit=emit)
+            backend_mod.copy_file(sftp, local_path, remote_path, emit=emit)
 
         pybase = host.get("python_bin") or "python3"
         entry = code.get("entry") or "main.py"
         setup_sh = SETUP_SH.replace("__PYBASE__", pybase)
         run_sh = (RUN_SH.replace("__PYBASE__", pybase)
                   .replace("__ENTRY__", entry)
+                  .replace("__PARAMS__", _param_env_block(params))
                   .replace("__SEED__", str(seed if seed is not None else 42)))
         with sftp.open(posixpath.join(remote_dir, "setup.sh"), "w") as f:
             f.write(setup_sh)
         with sftp.open(posixpath.join(remote_dir, "run.sh"), "w") as f:
             f.write(run_sh)
+        if params:
+            with sftp.open(posixpath.join(remote_dir, "params.json"), "w") as f:
+                f.write(json.dumps(params, ensure_ascii=False, indent=2))
         sftp.close()
 
         # 建环境（后台 + 轮询）
@@ -527,25 +578,46 @@ def push_log_line(exp_id, run_id, line, sink=None):
     line = line.rstrip("\r")
     if not line.strip():
         return
+    if len(line) > MAX_LINE_CHARS:
+        # 单行超长（进度条 / 二进制杂质）截断，避免刷爆 stream_events
+        line = line[:MAX_LINE_CHARS] + "…（已截断）"
     bus_log(exp_id, line, run_id)
     if sink is not None:
         sink(line)
     _maybe_metric(exp_id, run_id, line)
 
 
+def _note_parse_warn(run_id, reason):
+    """记一次指标解析失败：同一 run 只在前几次和每 100 次打日志，避免刷屏。"""
+    with _PARSE_WARN_LOCK:
+        if len(_PARSE_WARN) > 2000:
+            _PARSE_WARN.clear()
+        n = _PARSE_WARN.get(run_id, 0) + 1
+        _PARSE_WARN[run_id] = n
+    if n <= 3 or n % 100 == 0:
+        logging.warning("run %s 指标解析告警（累计 %d 次）：%s", run_id, n, reason)
+
+
+def parse_warn_count(run_id):
+    """某个 run 累计的指标解析告警数，供实验页提示。"""
+    with _PARSE_WARN_LOCK:
+        return _PARSE_WARN.get(run_id, 0)
+
+
 def _maybe_metric(exp_id, run_id, line):
+    line = line[:MAX_LINE_CHARS]
     m = METRIC_RE.search(line)
     if m:
         body = m.group(1).strip()
         name = value = step = None
         if body.startswith("{"):
             try:
-                import json
                 d = json.loads(body)
                 name = d.get("name")
                 value = d.get("value")
                 step = d.get("step")
-            except Exception:
+            except Exception as exc:
+                _note_parse_warn(run_id, f"JSON 无法解析（{exc}）")
                 return
         else:
             kv = dict(KV_RE.findall(body))
@@ -556,20 +628,36 @@ def _maybe_metric(exp_id, run_id, line):
             try:
                 fv = float(value)
             except (TypeError, ValueError):
+                _note_parse_warn(run_id, f"value 不是数字：{value!r}")
+                return
+            if not math.isfinite(fv):
+                # nan / inf 一旦入库，曲线和统计都会被污染
+                _note_parse_warn(run_id, f"拒绝非有限值：{name}={value!r}")
                 return
             try:
                 fs = float(step) if step not in (None, "") else None
             except (TypeError, ValueError):
                 fs = None
+            if fs is not None and not math.isfinite(fs):
+                fs = None
             db.add_metric(run_id, str(name), fv, fs)
             bus_metric(exp_id, str(name), fv, fs, run_id)
+        else:
+            _note_parse_warn(run_id, f"缺少 name/value：{body[:120]}")
         return
     # 兜底：识别常见的 loss/acc 写法（只在含 epoch/step 或 stage 关键词时）
     if re.search(r"(epoch|step|iter|loss|acc)", line, re.I):
         for nm, val in FALLBACK_METRIC_RE.findall(line):
             try:
-                db.add_metric(run_id, nm.lower(), float(val), None)
-                bus_metric(exp_id, nm.lower(), float(val), None, run_id)
+                f = float(val)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(f):
+                _note_parse_warn(run_id, f"兜底解析到非有限值：{nm}={val}")
+                continue
+            try:
+                db.add_metric(run_id, nm.lower(), f, None)
+                bus_metric(exp_id, nm.lower(), f, None, run_id)
             except Exception:
                 pass
 
@@ -645,6 +733,97 @@ def _f(v, default=0.0):
         return default
 
 
+def _human(nbytes):
+    try:
+        n = float(nbytes)
+    except (TypeError, ValueError):
+        return ""
+    for unit in ("B", "K", "M", "G", "T"):
+        if abs(n) < 1024 or unit == "T":
+            return f"{n:.1f}{unit}" if unit != "B" else f"{int(n)}B"
+        n /= 1024
+    return ""
+
+
+def _local_stats(host=None):
+    """本机读数用 Python 直接采：不依赖 free/top 这些 Linux 专属命令。"""
+    import platform
+    import shutil as _shutil
+    workdir = (host or {}).get("workdir") or ""
+    cpu = {"cores": str(os.cpu_count() or ""), "load": None, "usage": None}
+    try:
+        cpu["load"] = f"{os.getloadavg()[0]:.2f}"
+    except Exception:
+        pass
+
+    mem, swap = {}, {}
+    try:
+        if os.path.exists("/proc/meminfo"):
+            info = {}
+            with open("/proc/meminfo", "r") as f:
+                for line in f:
+                    k, _, v = line.partition(":")
+                    info[k.strip()] = v.strip().split()[0] if v.strip() else "0"
+            total = float(info.get("MemTotal", 0)) / 1024
+            avail = float(info.get("MemAvailable", info.get("MemFree", 0))) / 1024
+            mem = {"total": round(total), "used": round(total - avail),
+                   "avail": round(avail),
+                   "percent": round((total - avail) / total * 100, 1) if total else None}
+        elif platform.system() == "Darwin":
+            import subprocess as _sp
+            total = float(_sp.check_output(["sysctl", "-n", "hw.memsize"]).strip()) / 1048576
+            vm = _sp.check_output(["vm_stat"]).decode("utf-8", "replace")
+            page = 4096
+            if "page size of" in vm:
+                try:
+                    page = int(vm.split("page size of")[1].split("bytes")[0].strip())
+                except (ValueError, IndexError):
+                    page = 4096
+            free_pages = 0
+            for line in vm.splitlines():
+                if line.startswith("Pages free") or line.startswith("Pages inactive"):
+                    digits = "".join(ch for ch in line.split(":")[-1] if ch.isdigit())
+                    if digits:
+                        free_pages += int(digits)
+            avail = free_pages * page / 1048576
+            mem = {"total": round(total), "used": round(max(total - avail, 0)),
+                   "avail": round(avail),
+                   "percent": round(max(total - avail, 0) / total * 100, 1) if total else None}
+    except Exception:
+        mem = {}
+
+    disk = {}
+    try:
+        usage = _shutil.disk_usage(workdir or os.path.expanduser("~"))
+        disk = {"total": _human(usage.total), "used": _human(usage.used),
+                "avail": _human(usage.free),
+                "percent": str(round(usage.used / usage.total * 100)) if usage.total else "",
+                "path": workdir or "~"}
+    except Exception:
+        disk = {}
+
+    gpus = []
+    try:
+        import subprocess as _sp
+        out = _sp.check_output(
+            ["nvidia-smi", "--query-gpu=index,name,utilization.gpu,memory.used,"
+                             "memory.total,temperature.gpu",
+             "--format=csv,noheader,nounits"], timeout=8).decode("utf-8", "replace")
+        for ln in out.splitlines():
+            parts = [x.strip() for x in ln.split(",")]
+            if len(parts) >= 5 and parts[0].isdigit():
+                gpus.append({"index": parts[0], "name": parts[1], "util": _f(parts[2]),
+                             "mem_used": _f(parts[3]), "mem_total": _f(parts[4]),
+                             "temp": _f(parts[5]) if len(parts) >= 6 else None})
+    except Exception:
+        gpus = []
+
+    if not any([cpu.get("cores"), mem, disk]):
+        raise SSHError("未能采集到本机状态")
+    return {"cpu": cpu, "mem": mem, "swap": swap, "disk": disk,
+            "gpus": gpus, "has_gpu": bool(gpus)}
+
+
 def system_stats(host, timeout=15):
     """采集单台主机 CPU / 内存 / 磁盘 / GPU 快照，供终端侧边栏展示。
 
@@ -652,7 +831,10 @@ def system_stats(host, timeout=15):
     swap{total,used}、disk{total,used,avail,percent,path}、gpus[]、has_gpu。
     单项采集失败不影响其它项，全部失败时抛 SSHError。
     """
-    client = get_cached_client(host, timeout=timeout)
+    from core.execution import backend as _backend
+    if _backend.is_local(host):
+        return _local_stats(host)
+    client = _connect_any(host, timeout=timeout)
     wd = shlex.quote(host.get("workdir") or "~")
     code, out, err = run(client, _STATS_CMD.replace("__WD__", wd), timeout=timeout)
 
@@ -756,7 +938,7 @@ def tail_log(host, remote_dir, name="run.log", offset=0, limit=192 * 1024, timeo
     """
     if not remote_dir:
         return "", 0, 0, False
-    client = get_cached_client(host, timeout=timeout)
+    client = _connect_any(host, timeout=timeout)
     path = posixpath.join(remote_dir, name)
     sftp = client.open_sftp()
     try:
@@ -803,7 +985,7 @@ def gpu_processes(host, timeout=15):
     无 GPU 或命令不可用时 ok=False 且 gpus 为空，不抛异常。
     """
     try:
-        client = get_cached_client(host, timeout=timeout)
+        client = _connect_any(host, timeout=timeout)
         _, out, _ = run(client, _GPU_APPS_CMD, timeout=timeout, login_shell=False)
     except Exception:
         return {"ok": False, "gpus": [], "error": "采集失败"}
@@ -847,7 +1029,7 @@ def gpu_processes(host, timeout=15):
 
 def env_facts(host, timeout=40):
     """T-08：一次性采集可留存的环境事实（python / pip / conda / CUDA / OS）。"""
-    client = get_cached_client(host, timeout=timeout)
+    client = _connect_any(host, timeout=timeout)
     py = shlex.quote(host.get("python_bin") or "python3")
     cmd = "\n".join([
         "echo '<<PY>>'", f"{py} -V 2>&1 | head -3",

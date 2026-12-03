@@ -33,9 +33,30 @@
 - v12：E5/E6/E9 —— experiments.deleted_at/deleted_by 与 projects.deleted_at（回收站软删）、
       notifications（站内通知）、user_sessions（登录设备）、users.totp_secret/totp_enabled、
       users.token_scope/token_expires_at（token 作用域与有效期）。
+- v13：全局搜索 FTS5 —— search_fts 虚表（trigram 优先，退回 unicode61）、
+      实验/项目/结论三张表的增删改触发器；建不出来时 schema_meta.search_fts=0，搜索走 LIKE。
+- v14：GPU 采样落库 —— gpu_samples（明细，缓冲区批量写）+ gpu_samples_daily（按天聚合归档）。
+- v15：参数网格批量运行 + 产物登记 —— run_batches 表、runs.batch_id/params_json、
+      artifacts 表（run 结束后扫描远端产物目录登记，下载走 SFTP 流式读取）。
+- v16：本机（零服务器）执行 —— hosts.kind（ssh | local，每用户一条本机记录）、
+      experiments.exec_target / default_host_id（创建实验时选的执行位置）。
+- v17：执行器租约 —— run_leases（owner / fencing / 心跳 / 过期）+ runs.summary_state，
+      多进程下 run 只被一个执行器持有，失控持有一律靠过期接管。
+- v18：结论溯源 —— conclusions.verify_status（unverified | verified | stale）+
+      conclusion_history（每次编辑留一版），回答「这条结论现在还站得住吗」。
+- v19：预算账本 —— budget_ledger（reserve | settle | release | adjust），
+      启动前预扣、结束时结算，SUM(amount) 即项目占用额，支持与 usage_log 对账。
+- v20：命令策略 —— command_policies（allow|confirm|approve|deny）+
+      command_approvals（owner 审批单，10 分钟超时视为拒绝）。
+- v21：进程心跳 —— process_beats（web / worker 各自的 beat_at），
+      /healthz 用它判「执行器是否还活着」，超过阈值直接 503。
+- v22：审计项目归属 —— audit_log.project_id（项目级动作不再借用 experiment_id），
+      支撑项目 owner 的 /api/projects/<pid>/audit。
+- v23：实验台账（第十三版 N1/N5）—— experiment_hypotheses 假设表；
+      run_batches.steps_json/kind（步骤流水线）；run_queue.batch_id/step_index。
 """
 
-CURRENT_VERSION = 12
+CURRENT_VERSION = 23
 
 
 def version_of(conn):

@@ -117,8 +117,12 @@ async function refreshHostActivity() {
   } catch (e) { pollFailed(); }
 }
 
+function pollLabel(ms) {
+  return ms % 1000 === 0 ? `${ms / 1000} 秒` : `${(ms / 1000).toFixed(1)} 秒`;
+}
+
 function renderHostProcesses(procs, error) {
-  const head = '<div class="proc-head">手动运行的 Python 脚本 <span class="tiny faint">SSH ps 扫描 · 每 10 秒</span></div>';
+  const head = `<div class="proc-head">手动运行的 Python 脚本 <span class="tiny faint">SSH ps 扫描 · 每 ${pollLabel(HOST_POLL.process)}</span></div>`;
   if (error) return head + `<div class="tiny" style="color:var(--err)">扫描失败：${esc(error)}</div>`;
   if (!procs || !procs.length) return head + '<div class="host-run-empty">未发现手动运行的 Python 脚本</div>';
   return head + procs.map(p => `
@@ -153,12 +157,36 @@ async function refreshHostProcesses() {
   procRefreshing = false;
 }
 
-let activityTimer = null, processTimer = null;
-function startPolling() {
-  if (!activityTimer) { refreshHostActivity(); activityTimer = setInterval(refreshHostActivity, 5000); }
-  if (!processTimer) { refreshHostProcesses(); processTimer = setInterval(refreshHostProcesses, 10000); }
+// I-12：轮询间隔跟随设置页的「监控刷新间隔」，不再写死 5s/10s。
+// 默认 5s；SSH ps 扫描更重，按设置的 2 倍跑（最低 10s，避免把跳板机扫挂）。
+const HOST_POLL = { activity: 5000, process: 10000, loaded: false };
+async function loadPollSettings() {
+  if (HOST_POLL.loaded) return;
+  HOST_POLL.loaded = true;
+  try {
+    const cfg = await api('/api/settings');
+    const m = (cfg && cfg.monitor) || {};
+    const sec = Number(m.interval_sec || 0);
+    if (sec >= 2) {
+      HOST_POLL.activity = Math.min(60, sec) * 1000;
+      HOST_POLL.process = Math.max(10000, HOST_POLL.activity * 2);
+    }
+  } catch (e) { /* 设置读不到就沿用默认值 */ }
+}
+
+let activityTimer = null, processTimer = null, pollGen = 0;
+async function startPolling() {
+  if (activityTimer || processTimer) return;
+  const gen = ++pollGen;
+  await loadPollSettings();
+  if (gen !== pollGen || document.hidden) return;
+  refreshHostActivity();
+  activityTimer = setInterval(refreshHostActivity, HOST_POLL.activity);
+  refreshHostProcesses();
+  processTimer = setInterval(refreshHostProcesses, HOST_POLL.process);
 }
 function stopPolling() {
+  pollGen++;
   clearInterval(activityTimer); clearInterval(processTimer);
   activityTimer = null; processTimer = null;
 }

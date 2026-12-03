@@ -116,6 +116,25 @@
         <input type="file" id="dir-input" hidden multiple webkitdirectory directory
                aria-label="上传 baseline 代码文件夹">
       </div>
+      <div class="field">
+        <div class="field-head">
+          <span>跑在哪 <em class="faint">本机免配 SSH；创建后仍可临时切换</em></span>
+        </div>
+        <div class="exec-pick" id="exec-pick">
+          <label class="exec-opt">
+            <input type="radio" name="exec-target" value="local" id="exec-local">
+            <span><b>本机</b><em>这台服务器直接跑，不用连远程</em></span>
+          </label>
+          <label class="exec-opt">
+            <input type="radio" name="exec-target" value="ssh" id="exec-ssh">
+            <span><b>服务器</b><em>SSH 到你的 GPU 机器</em></span>
+          </label>
+          <select id="exec-host" aria-label="选择运行服务器">
+            {% for h in hosts %}{% if h.kind != 'local' %}<option value="{{ h.id }}">{{ h.name }}</option>{% endif %}{% endfor %}
+          </select>
+        </div>
+        <div class="tiny faint" id="exec-tip"></div>
+      </div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
         <button class="btn bright" id="btn-create">创建实验 →</button>
         <button class="btn" id="btn-toggle-batch">批量参数实验</button>
@@ -308,6 +327,8 @@
         <option value="max">越大越好</option>
         <option value="min">越小越好</option>
       </select>
+      <span class="tiny faint" style="margin-left:6px">散点 X 轴</span>
+      <select id="cmp-xmetric" aria-label="散点图 X 轴指标" style="font:inherit;font-size:12px;padding:5px 8px;background:var(--surface);border:1px solid var(--rule);color:var(--ink)"></select>
       <button class="btn ghost sm" id="cmp-top3">只看 Top-3</button>
       <button class="btn ghost sm" id="cmp-share">播报扫描结论</button>
       <span class="tiny faint" id="cmp-top3-hint"></span>

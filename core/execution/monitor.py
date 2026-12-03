@@ -6,6 +6,7 @@
 """
 import collections
 import json
+import logging
 import posixpath
 import threading
 import time
@@ -14,6 +15,8 @@ import traceback
 import config
 from core import bus, db, ssh_runner
 
+log = logging.getLogger(__name__)
+
 MAX_RUNTIME_SEC = 24 * 3600        # 最长盯 24 小时
 DEAD_CONFIRM_TICKS = 3             # 连续 3 次确认进程死了才算失败
 CONN_FAIL_TICKS = 5                # 连续 5 次连不上判定失联
@@ -21,8 +24,15 @@ CFG_TTL_SEC = 300                  # monitor 配置缓存时长（load_config �
 
 _runs = {}             # run_id -> 巡检参数（在盯就意味着"活着"）
 _states = {}           # run_id -> 每 run 的循环状态（offset / dead_ticks / ...）
+_leases = {}           # run_id -> (owner, fencing)  A1：本进程持有的执行权
 _host_workers = {}     # host_id -> worker 线程
 _lock = threading.Lock()
+
+GPU_FLUSH_SEC = 30     # GPU 采样先进缓冲，最多攒 30 秒写一次库
+GPU_FLUSH_ROWS = 240   # 或攒够 240 行就写
+_gpu_buf = []          # 待落库的采样行
+_gpu_buf_lock = threading.Lock()
+_gpu_buf_at = [0.0]    # 上次落库时间
 
 
 def is_watching(run_id):
@@ -34,6 +44,54 @@ def watching_count():
     """当前在盯的 run 数（/healthz 与测试用）。"""
     with _lock:
         return len(_runs)
+
+
+def set_lease(run_id, owner, fencing):
+    """A1：登记本进程对该 run 的执行权，巡检时用它判断是否还被允许写状态。"""
+    with _lock:
+        _leases[int(run_id)] = (str(owner), int(fencing))
+
+
+def revoke_lease(run_id, owner, fencing):
+    """租约被接管：让巡检尽快停手（不标记失败，任务的新主人会接手）。"""
+    with _lock:
+        if _leases.get(int(run_id)) == (str(owner), int(fencing)):
+            _leases.pop(int(run_id), None)
+            spec = _runs.get(int(run_id))
+            if spec:
+                spec["lease_lost"] = True
+
+
+def lease_of(run_id):
+    """本进程持有的 (owner, fencing)；没有则 None。"""
+    with _lock:
+        return _leases.get(int(run_id))
+
+
+def probe(host, remote_dir, timeout=15):
+    """单 run 探活：远端是不是还活着、退出码是什么。
+
+    bootstrap / 租约巡检 / 接管都只需要这一个判定，所以从巡检循环里抽出来，
+    不再各写一份「连上去看两个文件」。
+    """
+    from core.execution import backend
+    client = backend.connect(host, timeout=timeout)
+    try:
+        sftp = client.open_sftp()
+        try:
+            exited, code = _read_exit(sftp, remote_dir)
+            alive = _is_alive(sftp, remote_dir)
+        finally:
+            try:
+                sftp.close()
+            except Exception:
+                pass
+        return {"exited": exited, "exit_code": code, "alive": alive}
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
 
 
 def watch(run_id, exp_id, host_id, remote_dir, interval=None, uid=None):
@@ -51,6 +109,7 @@ def watch(run_id, exp_id, host_id, remote_dir, interval=None, uid=None):
             "remote_dir": remote_dir,
             "interval": max(1, int(interval or 10)),
             "uid": uid,
+            "lease": _leases.get(run_id),
         }
         _states[run_id] = {
             "t0": time.time(), "offset": 0, "dead_ticks": 0, "fail_ticks": 0,
@@ -110,6 +169,45 @@ def _forget(run_id):
         _states.pop(run_id, None)
 
 
+def _buffer_gpu(spec, gpus):
+    """把一次 GPU 采样塞进缓冲区，攒够时间或条数再整批写库。"""
+    ts = time.time()
+    rows = []
+    for g in gpus:
+        try:
+            idx = int(g.get("index"))
+        except (TypeError, ValueError):
+            idx = -1
+        rows.append({
+            "run_id": spec["run_id"], "experiment_id": spec["exp_id"],
+            "host_id": spec["host_id"], "gpu_index": idx,
+            "name": g.get("name") or "", "util": g.get("util"),
+            "mem_used_mb": g.get("mem_used"), "mem_total_mb": g.get("mem_total"),
+            "ts": ts,
+        })
+    with _gpu_buf_lock:
+        _gpu_buf.extend(rows)
+        due = (len(_gpu_buf) >= GPU_FLUSH_ROWS
+               or ts - (_gpu_buf_at[0] or ts) >= GPU_FLUSH_SEC)
+    if due:
+        flush_gpu_samples()
+
+
+def flush_gpu_samples():
+    """把缓冲区批量写库；失败只丢这一批，绝不打断监控循环。"""
+    with _gpu_buf_lock:
+        batch = list(_gpu_buf)
+        del _gpu_buf[:]
+        _gpu_buf_at[0] = time.time()
+    if not batch:
+        return 0
+    try:
+        return db.add_gpu_samples(batch)
+    except Exception:
+        traceback.print_exc()
+        return 0
+
+
 def _monitor_cfg(st):
     """monitor 配置带 TTL 缓存：原实现每 run 取一次，现在每 tick 会取，必须缓存。"""
     now = time.time()
@@ -126,13 +224,21 @@ def _tick(spec, st):
     st["tick"] += 1
     tick = st["tick"]
 
+    # A1：执行权丢给别人就立刻停手——旧进程继续写状态会把新进程的记录搅乱
+    lease = spec.get("lease")
+    if spec.get("lease_lost") or (lease and not db.lease_valid(run_id, lease[0], lease[1])):
+        bus.note(exp_id, "该 run 的执行权已由其它执行器接管，本进程停止监控",
+                 "warn", run_id)
+        return False
+
     # 心跳：让重启后的 bootstrap 能区分"真在跑"和"监控已死但状态还是 running"
     try:
         db.touch_run(run_id)
     except Exception:
         pass
     if time.time() - st["t0"] > MAX_RUNTIME_SEC:
-        _finish(run_id, exp_id, "failed", "超过最长监控时长，已停止监控（远程进程可能仍在跑）")
+        _finish(run_id, exp_id, "failed", "超过最长监控时长，已停止监控（远程进程可能仍在跑）",
+                lease=lease)
         return False
 
     host = st["host"]
@@ -142,7 +248,8 @@ def _tick(spec, st):
 
     client = None
     try:
-        client = ssh_runner.get_cached_client(host, timeout=15)
+        from core.execution import backend
+        client = backend.connect(host, timeout=15)
         st["fail_ticks"] = 0
         sftp = client.open_sftp()
 
@@ -165,6 +272,7 @@ def _tick(spec, st):
                 gpus = ssh_runner.parse_gpu(out)
                 if gpus:
                     bus.gpu(exp_id, gpus, run_id)
+                    _buffer_gpu(spec, gpus)
             except Exception:
                 pass
 
@@ -175,15 +283,19 @@ def _tick(spec, st):
         if exited:
             # 把最后一点日志读完
             _drain(host, remote_dir, st["offset"], exp_id, run_id, st["recent"].append, st["recent"])
+            _collect_artifacts(host, remote_dir, run_id, exp_id)
             status = "finished" if code == "0" else "failed"
-            _finish(run_id, exp_id, status, f"进程退出，exit_code={code}", exit_code=code)
+            _finish(run_id, exp_id, status, f"进程退出，exit_code={code}", exit_code=code,
+                    lease=lease)
             return False
 
         if not alive:
             st["dead_ticks"] += 1
             if st["dead_ticks"] >= DEAD_CONFIRM_TICKS:
                 _drain(host, remote_dir, st["offset"], exp_id, run_id, st["recent"].append, st["recent"])
-                _finish(run_id, exp_id, "failed", "进程已消失且没有写入退出码（可能被 OOM 杀掉或异常中断）")
+                _collect_artifacts(host, remote_dir, run_id, exp_id)
+                _finish(run_id, exp_id, "failed",
+                        "进程已消失且没有写入退出码（可能被 OOM 杀掉或异常中断）", lease=lease)
                 return False
         else:
             st["dead_ticks"] = 0
@@ -194,7 +306,7 @@ def _tick(spec, st):
 
         # F4：指标护栏（每 5 个 tick 检查一次，触发则停 run 并收尾）
         if tick % 5 == 0 and _check_guards(run_id, exp_id, host, remote_dir):
-            _finish(run_id, exp_id, "stopped", "指标护栏触发，已自动停止")
+            _finish(run_id, exp_id, "stopped", "指标护栏触发，已自动停止", lease=lease)
             return False
 
     except Exception as e:
@@ -208,7 +320,8 @@ def _tick(spec, st):
         if st["fail_ticks"] == 3:
             bus.note(exp_id, f"监控连接异常：{e}，正在重试…", "warn", run_id)
         if st["fail_ticks"] >= CONN_FAIL_TICKS:
-            _finish(run_id, exp_id, "lost", f"连续 {st['fail_ticks']} 次无法连接服务器，监控中止：{e}")
+            _finish(run_id, exp_id, "lost",
+                    f"连续 {st['fail_ticks']} 次无法连接服务器，监控中止：{e}", lease=lease)
             return False
     return True
 
@@ -413,7 +526,8 @@ def _maybe_auto_heal(run_id, exp_id):
 
 def _drain(host, remote_dir, offset, exp_id, run_id, sink, recent):
     try:
-        client = ssh_runner.get_cached_client(host, timeout=15)
+        from core.execution import backend
+        client = backend.connect(host, timeout=15)
         sftp = client.open_sftp()
         for _ in range(3):
             offset = ssh_runner._stream_log(sftp, remote_dir, "run.log", offset, exp_id, run_id, sink)
@@ -424,11 +538,54 @@ def _drain(host, remote_dir, offset, exp_id, run_id, sink, recent):
         ssh_runner.flush_tail(run_id, list(recent))
 
 
-def _finish(run_id, exp_id, status, message, exit_code=None):
+def _collect_artifacts(host, remote_dir, run_id, exp_id):
+    """run 收尾时扫一遍远端产物目录并登记；扫描失败不影响收尾流程。"""
+    try:
+        from core.integration import artifacts as artifacts_mod
+        from core.execution import backend
+        client = backend.connect(host, timeout=15)
+        sftp = client.open_sftp()
+        try:
+            items = artifacts_mod.scan_sftp(sftp, remote_dir)
+        finally:
+            try:
+                sftp.close()
+            except Exception:
+                pass
+        if not items:
+            return
+        # 监控跑在后台线程，上下文里可能没有登录用户：按实验归属回填，别落到默认 admin
+        owner = (db.get_experiment(exp_id) or {}).get("user_id") or config.current_uid()
+        artifacts_mod.register(run_id, exp_id, items, uid=owner)
+        db.add_event(exp_id, run_id, "已登记产物 %d 个" % len(items), kind="stage")
+    except Exception:
+        pass          # 产物是增强能力，扫不到不能影响 run 收尾
+
+
+def _finish(run_id, exp_id, status, message, exit_code=None, lease=None):
+    flush_gpu_samples()               # run 收尾时把缓冲里的采样先落库
     fields = {"status": status, "finished_at": db.now()}
     if exit_code is not None:
         fields["exit_code"] = str(exit_code)
-    db.update_run(run_id, **fields)
+    lease = lease or lease_of(run_id)
+    if lease:
+        # A1：结束态写入带 fencing —— 租约已被别的执行器接管时，
+        # 这里的迟到写入会被丢弃，避免覆盖新 worker 的结论与总结。
+        if not db.finish_run_guarded(run_id, lease[0], lease[1], **fields):
+            log.warning("run=%s 租约已易主，放弃写入结束态（%s）", run_id, status)
+            return
+    else:
+        db.update_run(run_id, **fields)
+    # A6：这个 run 是某些结论的证据——它重新跑过，原来的复核状态就不再可信
+    try:
+        db.invalidate_conclusions_for_run(run_id)
+    except Exception:
+        pass
+    # A5：结算实际花费并退回预扣（没有预扣的 run 自动跳过）
+    try:
+        db.settle_run_budget(run_id)
+    except Exception:
+        pass
     level = "info" if status == "finished" else "error"
     bus.note(exp_id, message, level, run_id)
     db.add_event(exp_id, run_id, message, kind="stage", level=level)

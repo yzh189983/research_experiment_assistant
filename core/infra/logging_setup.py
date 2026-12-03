@@ -9,8 +9,10 @@
 - 所有日志过一遍 `RedactFilter`，避免把密码/Key/token 打进日志；
 - 级别用 `REKIT_LOG_LEVEL`（默认 INFO）控制。
 """
+import json
 import logging
 import os
+from datetime import datetime
 
 from flask import g, has_request_context
 
@@ -46,6 +48,33 @@ class RedactFilter(logging.Filter):
         return True
 
 
+class JsonFormatter(logging.Formatter):
+    """A8：REKIT_LOG_FORMAT=json 时的结构化输出，方便 Loki / ELK 直接按字段查。
+
+    除固定字段外，只透出调用方通过 `extra=` 显式传入的业务字段
+    （user_id / run_id / path / duration_ms …），不把整个 record 全倒出来。
+    """
+
+    EXTRA_FIELDS = ("user_id", "run_id", "experiment_id", "project_id", "path",
+                    "method", "status", "duration_ms", "ip")
+
+    def format(self, record):
+        payload = {
+            "ts": datetime.fromtimestamp(record.created).isoformat(timespec="milliseconds"),
+            "level": record.levelname,
+            "logger": record.name,
+            "rid": getattr(record, "rid", "-") or "-",
+            "msg": record.getMessage(),
+        }
+        for key in self.EXTRA_FIELDS:
+            val = getattr(record, key, None)
+            if val not in (None, ""):
+                payload[key] = val
+        if record.exc_info:
+            payload["exc"] = self.formatException(record.exc_info)
+        return json.dumps(payload, ensure_ascii=False)
+
+
 _configured = False
 
 
@@ -55,9 +84,12 @@ def setup_logging(level=None):
     if _configured:
         return logging.getLogger()
     level_name = str(level or os.environ.get("REKIT_LOG_LEVEL") or "INFO").upper()
-    fmt = logging.Formatter(
-        "%(asctime)s %(levelname)-5s [%(rid)s] %(name)s: %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S")
+    if str(os.environ.get("REKIT_LOG_FORMAT") or "").lower() == "json":
+        fmt = JsonFormatter()
+    else:
+        fmt = logging.Formatter(
+            "%(asctime)s %(levelname)-5s [%(rid)s] %(name)s: %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S")
     handlers = [logging.StreamHandler()]
 
     # 落盘 + 轮转：以 nohup / 服务方式启动时 stdout 往往没人接，日志必须留一份

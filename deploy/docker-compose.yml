@@ -1,0 +1,47 @@
+# 生产部署：web 与 worker 拆成两个容器，共享同一份 data/（SQLite + 日志 + 配置）。
+#   docker compose -f deploy/docker-compose.yml up -d --build
+#   docker compose -f deploy/docker-compose.yml logs -f worker
+#
+# 为什么拆开：gunicorn 多进程各自跑队列会重复抢同一个 run（虽然有租约兜底，
+# 但会白跑探活）；拆开后 web 只服务 HTTP，执行与巡检只有 worker 一个进程在做。
+name: rekit
+
+x-common: &common
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+  image: rekit:latest
+  restart: unless-stopped
+  env_file:
+    - ../.env
+  environment:
+    REKIT_LOG_FORMAT: json
+    REKIT_HOST: 0.0.0.0
+    REKIT_PORT: "7788"
+  volumes:
+    - ../data:/app/data          # 数据库、证书、日志、工作区都在这里，两个服务共用
+    - ~/.ssh:/home/rekit/.ssh:ro # 部署到 SSH 目标机用的私钥（只读挂载）
+
+services:
+  web:
+    <<: *common
+    command: ["/bin/sh", "/app/deploy/docker-entrypoint.sh"]
+    environment:
+      REKIT_ROLE: web
+      REKIT_LOG_FORMAT: json
+      REKIT_EXPECT_WORKER: "1"   # 执行器心跳停了 /healthz 直接 503，反代能报警
+      REKIT_GUNICORN_WORKERS: "4"
+      REKIT_GUNICORN_THREADS: "8"
+    ports:
+      - "7788:7788"
+
+  worker:
+    <<: *common
+    command: ["/bin/sh", "/app/deploy/docker-entrypoint.sh"]
+    environment:
+      REKIT_ROLE: worker
+      REKIT_LOG_FORMAT: json
+      REKIT_MAX_ACTIVE_RUNS: "2"     # 同时最多跑几个 run，按机器规格调
+      REKIT_LEASE_PATROL_SEC: "5"    # 租约巡检间隔（租约 15s / 续约 5s）
+    depends_on:
+      - web                          # 首个 web 实例负责建库与迁移
