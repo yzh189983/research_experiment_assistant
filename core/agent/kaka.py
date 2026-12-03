@@ -6,7 +6,6 @@
 - 回答找不到证据时明确说“证据不足”，不编造。
 """
 import json
-import re
 import time
 
 import config

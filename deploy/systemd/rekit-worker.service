@@ -1,0 +1,33 @@
+[Unit]
+Description=REKIT 科研实验助手 · Worker（队列 / 租约巡检 / 回收）
+Documentation=file:///opt/rekit/deploy/README.md
+After=network-online.target rekit-web.service
+Wants=network-online.target
+PartOf=rekit.target
+
+[Service]
+Type=simple
+User=rekit
+Group=rekit
+WorkingDirectory=/opt/rekit
+Environment=REKIT_ROOT=/opt/rekit
+Environment=REKIT_ROLE=worker
+Environment=REKIT_LOG_FORMAT=json
+Environment=REKIT_MAX_ACTIVE_RUNS=2
+Environment=REKIT_LEASE_PATROL_SEC=5
+# 执行器不监听端口；它只轮询队列、续租约、探活远端进程
+ExecStart=/opt/rekit/.venv/bin/python -m core.execution.daemon
+Restart=always
+RestartSec=5
+# 收到 TERM 后把在跑的 run 交还给租约（15s 过期），别硬杀
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/opt/rekit/data
+
+[Install]
+WantedBy=multi-user.target

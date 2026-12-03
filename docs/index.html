@@ -357,6 +357,10 @@ body{padding-left:var(--nav-w)}
         <h3>结构化总结与核验</h3><p>LLM 优先、规则兜底。输出假设判定、异常、局限、下一步与论文段落，并把报告数字逐条回查指标、区分实测与推断，导出 Markdown / Word / PDF。</p>
       </div>
       <div class="card">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 5h16v14H4z"/><path d="M4 10h16M9 5v14"/><path d="M13 14l2 2 3-4"/></svg></div>
+        <h3>实验台账</h3><p>从「一次跑完」到「一组实验看得懂」：假设台账给出建议判定（采纳才落审计）、项目级组合矩阵一屏看 Δ / 判据 / 假设 / 花费、失败按签名聚类可批量重排、参数敏感性指出下一轮往哪收缩、有依赖的步骤串成流水线、两次 run 按数据 &gt; 代码 &gt; 超参归因、多实验同组对比可固定效应合并（附 I²）、每点成本排序。只摆事实与建议，不替人下结论。</p>
+      </div>
+      <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg></div>
         <h3>账号与个人主页</h3><p>自助注册、登录改密、session + API Token 双通道；个人主页保存科研方向与学术链接，数据按账号隔离。</p>
       </div>
@@ -587,7 +591,7 @@ body{padding-left:var(--nav-w)}
 
   <section id="roadmap">
     <div class="sec-head"><span class="sec-num">07</span><h2>优化路线与落地情况</h2><span class="en">Roadmap</span></div>
-    <p class="lead">按优先级分组。下面只列要点，完整的背景、做法与收益见配套文档《项目优化建议7.md》（质量层 T1–T36、功能层 F1–F24 已全部落地，历史建议见 <code>docs/已完成/</code>）；好友与协作域 H1–H7 见《项目优化建议8.md》，2026-11-26 全部落地。</p>
+    <p class="lead">按优先级分组。下面只列要点，完整的背景、做法与收益见配套文档《07-项目优化建议-第7版》（质量层 T1–T36、功能层 F1–F24 已全部落地，历史建议见 <code>docs/需求文档/已完成/</code>）；好友与协作域 H1–H7 见《08-项目优化建议-第8版》，2026-11-26 全部落地。</p>
     <div class="road">
       <div class="rgroup p0 road-full">
         <div class="rank">P0 · 工程地基（2026-11-18 已完成）</div>
@@ -747,13 +751,27 @@ body{padding-left:var(--nav-w)}
           <li><b style="color:var(--accent)">✓ app.py 拆分（已完成）</b>：7652 行 → 122 行装配入口，页面 / 实验 / 运行 / 终端 / 社交等按域拆进 <code>web/</code>，339 条路由与前端调用保持不变</li>
         </ul>
       </div>
+      <div class="rgroup p1 road-full">
+        <div class="rank">P1 · 实验台账（2026-12-03 已完成）</div>
+        <h3>从单次运行到实验台账</h3>
+        <ul>
+          <li><b style="color:var(--accent)">✓ N1 假设台账（已完成）</b>：假设绑指标与方向，跑完给建议判定（支持 / 不支持 / 证据不足）并附依据（p 值或「最近一次 0.8359 &lt; 阈值 0.85」）；采纳或改判才写审计，可重置继续攒证据</li>
+          <li><b style="color:var(--accent)">✓ N2 组合矩阵（已完成）</b>：项目页一屏列主指标 / Δ / 完成数 / 判据 x/y / 假设支持比 / 结论数 / 花费 / 每点成本；按列排序、按「判据未达 / 有失败 / 近 7 天」筛选，缺值不伪装成 0</li>
+          <li><b style="color:var(--accent)">✓ N3 失败聚类（已完成）</b>：按错误签名跨实验聚合，同类失败可一次性重排、标记忽略或看诊断，不再逐个点</li>
+          <li><b style="color:var(--accent)">✓ N4 参数敏感性（已完成）</b>：≥6 组 run 且每参数 ≥2 取值才分析，逐参数分箱给均值与波动，指出下一轮建议组合（可一键复制到批量表单）；明示「相关性非因果」，seed 不计入</li>
+          <li><b style="color:var(--accent)">✓ N5 步骤流水线（已完成）</b>：预处理 → 训练 → 评测按 <code>depends_on</code> 串起，最多 5 步；上游失败下游标「跳过」且不产生 run；可取消流水线，正在跑的一步不打断</li>
+          <li><b style="color:var(--accent)">✓ N6 差异归因（已完成）</b>：与同实验上一次 run 比，按 数据 &gt; 代码 &gt; 超参 固定顺序给差异（数据版本 / 指纹、git diff 文件与增删行、逐参数变化）；缺记录直说「没有锁定快照」，不猜「没变」</li>
+          <li><b style="color:var(--accent)">✓ N7 跨实验合并（已完成）</b>：≥2 个实验的同组对比固定效应加权合并，出 d / 95%CI / I² / k，可一键写入结论（标题标 <code>跨实验合并（k=N）</code>）；条件不一致返回具体原因</li>
+          <li><b style="color:var(--accent)">✓ N8 成本-收益（已完成）</b>：矩阵「¥/点」列与「性价比前三」，实验结论卡给花费 / 提升 / 每点成本；缺对照或单价时显示「—」并说明，只展示不参与判定</li>
+        </ul>
+      </div>
     </div>
-    <p class="note">※ 完整优化清单（含现状、问题、具体做法、预期收益与参考竞品）见 <code>docs/已完成/项目优化建议7.md</code>：质量层 T1–T36 与功能层 F1–F24 均已落地并附验收记录；第 9 版同行协作 R1–R7 见 <code>docs/已完成/项目优化建议9.md</code>；更早的建议同样归档在 <code>docs/已完成/</code>。</p>
+    <p class="note">※ 完整优化清单（含现状、问题、具体做法、预期收益与参考竞品）见 <code>docs/需求文档/已完成/产品路线图/07-项目优化建议-第7版-工程韧性.md</code>：质量层 T1–T36 与功能层 F1–F24 均已落地并附验收记录；第 9 版同行协作 R1–R7 见 <code>docs/需求文档/已完成/产品路线图/09-项目优化建议-第9版-可信协作.md</code>；第 13 版实验台账 N1–N8 见 <code>docs/需求文档/已完成/产品路线图/13-项目优化建议-第13版-从单次运行到实验台账.md</code>；更早的建议同样归档在 <code>docs/需求文档/已完成/</code>。</p>
   </section>
 
   <footer class="foot">
-    <span>科研实验助手 · rekit　|　项目介绍 v1.7</span>
-    <span class="mono">Updated 2026-12-01 · 本地优先 · 数据不出机</span>
+    <span>科研实验助手 · rekit　|　项目介绍 v1.8</span>
+    <span class="mono">Updated 2026-12-03 · 本地优先 · 数据不出机</span>
   </footer>
 
 </div>

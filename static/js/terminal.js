@@ -61,6 +61,26 @@
     term.loadAddon(fit);
     term.open(pane);
 
+    // U6：把「已提交审批 #12」变成可点链接，跳到项目页的审批卡
+    try {
+      term.registerLinkProvider({
+        provideLinks(lineNo, callback) {
+          const line = term.buffer.active.getLine(lineNo - 1);
+          const text = line ? line.translateToString(true) : '';
+          const m = /已提交审批 #(\d+)/.exec(text);
+          if (!m) return callback(undefined);
+          const pid = new URLSearchParams(location.search).get('pid') || '';
+          const start = text.indexOf(m[0]) + 1;
+          callback({ links: [{
+            text: m[0],
+            range: { start: { x: start, y: lineNo }, end: { x: start + m[0].length, y: lineNo } },
+            activate() { location.href = pid ? `/project/${pid}?tab=overview` : '/projects'; },
+            decorations: { underline: true, pointerCursor: true },
+          }] });
+        },
+      });
+    } catch (e) { /* 旧版 xterm 没有 link provider，退化为纯文本 */ }
+
     const tab = document.createElement('div');
     tab.className = 'sess-tab';
     tab.dataset.sess = String(id);

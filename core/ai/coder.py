@@ -8,7 +8,7 @@
 5. 异常要打印完整 traceback 并以非零码退出，方便判失败。
 """
 import json
-from core import llm, planner
+from core import llm
 
 SYSTEM = """你是资深科研工程师（ML/CV/NLP 方向），负责把实验方案写成可以直接在远程服务器上
 无人值守跑完的 Python 代码。你的代码必须一次跑通，宁可规模小也不要跑不动。只输出 JSON。"""

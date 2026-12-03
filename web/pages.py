@@ -5,11 +5,13 @@ P3 拆分的最后一批。搬进蓝图后端点名会带前缀（`pages.home_pa
 模板文件路径本身不变。
 """
 import json
+import os
 import re
 import time
 from datetime import date
 
-from flask import Blueprint, abort, g, redirect, render_template, request, session, url_for
+from flask import (Blueprint, abort, g, redirect, render_template, request, send_from_directory,
+                   session, url_for)
 
 import config
 from core import ai_eval, auth, db, kaka, llm, mail, report
@@ -35,6 +37,20 @@ bp = Blueprint("pages", __name__)
 
 def _set_active(name):
     g.active_page = name
+
+
+# 产品文档（docs/ 下的自包含单页 HTML）：工作台「使用指南」按钮打开。
+# 只放行白名单文件，避免把整个 docs 目录（含配置样例）暴露出去。
+_DOCS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs")
+_DOCS_PAGES = {"使用指南.html", "项目介绍.html", "index.html"}
+
+
+@bp.get("/docs/<path:name>")
+def docs_page(name):
+    """说明文档是静态单页，不依赖登录态，新人可以先读完再注册。"""
+    if name not in _DOCS_PAGES:
+        abort(404)
+    return send_from_directory(_DOCS_DIR, name)
 
 
 @bp.route("/login", methods=["GET", "POST"])
@@ -329,6 +345,17 @@ def invite_page(token):
                            wrong_user=wrong_user)
 
 
+def _hypothesis_panel(eid, uid=None):
+    """N1：假设台账 + 建议判定；异常时降级为空面板，不影响整页渲染。"""
+    try:
+        from core.analysis import ledger
+        return ledger.attach(eid, uid=uid)
+    except Exception as e:
+        return {"items": [], "counts": {"total": 0, "pending": 0, "supported": 0,
+                                        "rejected": 0, "inconclusive": 0, "suggested": 0},
+                "status_text": {}, "suggest_text": {}, "error": str(e)}
+
+
 @bp.route("/exp/<int:eid>")
 @auth.login_required
 def exp_page(eid):
@@ -360,6 +387,8 @@ def exp_page(eid):
         "run_datasets": json.loads(latest.get("dataset_json") or "[]") if latest else [],
         # F4：指标护栏配置
         "guard": db.list_guard_config(eid),
+        # N1：假设台账（含建议判定；只读计算，不写库）
+        "hypotheses": _hypothesis_panel(eid, uid=g._auth_user["id"]),
         "mode": exp.get("mode") or "autonomous",
         "checkpoint": exp.get("checkpoint") or "",
         "tags": exp.get("tags") or "",

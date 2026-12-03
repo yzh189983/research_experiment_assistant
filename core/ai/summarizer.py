@@ -95,6 +95,14 @@ def summarize(run_id, exp_id, status=None, force=False):
         raise ValueError("run 不存在")
     if run.get("summary_json") and not force:
         return json.loads(run["summary_json"])
+    # A1：跨进程幂等——只有一个进程能把 summary_state 从空改成 running
+    if not force and not db.begin_summary(run_id):
+        for _ in range(20):
+            time.sleep(0.1)
+            got = db.get_run(run_id) or {}
+            if got.get("summary_json"):
+                return json.loads(got["summary_json"])
+        return {}
 
     exp = db.get_experiment(exp_id)
     plan = json.loads(exp.get("plan_json") or "{}")
@@ -162,6 +170,7 @@ def summarize(run_id, exp_id, status=None, force=False):
         db.update_experiment(exp_id, checkpoint="done")
 
     db.update_run(run_id, summary_json=json.dumps(summary, ensure_ascii=False))
+    db.finish_summary(run_id, "done")
     try:
         from core import ai_trust
         evidence = ai_trust.build_evidence_from_summary(summary, run, exp)

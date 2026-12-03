@@ -15,8 +15,11 @@ from flask import Blueprint, Response, abort, g, jsonify, request
 import config
 from core import (auth, bus, crypto, db, gitlineage, kaka, ssh_runner,
                   stats as stats_mod, summarizer, workspace)
+from core.analysis import comparability
+from core.execution import pipeline as pipeline_mod
 from core.integration import data_drift
 from web import deps as webdeps
+
 from web.deps import (
     _MAX_BATCH,
     _copilot_gate,
@@ -82,6 +85,7 @@ def api_batch_compare():
     if not ids:
         return jsonify({"error": "请提供要对比的实验 id"}), 400
     rows = []
+    latest_runs = []          # A2：可比性门禁要拿最新 run 比数据集 / 环境 / 判据
     for eid in ids:
         exp = own_exp_or_404(eid, "read")
         plan = json.loads(exp.get("plan_json") or "{}")
@@ -113,12 +117,29 @@ def api_batch_compare():
             "run_id": (latest or {}).get("id"), "run_status": (latest or {}).get("status"),
             "git_sha": (latest or {}).get("git_sha") or "", "metrics": metrics,
         })
+        if latest and latest.get("status") == "finished":
+            latest_runs.append(latest)
     names = []
     for row in rows:
         for name in row["metrics"]:
             if name not in names:
                 names.append(name)
-    return jsonify({"rows": rows, "metric_names": names})
+    # A2：批量对比也要过可比性门禁。参数差异是实验设计（warn），
+    # 但数据集版本 / 判据锁定 / 环境主版本不同时，横向比大小没有意义。
+    comp = {"test_allowed": True, "summary": "", "factors": [],
+            "blocked": [], "checked_runs": [], "levels": {"ok": 0, "warn": 0, "blocker": 0}}
+    if len(latest_runs) >= 2:
+        try:
+            from core.analysis import comparability
+            comp = comparability.compare_groups(
+                {str(r.get("id")): [r] for r in latest_runs},
+                grid_whitelist=db.batch_param_keys([r["id"] for r in latest_runs]))
+        except Exception as e:      # 判定失败不该让对比表挂掉
+            log.warning("[batch/compare] 可比性判定失败: %s", e)
+    return jsonify({"rows": rows, "metric_names": names,
+                    "comparability": comp,
+                    "blocked": not comp.get("test_allowed", True),
+                    "blocked_reason": (comp.get("summary") or "") if not comp.get("test_allowed", True) else ""})
 
 
 @bp.post("/api/batch/retry-failed")
@@ -238,6 +259,81 @@ def _resolve_run_host(exp, payload):
     return None, "还没有可用的运行机器：创建实验时选「本机」，或先在主机页添加一台服务器"
 
 
+# 预检不判断的三类因子：新 run 还没跑，种子/样本量/快照都是空的，比了只会误报
+_PRE_IGNORE_FACTORS = {"seed", "samples", "git_sha"}
+
+
+@bp.post("/api/experiments/<int:eid>/precheck")
+def api_precheck(eid):
+    """U3：提交前可比性预演。只读——不建 run、不入队、不写审计。
+
+    把「本次要提交的组」拼成 run 描述，和最近一次已结束 run 比一遍，
+    只回传涉及待提交组的差异，避免把历史问题也算成新问题。
+    """
+    exp = own_exp_or_404(eid, "read")
+    d = request.get_json(silent=True) or {}
+    ds_ids = _ids_arg(d.get("dataset_ids"))
+    snapshot = []
+    if ds_ids:
+        try:
+            snapshot = db.dataset_snapshot(exp.get("project_id") or 0, ds_ids)
+        except Exception:
+            snapshot = []
+    combos = _expand_matrix(d.get("matrix")) if d.get("matrix") else []
+    if len(combos) > _MAX_BATCH:
+        return jsonify({"error": "一次最多 %d 组参数" % _MAX_BATCH}), 400
+    groups = combos or [{}]
+    snapshot_json = json.dumps(snapshot, ensure_ascii=False) if snapshot else ""
+    pending = [{
+        "id": -(i + 1),
+        "params_json": json.dumps(c, ensure_ascii=False) if c else "",
+        "dataset_json": snapshot_json,
+        "criteria_locked": bool(exp.get("criteria_locked")),
+        "git_sha": "",
+        # 语义是「假设这组跑完之后能不能比」，所以按 finished 描述
+        "status": "finished",
+        "env_json": "",
+    } for i, c in enumerate(groups)]
+    finished = [r for r in (db.list_runs(eid) or [])
+                if str(r.get("status") or "") == "finished"]
+    base = finished[0] if finished else None
+    if not base:
+        return jsonify({
+            "ok": True, "compared": False, "level": "ok", "factors": [],
+            "blockers": [], "warnings": [], "pending": len(pending),
+            "base_run_id": 0, "base_datasets": [], "base_datasets_missing": [],
+            "summary": "还没有已结束的运行，这次没有可比基线",
+        })
+    comp = comparability.compare([base] + pending, strict_params=False)
+    neg = {str(p["id"]) for p in pending}
+    factors = [f for f in (comp.get("factors") or [])
+               if f.get("key") not in _PRE_IGNORE_FACTORS
+               and any(k in neg for k in (f.get("detail") or {}))]
+    blockers = [f for f in factors if f["severity"] == "blocker" and not f["ok"]]
+    warns = [f for f in factors if f["severity"] == "warn" and not f["ok"]]
+    level = "blocker" if blockers else ("warn" if warns else "ok")
+    try:
+        base_ds = json.loads(base.get("dataset_json") or "[]")
+    except Exception:
+        base_ds = []
+    have = {int(x.get("id") or 0) for x in (snapshot or []) if isinstance(x, dict)}
+    base_ids = [int(x.get("id") or 0) for x in base_ds if isinstance(x, dict)]
+    return jsonify({
+        "ok": True, "compared": True, "level": level,
+        "factors": factors,
+        "blockers": [f["key"] for f in blockers],
+        "warnings": [f["key"] for f in warns],
+        "pending": len(pending),
+        "base_run_id": int(base.get("id") or 0),
+        "base_datasets": [{"id": int(x.get("id") or 0), "name": x.get("name") or "",
+                           "version": x.get("version") or "v1"}
+                          for x in base_ds if isinstance(x, dict)],
+        "base_datasets_missing": [i for i in base_ids if i and i not in have],
+        "summary": "；".join("%s（%s）" % (f["label"], f["why"])
+                            for f in (blockers or warns)[:4]),
+    })
+
+
 @bp.post("/api/experiments/<int:eid>/run")
 def api_run(eid):
     exp = own_exp_or_404(eid, "run")
@@ -274,6 +370,24 @@ def api_run(eid):
         qid = db.enqueue_run(eid, host_id, ds_ids, g._auth_user["id"])
         return jsonify({"ok": True, "queued": True, "queue_id": qid,
                         "position": db.queue_position(qid), "max_active": limit})
+    # A5：启动前预扣。预算为 0 的项目短路，行为与以前完全一致。
+    project_id = int(exp.get("project_id") or 0)
+    estimate, reservation = db.estimate_run_budget(eid, host_id), None
+    if project_id:
+        reservation = db.budget_reserve(project_id, estimate["amount"],
+                                        note="run 启动预扣（实验 #%s）" % eid)
+        if not reservation["ok"]:
+            qid = db.enqueue_run(eid, host_id, ds_ids, g._auth_user["id"],
+                                 state="blocked_budget")
+            db.ex("UPDATE run_queue SET error=? WHERE id=?",
+                  (reservation.get("reason") or "预算不足", qid))
+            bus.note(eid, reservation.get("reason") or "本月预算不足，已挂起等待放行",
+                     "warn", None)
+            db.add_audit(eid, "run", "预算不足，未启动",
+                         {"run_estimate": estimate, "budget": reservation,
+                          "queue_id": qid}, decision="挂起")
+            return jsonify({"ok": False, "blocked": "budget", "queue_id": qid,
+                            "budget": reservation, "estimate": estimate}), 402
     prev = db.latest_run(eid)
     try:
         prev_ds = json.loads((prev or {}).get("dataset_json") or "[]")
@@ -292,7 +406,11 @@ def api_run(eid):
             db.add_event(eid, None, msg, kind="error", level="error")
         except Exception:
             pass
+        if reservation and reservation.get("reservation_id"):
+            db.budget_cancel_reservation(reservation["reservation_id"])
         return jsonify({"error": msg}), 500
+    if reservation and reservation.get("reservation_id"):
+        db.budget_bind_run(reservation["reservation_id"], run_id)
     bus.status(eid, "running", run_id)
     try:
         data_drift.warn_on_start(eid, run_id)
@@ -300,12 +418,20 @@ def api_run(eid):
         log.warning("[data_drift] 检查失败：%s", crypto.redact(str(e)))
     if resume_ckpt:
         db.add_event(eid, run_id, f"续跑：从断点 {resume_ckpt} 继续", kind="stage")
-    webdeps.bg(eid, "run", lambda _eid, _rid=run_id, _hid=host_id, _code=code, _seed=seed,
-       _params=run_params: _job_run(_eid, _rid, _hid, _code, _seed, _params))
+    # A1：web 角色只入队，等执行器进程抢租约；all/默认角色保持进程内直接执行
+    from core.execution import worker as executor
+    delegated = executor.role() == "web"
+    if delegated:
+        bus.note(eid, "已入队，等待执行器接手", "info", run_id)
+    else:
+        webdeps.bg(eid, "run", lambda _eid, _rid=run_id, _hid=host_id, _code=code,
+                   _seed=seed, _params=run_params:
+                   _job_run(_eid, _rid, _hid, _code, _seed, _params))
     # F1：数据版本与上次不同就明确告诉前端（避免「换了数据却在对比旧结果」）
     changed = bool(prev_ds) and bool(snapshot) and prev_ds != snapshot
     return jsonify({"ok": True, "run_id": run_id, "git_sha": sha, "seed": seed,
                     "datasets": snapshot, "dataset_changed": changed,
+                    "delegated": delegated,
                     "prev_datasets": prev_ds if changed else []})
 
 
@@ -380,6 +506,202 @@ def _batch_worker(eid, bid, host_id, combos, uid, code, ds_ids, exp):
     bus.note(eid, "参数网格批量运行结束（共 %d 组）" % len(combos), "info", None)
 
 
+# ---------------- N5 步骤流水线 ----------------
+
+_PIPELINE_CANCELLED = 3
+
+
+def _pipeline_save(bid, steps):
+    db.update_run_batch(bid, steps_json=json.dumps(steps, ensure_ascii=False))
+
+
+def _pipeline_step(steps, name):
+    for s in steps:
+        if s.get("name") == name:
+            return s
+    return {}
+
+
+def _pipeline_queue_id(bid, index):
+    row = db.q1("""SELECT id FROM run_queue WHERE batch_id=? AND step_index=?
+                   ORDER BY id LIMIT 1""", (int(bid), int(index)))
+    return int(row["id"]) if row else 0
+
+
+def _pipeline_cancel_rest(bid, steps):
+    """取消所有还没开始的步骤；已经跑着的那步不打断，由 run 自己的取消负责。"""
+    for s in steps:
+        if s.get("status") == pipeline_mod.PENDING:
+            s.update(status=pipeline_mod.CANCELLED, error="流水线已取消",
+                     finished_at=db.now())
+            qid = _pipeline_queue_id(bid, s["index"])
+            if qid:
+                db.set_queue_state(qid, "cancelled", error="流水线已取消")
+    _pipeline_save(bid, steps)
+    db.cancel_queue_for_batch(bid)
+
+
+def _pipeline_worker(eid, bid, host_id, steps, uid, code, ds_ids, exp):
+    """按拓扑序串行跑步骤：依赖全部 done 才启动；任一步失败，下游标 skipped。"""
+    with config.as_user(uid):
+        # 别把「提交后立刻取消」的状态覆盖掉
+        first = db.get_run_batch(bid, uid=uid) or {}
+        if int(first.get("started") or 0) == _PIPELINE_CANCELLED:
+            _pipeline_cancel_rest(bid, steps)
+            return
+        db.update_run_batch(bid, started=1)
+    _pipeline_save(bid, steps)
+    for step in steps:
+        with config.as_user(uid):
+            batch = db.get_run_batch(bid, uid=uid) or {}
+        if int(batch.get("started") or 0) == _PIPELINE_CANCELLED:
+            with config.as_user(uid):
+                _pipeline_cancel_rest(bid, steps)
+            return
+
+        blockers = []
+        for dep in step.get("depends_on") or []:
+            st = str(_pipeline_step(steps, dep).get("status") or "")
+            if st != pipeline_mod.DONE:
+                blockers.append("%s（%s）" % (dep, st or "未执行"))
+        if blockers:
+            step.update(status=pipeline_mod.SKIPPED,
+                        error="因 %s 未完成，未执行" % "、".join(blockers),
+                        finished_at=db.now())
+            with config.as_user(uid):
+                _pipeline_save(bid, steps)
+                qid = _pipeline_queue_id(bid, step["index"])
+                if qid:
+                    db.set_queue_state(qid, "skipped", error=step["error"])
+                db.add_event(eid, None,
+                             "流水线步骤「%s」跳过：%s" % (step["name"], step["error"]),
+                             kind="stage", level="warning")
+            continue
+
+        step.update(status=pipeline_mod.RUNNING, error="", started_at=db.now())
+        with config.as_user(uid):
+            _pipeline_save(bid, steps)
+            qid = _pipeline_queue_id(bid, step["index"])
+            if qid:
+                db.set_queue_state(qid, "running")
+        run_id, status, err = 0, "failed", ""
+        try:
+            with config.as_user(uid):
+                step_code = dict(code)
+                step_code["entry"] = step.get("entry") or pipeline_mod.DEFAULT_ENTRY
+                run_id, seed, _sha, _ = _create_run_row(
+                    eid, exp, host_id, step_code, ds_ids,
+                    params={"step": step["name"]}, batch_id=bid)
+                db.add_event(eid, run_id,
+                             "流水线 %d/%d 启动：%s（%s）" % (
+                                 step["index"] + 1, len(steps),
+                                 step["name"], step_code["entry"]),
+                             kind="stage")
+                ssh_runner.deploy_and_launch(run_id, host_id, eid, step_code,
+                                             seed=seed,
+                                             params={"step": step["name"]})
+            status = _wait_run(run_id)
+        except Exception as e:
+            status = "failed"
+            err = crypto.redact(str(e))
+        if status != "finished":
+            row = db.get_run(run_id) or {}
+            code_txt = row.get("exit_code")
+            if not err:
+                err = ("退出码 %s，步骤失败" % code_txt) if code_txt not in (None, "", 0) \
+                    else "运行结束状态：%s" % status
+        with config.as_user(uid):
+            step.update(status=pipeline_mod.DONE if status == "finished"
+                        else pipeline_mod.FAILED,
+                        run_id=run_id, error="" if status == "finished" else err,
+                        finished_at=db.now())
+            _pipeline_save(bid, steps)
+            if qid:
+                db.set_queue_state(qid, "done" if status == "finished" else "failed",
+                                   error="" if status == "finished" else err,
+                                   run_id=run_id or None)
+            if status != "finished":
+                db.add_event(eid, run_id or None,
+                             "流水线步骤「%s」失败：%s" % (step["name"], err),
+                             kind="error", level="error")
+        if status != "finished":
+            continue      # 继续遍历，下游会因依赖未 done 而 skipped
+    with config.as_user(uid):
+        db.update_run_batch(bid, started=2)
+    bus.note(eid, "步骤流水线结束（共 %d 步）" % len(steps), "info", None)
+
+
+@bp.post("/api/experiments/<int:eid>/pipelines")
+def api_pipeline_create(eid):
+    """提交一条步骤流水线；校验失败一律 400，不建批次、不入队。"""
+    exp = own_exp_or_404(eid, "run")
+    blocked = _copilot_gate(exp, "run")
+    if blocked:
+        return jsonify({"error": blocked}), 409
+    d = request.get_json(force=True) or {}
+    try:
+        steps = pipeline_mod.normalize(d.get("steps"))
+    except pipeline_mod.PipelineError as e:
+        return jsonify({"error": str(e)}), 400
+    if not exp.get("code_json"):
+        return jsonify({"error": "还没有代码，先执行「生成代码」"}), 400
+    host_id, host_err = _resolve_run_host(exp, d)
+    if host_err:
+        return jsonify({"error": host_err}), 400
+    code = json.loads(exp["code_json"])
+    files = {f.get("path") for f in code.get("files", [])}
+    missing = [s["entry"] for s in steps if s["entry"] not in files]
+    if missing:
+        return jsonify({"error": "入口文件不在代码里：%s" % "、".join(sorted(set(missing)))}), 400
+    for f in code.get("files", []):
+        try:
+            f["content"] = workspace.read_file(eid, f["path"])
+        except Exception:
+            pass
+    uid = g._auth_user["id"]
+    ds_ids = _ids_arg(d.get("dataset_ids"))
+    bid = db.create_run_batch(eid, host_id, {}, len(steps),
+                              note=d.get("note") or "", uid=uid,
+                              kind="pipeline", steps=steps)
+    if not bid:
+        return jsonify({"error": "创建流水线失败"}), 500
+    for s in steps:
+        qid = db.enqueue_run(eid, host_id, ds_ids, uid=uid)
+        db.queue_bind_batch(qid, bid, s["index"])
+    threading.Thread(target=_pipeline_worker,
+                     args=(eid, bid, host_id, steps, uid, code, ds_ids, dict(exp)),
+                     daemon=True).start()
+    return jsonify({"ok": True, "batch_id": bid, "total": len(steps),
+                    "steps": steps})
+
+
+@bp.post("/api/experiments/<int:eid>/batches/<int:bid>/cancel")
+def api_batch_cancel(eid, bid):
+    """取消整条流水线：未开始的步骤全 cancelled，不残留 queued。"""
+    own_exp_or_404(eid, "run")
+    batch = db.get_run_batch(bid)
+    if not batch or int(batch["experiment_id"]) != int(eid):
+        return jsonify({"error": "批次不存在"}), 404
+    if str(batch.get("kind") or "matrix") != "pipeline":
+        return jsonify({"error": "只有流水线支持整体取消；参数矩阵请逐个取消 run"}), 400
+    steps = batch.get("steps") or []
+    db.update_run_batch(bid, started=_PIPELINE_CANCELLED)
+    for s in steps:
+        if s.get("status") == pipeline_mod.PENDING:
+            s.update(status=pipeline_mod.CANCELLED, error="流水线已取消",
+                     finished_at=db.now())
+            qid = _pipeline_queue_id(bid, s["index"])
+            if qid:
+                db.set_queue_state(qid, "cancelled", error="流水线已取消")
+    _pipeline_save(bid, steps)
+    n = db.cancel_queue_for_batch(bid)
+    db.add_audit(eid, "batch", "取消流水线",
+                 {"batch_id": int(bid), "cancelled_steps": n},
+                 decision="取消流水线")
+    return jsonify({"ok": True, "cancelled": n,
+                    "steps": steps})
+
+
 @bp.post("/api/experiments/<int:eid>/batches")
 def api_batch_create(eid):
     exp = own_exp_or_404(eid, "run")
@@ -436,8 +758,20 @@ def api_batch_detail(eid, bid):
                 metric_names.append(name)
     done = [r for r in runs if (r.get("status") or "") in _TERMINAL_RUN_STATUS]
     ok = [r for r in runs if r.get("status") == "finished"]
-    return jsonify({"batch": batch, "runs": runs, "metrics": metric_names[:12],
-                    "progress": {"done": len(done), "ok": len(ok), "total": int(batch.get("total") or 0)}})
+    out = {"batch": batch, "runs": runs, "metrics": metric_names[:12],
+           "progress": {"done": len(done), "ok": len(ok),
+                        "total": int(batch.get("total") or 0)}}
+    steps = batch.get("steps") or []
+    if steps:
+        # N5：时间线按步骤分组——步骤名 + 状态 + 耗时，前端直接渲染
+        out["steps"] = [dict(s, duration=pipeline_mod.duration(s)) for s in steps]
+        out["step_counts"] = pipeline_mod.status_counts(steps)
+    # A5：成本归因 —— 每组花费 + 参数组合；给了 metric 时还算「每提升 1 点花多少」
+    metric = str(request.args.get("metric") or "").strip()
+    if metric and metric not in metric_names:
+        metric = ""
+    out["cost"] = db.batch_cost(bid, metric=metric)
+    return jsonify(out)
 
 
 @bp.get("/api/runs/<int:rid>/diff")
@@ -464,6 +798,21 @@ def api_run_diff(rid):
         return jsonify({"error": crypto.redact(str(e))}), 500
     return jsonify({"base": base_sha, "target": run["git_sha"],
                     "patch": patch or "无代码变更"})
+
+
+@bp.get("/api/runs/<int:rid>/attribution")
+def api_run_attribution(rid):
+    """N6：这次和上一次相比，数据 / 代码 / 超参分别哪里变了（只做客观对比）。"""
+    run = own_run_or_404(rid)
+    base_id = request.args.get("base", type=int)
+    if base_id:
+        base_run = own_run_or_404(base_id)
+        if base_run["experiment_id"] != run["experiment_id"]:
+            return jsonify({"error": "对比的运行不属于同一实验"}), 400
+    from core.analysis import attribution
+    out = attribution.build(run["experiment_id"], rid, base_id=base_id,
+                            uid=g._auth_user["id"])
+    return jsonify(out)
 
 
 @bp.post("/api/runs/<int:rid>/restore")
@@ -543,6 +892,11 @@ def api_stop(rid):
         ssh_runner.run(client, f"cd {run['remote_dir']} && [ -f .run.pid ] && kill $(cat .run.pid) || true")
         client.close()
         db.update_run(rid, status="stopped", finished_at=db.now())
+        # A5：停止也走结算（监控线程收到终态前可能已结算，这里幂等跳过）
+        try:
+            db.settle_run_budget(rid, note="手动停止结算")
+        except Exception:
+            pass
         bus.note(run["experiment_id"], "已发送停止信号", "warn", rid)
         return jsonify({"ok": True})
     except Exception as e:

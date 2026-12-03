@@ -13,3 +13,7 @@ venv/
 # 编辑器 / 系统
 .DS_Store
 *.swp
+
+# 测试覆盖产物
+.coverage
+coverage.xml

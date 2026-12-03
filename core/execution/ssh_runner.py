@@ -5,7 +5,6 @@
 - 每个 poll 新建一条 SSH 连接（3 秒一次，开销可接受），避免长时间空闲被中断。
 - 日志用 sftp 按 offset 增量读，不会把整个日志反复拉回来。
 """
-import hashlib
 import json
 import logging
 import math

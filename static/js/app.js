@@ -649,6 +649,192 @@ function drawLine(canvas, pts, opts = {}) {
   ctx.fillStyle = color; ctx.fill();
 }
 
+// 刻度标签：短、可读，避免 0.912345 这种长串
+function tickText(v) {
+  if (!isFinite(v)) return '';
+  const a = Math.abs(v);
+  if (a >= 10000) return (v / 1000).toFixed(1) + 'k';
+  if (a >= 100) return v.toFixed(0);
+  return String(parseFloat(v.toFixed(3)));
+}
+
+function chartTipOf(canvas) {
+  const host = canvas.closest('.chart-box') || canvas.parentElement;
+  if (!host) return null;
+  host.classList.add('has-tip');
+  let tip = host.querySelector('.chart-tip');
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.className = 'chart-tip';
+    tip.style.display = 'none';
+    host.appendChild(tip);
+  }
+  return tip;
+}
+
+// A4：多序列叠加（同一指标的多次 run 共用一张画布，颜色 + 图例区分）
+// 入参 series: [{label, color, points: [{x, y, run?, mid?}]}]
+// opts: {height, band:{x,mean,lo,hi}, area, xUnit:'step'|'s', metricName, eid}
+function drawLines(canvas, series, opts = {}) {
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.clientWidth, H = opts.height || 96;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  canvas.style.height = H + 'px';
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const list = (series || []).filter(s => (s.points || []).length);
+  const band = opts.band && opts.band.x && opts.band.x.length > 1 ? opts.band : null;
+  const all = list.flatMap(s => s.points || []);
+  const tip = chartTipOf(canvas);
+  if (tip) tip.style.display = 'none';
+  if (all.length < 2) {
+    canvas.onpointermove = canvas.onpointerleave = canvas.onclick = null;
+    return;
+  }
+
+  const labeled = W >= 150;
+  const pad = { l: labeled ? 40 : 4, r: labeled ? 12 : 4, t: 9, b: labeled ? 15 : 6 };
+  const xs = all.map(p => p.x).concat(band ? band.x : []);
+  const ys = all.map(p => p.y).concat(band ? band.hi.concat(band.lo) : []);
+  let xmin = Math.min(...xs), xmax = Math.max(...xs);
+  let ymin = Math.min(...ys), ymax = Math.max(...ys);
+  if (xmax - xmin < 1e-9) xmax = xmin + 1;
+  if (ymax - ymin < 1e-9) { ymax += 1; ymin -= 1; }
+  const yspan = ymax - ymin;
+  const px = v => pad.l + ((v - xmin) / (xmax - xmin)) * (W - pad.l - pad.r);
+  const py = v => pad.t + (1 - (v - ymin) / yspan) * (H - pad.t - pad.b);
+
+  // 网格 + Y 轴刻度
+  ctx.strokeStyle = '#E9E7DE'; ctx.lineWidth = 1;
+  ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.fillStyle = '#9A9585';
+  ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (let i = 0; i <= 2; i++) {
+    const t = i / 2;
+    const yy = pad.t + t * (H - pad.t - pad.b);
+    ctx.beginPath(); ctx.moveTo(pad.l, yy); ctx.lineTo(W - pad.r, yy); ctx.stroke();
+    if (labeled) {
+      const val = ymax - t * yspan;
+      ctx.fillText(tickText(val), pad.l - 5, yy);
+    }
+  }
+  // X 轴起止标签
+  if (labeled) {
+    ctx.textBaseline = 'top';
+    ctx.textAlign = 'left';
+    const u = opts.xUnit === 's' ? 's' : '';
+    ctx.fillText(tickText(xmin) + u, pad.l, H - pad.b + 3);
+    ctx.textAlign = 'right';
+    ctx.fillText(tickText(xmax) + u, W - pad.r, H - pad.b + 3);
+  }
+
+  // 均值带（±1σ）：多 run 时才有
+  if (band) {
+    ctx.beginPath();
+    band.x.forEach((xv, i) => (i ? ctx.lineTo(px(xv), py(band.hi[i])) : ctx.moveTo(px(xv), py(band.hi[i]))));
+    for (let i = band.x.length - 1; i >= 0; i--) ctx.lineTo(px(band.x[i]), py(band.lo[i]));
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(15,95,70,.10)'; ctx.fill();
+    ctx.beginPath();
+    band.x.forEach((xv, i) => (i ? ctx.lineTo(px(xv), py(band.mean[i])) : ctx.moveTo(px(xv), py(band.mean[i]))));
+    ctx.setLineDash([3, 3]); ctx.strokeStyle = 'rgba(15,95,70,.45)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  list.forEach((s, si) => {
+    const pts = s.points || [];
+    if (pts.length < 2) return;
+    const color = s.color || '#0F5F46';
+    // 单条曲线时铺面积，多曲线时保持干净
+    if (opts.area && list.length === 1) {
+      const grad = ctx.createLinearGradient(0, 0, 0, H);
+      grad.addColorStop(0, color + '22');
+      grad.addColorStop(1, color + '00');
+      ctx.beginPath();
+      ctx.moveTo(px(pts[0].x), py(pts[0].y));
+      pts.forEach(p => ctx.lineTo(px(p.x), py(p.y)));
+      ctx.lineTo(px(pts[pts.length - 1].x), H - pad.b);
+      ctx.lineTo(px(pts[0].x), H - pad.b);
+      ctx.closePath(); ctx.fillStyle = grad; ctx.fill();
+    }
+    ctx.beginPath();
+    pts.forEach((p, i) => (i ? ctx.lineTo(px(p.x), py(p.y)) : ctx.moveTo(px(p.x), py(p.y))));
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5; ctx.lineJoin = 'round'; ctx.stroke();
+    const last = pts[pts.length - 1];
+    ctx.beginPath(); ctx.arc(px(last.x), py(last.y), 2.2, 0, Math.PI * 2);
+    ctx.fillStyle = color; ctx.fill();
+  });
+
+  // 悬停：最近点 + 浮层（带 run 号可点回运行）
+  const xfmt = v => (opts.xUnit === 's' ? v.toFixed(1) + 's' : String(Math.round(v)));
+  const yfmt = v => String(parseFloat(Number(v).toFixed(4)));
+  let hideTimer = null;
+  const hide = () => { if (tip) tip.style.display = 'none'; };
+  canvas.onpointerleave = () => { hideTimer = setTimeout(hide, 160); };
+  if (tip) {
+    tip.onpointerenter = () => { if (hideTimer) clearTimeout(hideTimer); };
+    tip.onpointerleave = () => { hideTimer = setTimeout(hide, 120); };
+  }
+  canvas.onpointermove = ev => {
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+    const mx = ev.offsetX;
+    let best = null;
+    list.forEach(s => (s.points || []).forEach(p => {
+      const dx = Math.abs(px(p.x) - mx);
+      if (dx <= 9 && (!best || dx < best.dx)) best = { dx, p, s, cx: px(p.x), cy: py(p.y) };
+    }));
+    if (!best || !tip) { hide(); canvas.style.cursor = 'default'; return; }
+    canvas.style.cursor = 'crosshair';
+    const p = best.p;
+    const label = best.s.label || opts.metricName || '值';
+    const link = p.run && opts.eid
+      ? `<a class="chart-tip-go" href="/exp/${opts.eid}#run-${p.run}">查看 #${esc(p.run)} →</a>`
+      : '';
+    tip.innerHTML = `<div class="chart-tip-x">${esc(label)} · ${opts.xUnit === 's' ? 't=' : 'step '}${xfmt(p.x)}</div>
+      <div class="chart-tip-v">${esc(opts.metricName || '')} <b>${yfmt(p.y)}</b></div>${link}`;
+    tip.style.display = 'block';
+    const host = tip.parentElement;
+    const bx = canvas.offsetLeft + mx, by = canvas.offsetTop + my;
+    const maxLeft = Math.max(4, host.clientWidth - tip.offsetWidth - 6);
+    tip.style.left = Math.min(maxLeft, Math.max(4, bx + 12)) + 'px';
+    tip.style.top = Math.max(4, by - tip.offsetHeight - 10) + 'px';
+  };
+
+  // U9：图右上角挂一个 PNG 导出按钮。canvas 每次重绘都是新的，按钮跟着重建
+  const box = canvas.closest('.chart-box');
+  if (box) {
+    box.querySelectorAll('.chart-exp').forEach(b => b.remove());
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'chart-exp';
+    btn.title = '导出这张图（PNG）';
+    btn.textContent = 'PNG';
+    btn.addEventListener('click', ev => {
+      ev.stopPropagation();
+      if (typeof window.exportCanvasPng === 'function') {
+        window.exportCanvasPng(canvas, opts.metricName || 'chart');
+      }
+    });
+    box.appendChild(btn);
+  }
+}
+
+// U9：canvas 图导出 PNG。矢量图走「论文素材包」里的 figures/
+function exportCanvasPng(canvas, name) {
+  if (!canvas || typeof canvas.toBlob !== 'function') return;
+  canvas.toBlob(blob => {
+    if (!blob) { toast('导出失败：画布还是空的', true); return; }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${String(name || 'chart').replace(/[^\w.-]+/g, '_') || 'chart'}.png`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('已导出 PNG；要矢量图请用「论文素材包」里的 figures/');
+  }, 'image/png');
+}
+
 // ---------------- 卡卡助手：可爱形象 + 多轮对话抽屉 ----------------
 (function initKakaBuddy() {
   const buddy = document.getElementById('kaka-buddy');

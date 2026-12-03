@@ -4,6 +4,7 @@
 按 HTTP 语义选响应类型、抓取数据、设置下载文件名。
 """
 
+import json
 import time
 
 from flask import Blueprint, Response, abort, jsonify, request
@@ -227,3 +228,59 @@ def _report_or_404(eid):
     if data is None:
         abort(404)
     return data
+
+
+def _json_or_empty(raw):
+    try:
+        return json.loads(raw or "") or {}
+    except Exception:
+        return {}
+
+
+@bp.get("/api/experiments/<int:eid>/runs.csv")
+def api_exp_runs_csv(eid):
+    """附录：run 明细表 —— 一行一个 run，给表格软件做二次分析。
+
+    列固定为：run 号 / 状态 / 耗时 / 种子 / 参数 / 判据 / 结论 / 花费 / 产物数 / commit。
+    参数取实验级 parameters_json（所有 run 共享同一套自变量），
+    seed 取 `env_json.seed`（没有就留空，不猜）。
+    """
+    own_exp_or_404(eid, "read")
+    exp = db.get_experiment(eid) or {}
+    params = _json_or_empty(exp.get("parameters_json"))
+    costs = {int(x["run_id"]): x for x in
+             (db.experiment_gpu_cost(eid) or {}).get("runs", [])}
+    arts = {}
+    for a in db.list_artifacts(eid, limit=20000):
+        rid = int(a.get("run_id") or 0)
+        arts[rid] = arts.get(rid, 0) + 1
+
+    header = ["run_id", "status", "exit_code", "started_at", "finished_at",
+              "duration_min", "seed", "params", "criteria", "verdict",
+              "gpu_hours", "cost", "artifacts", "git_sha"]
+    body = []
+    for r in sorted(db.list_runs(eid), key=lambda x: int(x["id"])):
+        env = _json_or_empty(r.get("env_json"))
+        summ = _json_or_empty(r.get("summary_json"))
+        crit = ((summ.get("verification") or {}).get("criteria") or {})
+        dur = summ.get("duration")
+        if not dur and r.get("started_at") and r.get("finished_at"):
+            dur = float(r["finished_at"]) - float(r["started_at"])
+        cost = costs.get(int(r["id"])) or {}
+        body.append([
+            int(r["id"]), r.get("status") or "", r.get("exit_code") or "",
+            time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["started_at"]))
+            if r.get("started_at") else "",
+            time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["finished_at"]))
+            if r.get("finished_at") else "",
+            round(float(dur) / 60.0, 2) if dur else "",
+            env.get("seed", ""),
+            json.dumps(params, ensure_ascii=False) if params else "",
+            crit.get("summary") or ("" if not crit else
+                                    ("通过" if not crit.get("failed") else
+                                     "未通过：" + ", ".join(map(str, crit.get("failed") or [])))),
+            summ.get("verdict", ""), round(float(cost.get("gpu_hours") or 0), 3),
+            round(float(cost.get("cost") or 0), 4), arts.get(int(r["id"]), 0),
+            r.get("git_sha") or "",
+        ])
+    return _csv_response(header, body, "exp-%d-runs.csv" % int(eid))

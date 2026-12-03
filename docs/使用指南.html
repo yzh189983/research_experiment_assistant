@@ -211,6 +211,7 @@ body{padding-left:var(--nav-w)}
       <a href="#i18n">语言 / 可访问性</a>
       <a href="#stats">统计 / 审稿 / 自动化</a>
       <a href="#tools">搜索 / 对比 / 安全</a>
+      <a href="#ledger">实验台账</a>
       <a href="#cli">命令行</a>
       <a href="#faq">FAQ</a>
       <a href="项目介绍.html" style="color:var(--accent);font-weight:600">← 项目介绍</a>
@@ -218,7 +219,7 @@ body{padding-left:var(--nav-w)}
   </div>
 
   <header class="masthead">
-    <div class="eyebrow">User Guide · v1.2 · 2026-11</div>
+    <div class="eyebrow">User Guide · v1.3 · 2026-12</div>
     <h1>详细使用指南</h1>
     <div class="sub">从写下创新点，到拿到一份可提交的实验报告。</div>
     <div class="meta">
@@ -242,6 +243,7 @@ body{padding-left:var(--nav-w)}
       <li><a href="#advanced">进阶：核验 / 副驾驶 / 判据 / 护栏 / 统计 / 结论库</a></li>
       <li><a href="#social">好友、私信与同行协作（复核 / 复现 / 摘要）</a></li>
       <li><a href="#tools">全局搜索、跨实验对比、回收站与账号安全</a></li>
+      <li><a href="#ledger">实验台账：假设 / 矩阵 / 失败 / 敏感性 / 流水线 / 归因 / 合并 / 性价比</a></li>
       <li><a href="#report">导出报告与批量实验</a></li>
       <li><a href="#cli">命令行完全指南</a></li>
       <li><a href="#faq">常见问题排查</a></li>
@@ -623,6 +625,7 @@ bash launch.sh      <span class="cm"># 入口、SEED 与解释器已写好，按
       <li><b>宽表 CSV</b>：<code>/api/experiments/&lt;id&gt;/metrics-wide.csv</code>，每个 <code>step</code> 一行，列名是 <code>指标@runN</code>（如 <code>loss@run3</code>），缺值留空不填 0，Excel / pandas 直接对齐同一条横轴。</li>
       <li><b>打包 ZIP</b>：<code>/api/experiments/&lt;id&gt;/metrics.zip</code>，内含每个 run 一份长表（<code>run_id,name,value,step,ts</code>）、一份汇总宽表和 README，适合发给合作者或存档。</li>
       <li>单 run 长表：<code>/api/runs/&lt;run_id&gt;/metrics.csv</code>。</li>
+      <li><b>run 明细表</b>：<code>/api/experiments/&lt;id&gt;/runs.csv</code>，一行一个 run，含状态、耗时、种子、参数、判据是否达标、GPU 花费、产物数与 commit —— 写论文的「实验设置表」可以直接用它对齐。</li>
       <li>编码统一 UTF-8 + BOM、换行 `\r\n`，中文指标名在 Excel 里不乱码。</li>
     </ul>
     <div class="tip-box">导出走的是正常登录态：别人的私有实验直接 404（不泄露存在性），项目 viewer 以上的成员可读。</div>
@@ -1047,6 +1050,117 @@ python3 tools/demo_finished.py --reset    <span class="cm"># 造「已跑完、�
     <div class="tip-box">命令行登录带两步验证的账号时，加 <code>--code 123456</code>；不带会返回 <code>need_2fa</code> 提示。</div>
   </section>
 
+  <!-- 8.6 实验台账（第十三版 N1–N8） -->
+  <section id="ledger">
+    <div class="sec-head"><span class="sec-num">＋</span><h2>实验台账：从「跑完一次」到「一组实验看得懂」</h2><span class="en">Experiment Ledger</span></div>
+    <p class="lead">前 12 版把「一次运行」做扎实了：能跑、能盯、能核验、能复现。第 13 版解决的是另一层问题——手上有十几个 run、几个实验之后，<b>该看哪一行、该信哪一条、下一轮该改什么</b>。八项能力都只做「摆事实 + 给建议」，不替你下决定。</p>
+
+    <table>
+      <caption>表 13-1　八项能力速查</caption>
+      <thead><tr><th>能力</th><th>在哪</th><th>回答的问题</th></tr></thead>
+      <tbody>
+        <tr><td>N1 假设台账</td><td>实验页 → 顶部「假设台账」按钮</td><td>我提的假设，被数据支持了吗</td></tr>
+        <tr><td>N2 组合矩阵</td><td>项目页 → 实验页签 →「组合矩阵」</td><td>这个项目里哪个实验真的在推进</td></tr>
+        <tr><td>N3 失败聚类</td><td>项目页 → 折叠面板「失败聚类」</td><td>这堆失败是不是同一个毛病，要不要一起重排</td></tr>
+        <tr><td>N4 参数敏感性</td><td>实验页 → 实验代码卡 →「参数敏感性」</td><td>哪个参数在起作用，下一轮往哪收缩</td></tr>
+        <tr><td>N5 步骤流水线</td><td>实验页 → 实验代码卡 →「步骤流水线」</td><td>预处理 / 训练 / 评测这类有依赖的链路怎么串</td></tr>
+        <tr><td>N6 差异归因</td><td>实验页 → run 列表 →「归因」</td><td>这次比上次，到底哪里变了</td></tr>
+        <tr><td>N7 跨实验合并</td><td>项目页 → 结论库页签 →「跨实验合并」</td><td>两个实验做的是同一组对比，能不能合成一条结论</td></tr>
+        <tr><td>N8 成本-收益</td><td>组合矩阵的「性价比」列 + 实验结论卡</td><td>这个实验花了多少，每提升一个点值不值</td></tr>
+      </tbody>
+    </table>
+
+    <h3 class="sub-h">N1｜假设台账：假设被支持了吗</h3>
+    <p class="txt">在实验页点顶部「假设台账」，或用右栏按钮打开。每条假设绑定<b>一个指标 + 一个方向</b>（例如「val/acc 高于 0.85」「train/loss 低于 0.3」），和预注册判据是两套东西：判据是「过没过线」，假设是「我的猜想对不对」。</p>
+    <ol class="steps">
+      <li>点「新增假设」写一句话，选指标与方向、填阈值，保存。</li>
+      <li>跑完至少两组 run（例如不同 lr 的 A / B）后，台账会给每条假设一个<b>建议判定</b>，同时写清依据：是组间差异显著（附 p 值），还是「最近一次运行 0.8359 &lt; 阈值 0.85」。</li>
+      <li>建议只是建议。点<b>采纳</b>才写进审计；不认同可以<b>改判为支持 / 不支持</b>，也可以<b>重置为待判定</b>继续攒证据。</li>
+    </ol>
+    <p class="txt">三种状态：<code>supported</code>（支持）、<code>rejected</code>（不支持）、<code>inconclusive</code>（证据不足）。只有一组 run、或两组差异不显著时，系统不会硬判「支持」。</p>
+    <div class="tip-box">台账头部会显示「N 条 · 支持 x · 待判定 y」。组合矩阵里的「假设」列就是这个比例，一眼看出哪个实验的猜想真的站住了。</div>
+
+    <h3 class="sub-h">N2｜组合矩阵：一屏看清整个项目</h3>
+    <p class="txt">项目页 →「实验」页签顶部就是矩阵，每行一个实验。列依次是：实验名 / 状态 / 主指标 / Δ（相对对照 run）/ 完成 run 数（含失败数）/ 判据命中 x/y（未锁定会标「未锁」）/ 假设支持比 / 结论条数 / 花费 / 每点成本 / 最近运行时间。</p>
+    <ul class="bullets">
+      <li><b>排序</b>：点表头按列排；缺值永远排最后，不会伪装成 0。</li>
+      <li><b>筛选</b>：右上角下拉可切「全部 / 判据未达 / 有失败 / 近 7 天」，集中看该处理的那几个。</li>
+      <li><b>下钻</b>：点任意一行直接进实验页，不用回列表找。</li>
+      <li><b>缺什么写什么</b>：没结论就显示「还没有结论」，判据没锁就显示「判据未锁」，不假装完整。</li>
+    </ul>
+
+    <h3 class="sub-h">N3｜失败聚类：同一个毛病一次修完</h3>
+    <p class="txt">项目页的「失败聚类」折叠面板把失败 run 按<b>错误签名</b>聚合，同一类错误合成一行：签名标签、次数、涉及几个实验、最近一次出现时间。</p>
+    <ul class="bullets">
+      <li><b>重排</b>：把这一类的失败 run 一次性重新排队（内部错误如 OOM 改了配置后很常用）。</li>
+      <li><b>标记忽略</b>：明确不打算处理的类型（例如故意触发的越界测试），标忽略后不再占视线；数据还在，取消忽略即可恢复。</li>
+      <li><b>看诊断</b>：点行内实验名跳到实验页，那里有 12 类错误签名的修复建议。</li>
+    </ul>
+    <div class="tip-box">聚类按签名分组，跨实验也会合到一起。所以「3 次 OOM 分散在 2 个实验」会显示成一行，而不是散在两处让你逐个点。</div>
+
+    <h3 class="sub-h">N4｜参数敏感性：下一轮往哪收缩</h3>
+    <p class="txt">实验里已经跑过多组参数时，在「实验代码」卡里点「参数敏感性 → 分析」。它对每个参数分箱，给出「这个取值下指标均值多少、波动多大」，再按指标方向排序，指出哪个参数的区分度最高。</p>
+    <ol class="steps">
+      <li>样本要求：<b>至少 6 组可用 run</b>、且每个参数<b>至少有 2 个不同取值</b>，否则只提示「参数取值太单一，补跑不同取值后再看趋势」，不会硬编一个趋势。</li>
+      <li>结论是<b>相关性，不是因果</b>：面板上直接写着这句话。要证因果请回 A/B 两组多 seed 对比。</li>
+      <li>底部给「建议下一组参数」，可以点<b>复制到批量表单</b>，自动填进上面的参数网格里，确认后提交。</li>
+    </ol>
+    <div class="warn-box">
+      <div class="lbl">注意 / NOTE</div>
+      <p>seed 是重复维度，不计入敏感性分析，也不参与「参数是否一致」的可比性判定——多 seed 重复本来就是该做的事。</p>
+    </div>
+
+    <h3 class="sub-h">N5｜步骤流水线：有依赖的 run 串起来</h3>
+    <p class="txt">预处理 → 训练 → 评测这类链路，在「实验代码」卡的「步骤流水线（run 依赖）」里填 JSON：</p>
+    <div class="code"><span class="cap">json</span><pre>[{"name":"prepare","entry":"prepare.py"},
+ {"name":"train","entry":"train.py","depends_on":["prepare"]},
+ {"name":"eval","entry":"eval.py","depends_on":["train"]}]</pre></div>
+    <ul class="bullets">
+      <li>最多 5 步；不写 <code>depends_on</code> 时按输入顺序串起来。</li>
+      <li>前一步失败，后面的步骤标「跳过」，<b>不会产生 run</b>，也不会给你一堆假失败。</li>
+      <li>批次面板里每条流水线都能「取消流水线」：未开始的步骤标已取消，<b>正在跑的那一步不打断</b>。</li>
+      <li>后续步骤会拿到上一步的产物与参数，不用手工复述路径。</li>
+    </ul>
+
+    <h3 class="sub-h">N6｜差异归因：这次比上次，到底哪里变了</h3>
+    <p class="txt">在实验页的 run 列表里点某一行的<b>「归因」</b>，它会把这次 run 和<b>同实验的上一次 run</b>逐项比：</p>
+    <ol class="steps">
+      <li><b>数据</b>：数据集名字 / 版本 / 内容指纹有没有变。</li>
+      <li><b>代码</b>：两次 run 锁定的 git commit 之间的 diff，列出改了哪些文件、增删多少行。</li>
+      <li><b>超参</b>：逐个参数对比（含 seed）。</li>
+    </ol>
+    <p class="txt">顺序固定为<b>数据 &gt; 代码 &gt; 超参</b>，因为越靠前越容易把差异「解释掉」——数据换了，再谈代码改进就没意义。某一段两端都没记录时，它直接说「这次运行没有锁定代码快照」「两次运行都没有记录数据集版本」，<b>不会替你猜一个「没变」</b>。</p>
+    <div class="tip-box">指标涨了别急着高兴：先看归因。如果数据版本和代码同时变了，这一轮的提升不能单独算给代码。</div>
+
+    <h3 class="sub-h">N7｜跨实验合并：两个实验合成一条结论</h3>
+    <p class="txt">同一个对比（例如「lr=7e-4 vs lr=1e-3」）在多个实验里各跑过一轮时，单独看每个实验的结论都偏弱。项目页「结论库」页签里有「跨实验合并（meta）」面板：</p>
+    <ol class="steps">
+      <li>先在实验页签加载实验清单，回到这里勾选参与合并的实验：<b>A 组</b>和<b>B 组</b>各勾一次。同一个实验 A/B 都勾，就按实验内 run 顺序<b>前一半作 A、后一半作 B</b>。</li>
+      <li>填指标名（如 <code>val/acc</code>）与方向（越高越好 / 越低越好），点「合并所选实验」。</li>
+      <li>结果给合并效应量 <b>d</b>、<b>95% 置信区间</b>、异质性 <b>I²</b>、参与实验数 k。I² 高说明各实验结论不一致，这时该去查条件差异，而不是硬合成。</li>
+      <li>确认后点<b>写入结论</b>：标题自动标 `跨实验合并（k=N）`，正文带合并方法与逐实验数值，标签含 <code>meta</code>，可以直接检索。</li>
+    </ol>
+    <div class="warn-box">
+      <div class="lbl">前提 / REQUIREMENT</div>
+      <p>至少要 <b>2 个实验</b>、指标同名同向、且每个实验的 run 能分出 A/B 两组。条件不一致时接口会返回具体原因（并列出被跳过的实验），不是静默丢弃。</p>
+    </div>
+
+    <h3 class="sub-h">N8｜成本-收益：这个实验值不值</h3>
+    <p class="txt">矩阵里每个实验有一列「¥/点」：<b>花费 ÷ 主指标相对对照的提升（百分点）</b>；矩阵下方还有一行「性价比前三：…」，预算吃紧时按这个顺序放行。</p>
+    <ul class="bullets">
+      <li>实验结论卡里的「成本-收益」一行给出本实验的花费、提升与每点成本。</li>
+      <li>没有对照 run、提升为负、或主机没填 GPU 单价时，这一列显示「—」并说明原因，绝不按 0 处理。</li>
+      <li>它<b>只展示，不参与判定</b>：值不值是人的判断，系统只把账算清楚。</li>
+    </ul>
+
+    <div class="warn-box">
+      <div class="lbl">最常见的三个误读</div>
+      <p>1）把敏感性分析当因果结论——它只说「哪个参数看起来在起作用」。<br>
+         2）看到 Δ 提升就归因到代码——先看归因，数据版本变了就不是代码的功劳。<br>
+         3）跨实验合并时把不同指标硬凑——指标名不同、方向不同都会被拒，别绕过它。</p>
+    </div>
+  </section>
+
   <!-- 8 报告与批量 -->
   <section id="report">
     <div class="sec-head"><span class="sec-num">09</span><h2>导出报告与批量对比</h2><span class="en">Report & Batch</span></div>
@@ -1195,7 +1309,7 @@ python3 tools/demo_finished.py --reset    <span class="cm"># 造「已跑完、�
   </section>
 
   <footer class="foot">
-    <span>科研实验助手 rekit · 详细使用指南 · v1.1　<a href="项目介绍.html" style="color:var(--accent)">← 返回项目介绍</a></span>
+    <span>科研实验助手 rekit · 详细使用指南 · v1.3　<a href="项目介绍.html" style="color:var(--accent)">← 返回项目介绍</a></span>
     <span class="mono">入口 https://127.0.0.1:7788 · CLI ./rekit · 数据全部本地</span>
   </footer>
 </div>

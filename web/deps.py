@@ -205,7 +205,27 @@ def _max_active_runs():
 
 
 def _job_run(exp_id, run_id, host_id, code, seed=42, params=None):
-    ssh_runner.deploy_and_launch(run_id, host_id, exp_id, code, seed=seed, params=params)
+    """A1：抢到租约才执行；租约随监控线程一直续到 run 结束。
+
+    抢不到说明另一个进程（或另一个 worker）已经在跑这个 run，
+    这里直接放弃，不重复部署、不覆盖别人的状态。
+    """
+    from core.execution import monitor, worker
+    owner = worker.owner_id()
+    fencing = db.acquire_lease(run_id, owner)
+    if not fencing:
+        lease = db.get_lease(run_id) or {}
+        log.warning("run=%s 已由 %s 持有执行权，跳过", run_id, lease.get("owner"))
+        return False
+    monitor.set_lease(run_id, owner, fencing)
+    worker.start_heartbeat(run_id, owner, fencing)
+    try:
+        ssh_runner.deploy_and_launch(run_id, host_id, exp_id, code, seed=seed, params=params)
+    except Exception:
+        db.release_lease(run_id, owner, fencing)
+        monitor.revoke_lease(run_id, owner, fencing)
+        raise
+    return True
 
 
 def _share_public(row):

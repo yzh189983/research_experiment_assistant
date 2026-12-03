@@ -13,7 +13,7 @@ import config
 from core import auth, crypto, db, llm, ssh_runner, terminal
 from core.agent import term_agent
 from core.ai import term_ask
-from core.execution import backend, portforward, recorder
+from core.execution import backend, policy, portforward, recorder
 from web.deps import _fail, _fmt_size, log, own_host_or_404
 from web.hooks import BOOT_CFG, _origin_allowed
 from web.jobs import _record_llm_usage
@@ -218,7 +218,6 @@ def api_forwards_stop(hid, fid):
 def api_terminal_ask_command(hid):
     """只生成命令、不执行；返回解释、备选与本地危险扫描结果。"""
     own_host_or_404(hid)
-    u = auth.current_user()
     body = request.get_json(silent=True) or {}
     question = str(body.get("question") or "").strip()
     if not question:
@@ -845,6 +844,99 @@ def _ws_terminal(ws, hid):
             return
         ticket = {"read_only": False}
     read_only = bool(ticket.get("read_only"))
+    # A7：命令策略上下文。终端本身属于个人主机，默认按 owner 判定；
+    # 从项目页带 pid 打开时按项目角色判定（成员 → 触发 member 规则）。
+    policy_pid = request.args.get("pid", type=int) or 0
+    policy_role = (db.get_project_role(policy_pid, u["id"]) if policy_pid else "owner") or "owner"
+
+    def _policy_audit(cmd, ev, decision):
+        """审计写到项目 owner 名下，owner 在审计页才看得到成员干了什么。"""
+        try:
+            owner = 0
+            if policy_pid:
+                p = db.get_project(policy_pid)
+                owner = int((p or {}).get("owner_id") or 0)
+            db.add_audit(0, "terminal", "命令策略：" + decision,
+                         {"command": cmd, "role": policy_role,
+                          "operator": u["username"],
+                          "action": ev.get("action"),
+                          "rule": ev.get("rule"),
+                          "normalized": ev.get("normalized")},
+                         decision=decision, actor="terminal",
+                         uid=owner or u["id"])
+        except Exception:
+            log.exception("[policy] 终端审计写入失败")
+
+    # A7：行级门禁。字符照常回显，只在回车时判定整行；deny 用 kill-line 抹掉。
+    gate = policy.LineGate()
+    held = None        # 等待 owner 审批的命令，未批准绝不送进 shell
+
+    def _policy_input(text):
+        """返回要转发给 shell 的文本；被拦下的命令在这里就被吃掉。"""
+        nonlocal held
+        if read_only:
+            return text
+        out = []
+        for kind, payload in gate.feed(text):
+            if kind == "text":
+                out.append(payload)
+                continue
+            ev = policy.evaluate(payload, project_id=policy_pid, role=policy_role)
+            act = ev["action"]
+            if act == "deny":
+                out.append("\x15\r")
+                out.append("\r\n[策略拒绝] %s（规则：%s）\r\n"
+                           % (payload[:200], (ev.get("rule") or {}).get("note") or "内置"))
+                _policy_audit(payload, ev, "拒绝")
+            elif act == "approve" and policy.needs_owner_approval(ev, policy_role):
+                if held:
+                    out.append("\x15\r\r\n[策略] 上一条命令仍在等待审批，请稍候\r\n")
+                    continue
+                row = db.create_command_approval(
+                    policy_pid, payload, action="approve", source="terminal",
+                    matched_rule=(ev.get("rule") or {}).get("note") or "",
+                    requested_by=u["id"], requester_role=policy_role,
+                    target_kind="terminal")
+                held = {"id": row["id"], "command": payload}
+                out.append("\x15\r")
+                out.append("\r\n[策略] 已提交审批 #%s，owner 通过后才执行\r\n" % row["id"])
+                _policy_audit(payload, ev, "提交审批")
+            else:
+                out.append("\r")
+                if act != "allow":
+                    _policy_audit(payload, ev, "放行（%s）" % act)
+        return "".join(out)
+
+    def _poll_held():
+        """审批有结果前，挂起的命令一个字都不往 shell 里写。"""
+        nonlocal held
+        if not held:
+            return
+        try:
+            row = db.get_command_approval(held["id"])
+        except Exception:
+            held = None
+            return
+        if not row:
+            held = None
+            return
+        status = row.get("status")
+        if status == "pending" and float(row.get("expires_at") or 0) <= time.time():
+            db.expire_command_approvals()
+            try:
+                row = db.get_command_approval(held["id"])
+                status = (row or {}).get("status") or "expired"
+            except Exception:
+                status = "expired"
+        if status == "approved":
+            sess.send(held["command"] + "\r")
+            sess.send("\r\n[策略] 审批 #%s 已通过，开始执行\r\n" % row["id"])
+            held = None
+        elif status in ("rejected", "expired"):
+            sess.send("\x15\r")
+            sess.send("\r\n[策略] 审批 #%s %s，命令未执行\r\n"
+                      % (row["id"], "被拒绝" if status == "rejected" else "超时"))
+            held = None
 
     cols = request.args.get("cols", type=int) or 120
     rows = request.args.get("rows", type=int) or 32
@@ -853,7 +945,7 @@ def _ws_terminal(ws, hid):
     rec_title = ""
     idle_timeout = max(30, int(term_cfg.get("idle_timeout_sec", 900)))
     max_seconds = max(60, int(term_cfg.get("max_seconds", 14400)))
-    last_seen = started_at = time.time()
+    last_seen = started_at = last_poll = time.time()
     log.info("[ws-term] 连接 host=%s user=%s %sx%s read_only=%s",
                     hid, u["username"], cols, rows, read_only)
     try:
@@ -889,6 +981,9 @@ def _ws_terminal(ws, hid):
                 reason = "session timeout"
                 _ws_error("终端因超时已自动断开")
                 break
+            if now - last_poll > 0.5:
+                last_poll = now
+                _poll_held()          # 审批通过后即使没有新输入也能接着执行
 
             data, ended = sess.read_nowait()
             if data:
@@ -936,7 +1031,7 @@ def _ws_terminal(ws, hid):
             last_seen = time.time()
             if isinstance(msg, bytes):
                 if not read_only:
-                    sess.send(msg)
+                    sess.send(_policy_input(msg.decode("utf-8", "ignore")))
                 continue
 
             if msg.startswith("{"):
@@ -947,7 +1042,7 @@ def _ws_terminal(ws, hid):
                 if isinstance(obj, dict):
                     t = obj.get("type")
                     if t == "input" and not read_only:
-                        sess.send(obj.get("data") or "")
+                        sess.send(_policy_input(obj.get("data") or ""))
                     elif t == "resize":
                         sess.resize(obj.get("cols"), obj.get("rows"))
                     elif t == "record":
@@ -955,7 +1050,9 @@ def _ws_terminal(ws, hid):
                         if want and rec is None:
                             rec_title = str(obj.get("title") or sess.host["name"])[:120]
                             rec = recorder.TerminalRecorder(
-                                u["id"], hid, title=rec_title, read_only=read_only)
+                                u["id"], hid, title=rec_title, read_only=read_only,
+                                step_id=request.args.get("step_id", type=int) or 0,
+                                task_id=request.args.get("task_id", type=int) or 0)
                         elif not want and rec is not None:
                             rec.stop("用户停止")
                             rec = None
@@ -976,7 +1073,7 @@ def _ws_terminal(ws, hid):
                             pass
                     continue
             if not read_only:
-                sess.send(msg)
+                sess.send(_policy_input(str(msg)))
     except Exception as e:
         reason = f"loop crashed: {type(e).__name__}: {e}"
         log.exception("终端会话异常")

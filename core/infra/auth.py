@@ -286,7 +286,7 @@ def ensure_admin():
         return None
     import os
     pw = os.environ.get("REKIT_ADMIN_PASSWORD") or secrets.token_urlsafe(10)
-    uid = db.add_user("admin", hash_password(pw), role="admin")
+    db.add_user("admin", hash_password(pw), role="admin")
     if not os.environ.get("REKIT_ADMIN_PASSWORD"):
         p = os.path.join(config.DATA_DIR, "admin_initial_password.txt")
         with open(p, "w", encoding="utf-8") as f:

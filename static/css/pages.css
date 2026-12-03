@@ -130,9 +130,65 @@
 .run-queue-item .tiny{flex:1}
 .run-queue-item .btn{margin-left:auto}
 
+/* U5：队列内的预算条（已结算 / 预扣中 / 月上限） */
+.queue-budget{margin-top:8px; border-top:1px solid var(--rule); padding-top:6px}
+.queue-budget-bar{height:4px; background:var(--surface-2); margin:4px 0 3px; overflow:hidden}
+.queue-budget-bar i{display:block; height:100%; background:var(--accent); transition:width .3s}
+.queue-budget.over .queue-budget-bar i{background:var(--danger)}
+.queue-budget-warn{color:var(--danger)}
+
+/* U8：论文素材包 */
+.paper-kit{margin-top:14px; border-top:1px solid var(--rule); padding-top:8px}
+.pk-head{display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px}
+.pk-head #pk-download{margin-left:auto}
+.pk-checklist{display:flex; flex-direction:column; gap:4px; margin-top:6px}
+.pk-item{display:flex; align-items:center; gap:6px; font-size:12px}
+
+/* U9：项目页导出入口 */
+.project-exports{display:flex; gap:6px; flex-wrap:wrap; margin-top:14px}
+
+/* U9：单图导出按钮 */
+.chart-exp{
+  position:absolute; top:4px; right:6px; z-index:6;
+  font-family:var(--mono); font-size:9.5px; line-height:1.4; padding:1px 4px;
+  border:1px solid var(--rule); background:var(--paper); color:var(--faint);
+  cursor:pointer; border-radius:0; opacity:0; transition:opacity .15s;
+}
+.chart-box:hover .chart-exp{opacity:1}
+.chart-exp:hover{color:var(--accent); border-color:var(--accent)}
+
+/* U4：叠加图就地比较 */
+.ov-cmp{margin-top:10px; border-top:1px solid var(--rule); padding-top:8px}
+.ov-cmp-head{display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px}
+.ov-cmp-head #ov-cmp-run{margin-left:auto}
+.ov-cmp-chips{display:flex; flex-wrap:wrap; gap:4px; margin:6px 0}
+.ov-cmp-table{margin-top:6px}
+
+/* U3：提交前可比性预检条 */
+.precheck-box{
+  margin:10px 0; padding:8px 10px; background:var(--paper);
+  border:1px solid var(--rule); border-left:3px solid var(--warn);
+}
+.precheck-box.blocker{border-left-color:var(--danger)}
+.precheck-head{display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px}
+.precheck-head .precheck-close{margin-left:auto}
+.precheck-row{margin-top:6px; font-size:12px}
+.precheck-actions{display:flex; gap:6px; margin-top:8px; flex-wrap:wrap}
+
+/* U6：命令审批收件箱 */
+.approvals-list{display:flex; flex-direction:column; gap:8px; margin-top:8px}
+.approval-item{border:1px solid var(--rule); padding:8px 10px; background:var(--paper)}
+.approval-cmd{font-size:11.5px; white-space:pre-wrap; word-break:break-all; margin-bottom:4px}
+.danger-mark{background:#F7DDD8; color:#8A2318; padding:0 2px}
+.approval-actions{display:flex; gap:6px; margin-top:6px}
+
 /* 方案：期刊正文式分节 */
 .plan-block{padding:18px 22px; border-bottom:1px solid var(--rule)}
 .plan-block:last-child{border-bottom:none}
+/* N1 假设台账：一行一条假设，判定与证据同一行看完 */
+.hyp-row{padding:12px 22px; border-bottom:1px solid var(--rule)}
+.hyp-row:last-child{border-bottom:none}
+.hyp-line{display:flex; gap:8px; align-items:center; flex-wrap:wrap}
 .plan-label{
   font-size:10.5px; font-weight:600; color:var(--faint);
   letter-spacing:var(--tracking); text-transform:uppercase; margin-bottom:8px;
@@ -209,6 +265,7 @@ ul.tight li::marker{color:var(--border-strong)}
 
 .charts{display:flex; flex-direction:column; gap:10px; margin-bottom:14px}
 .chart-box{
+  position:relative;
   border:1px solid var(--rule); border-radius:0; padding:8px 10px 4px;
   background:var(--paper);
 }
@@ -221,6 +278,31 @@ ul.tight li::marker{color:var(--border-strong)}
   font-variant-numeric:tabular-nums;
 }
 canvas{display:block; width:100%}
+
+/* U1：曲线悬停浮层 */
+.chart-tip{
+  position:absolute; z-index:8; pointer-events:auto;
+  background:var(--paper); border:1px solid var(--rule); border-radius:0;
+  padding:5px 8px; font-size:10.5px; font-family:var(--mono); color:inherit;
+  box-shadow:0 2px 8px rgba(0,0,0,.08); white-space:nowrap;
+}
+.chart-tip-x{color:var(--muted); font-size:10px; margin-bottom:1px}
+.chart-tip-v b{font-weight:600}
+.chart-tip-go{display:block; margin-top:3px; font-size:10px; color:var(--accent); text-decoration:none}
+.chart-tip-go:hover{text-decoration:underline}
+
+/* U2：可点图例与基线 */
+.ov-legend{display:flex; flex-wrap:wrap; gap:4px; margin-top:4px}
+.ov-chip{
+  font-family:var(--mono); font-size:10px; line-height:1.4;
+  border:1px solid var(--rule); background:transparent; color:var(--muted);
+  padding:1px 5px; cursor:pointer; border-radius:0;
+}
+.ov-chip.on{color:var(--c); border-color:var(--c)}
+.ov-chip.base{box-shadow:inset 0 -2px 0 var(--c)}
+.ov-chip i{font-style:normal; font-size:9px; margin-left:2px; color:var(--muted)}
+.ov-diff{display:inline-flex; align-items:center; gap:3px; cursor:pointer; margin:0}
+.ov-diff input{margin:0}
 
 .gpu-row{
   display:flex; align-items:center; gap:8px; margin-bottom:7px;
@@ -357,6 +439,11 @@ table.mt tbody tr:hover{background:#FBFBFB}
   background:var(--paper); border:1px solid var(--rule);
   font-family:var(--mono); font-size:11px; line-height:1.55; white-space:pre-wrap;
 }
+/* N6 差异归因：三块（数据 / 代码 / 超参）纵向排开 */
+.diff-sec{border:1px solid var(--rule); border-radius:4px; padding:8px 10px; margin:8px 0}
+.diff-sec-head{display:flex; align-items:center; gap:8px; margin-bottom:4px}
+.diff-list{margin:0; padding-left:16px; font-size:12px; line-height:1.7}
+.diff-list li{overflow-wrap:anywhere}
 
 /* ---------- 项目 / 工作区管理台 ---------- */
 .projects-layout{display:flex; flex-direction:column; gap:18px}
@@ -2458,6 +2545,12 @@ body.home-page .nav-links a.on{color:var(--accent-bright); border-bottom-color:v
 .sc-groups label{display:flex; flex-direction:column; gap:4px}
 .sc-groups select{width:100%; font-family:var(--mono); font-size:11px}
 .sc-result{margin-top:12px; overflow-x:auto}
+/* A2：不可比时均值数字置灰——数字还在，但别让人当结论读 */
+.sc-result.cmp-dimmed .mt tbody{opacity:.55; filter:grayscale(.65)}
+.comp-factors{margin-top:4px}
+.comp-factors summary{cursor:pointer; color:var(--accent)}
+.comp-factor{padding:2px 0 2px 10px; line-height:1.6}
+.comp-factor a{text-decoration:none; border-bottom:1px dotted currentColor}
 /* F17：功效提示卡 */
 .sc-power{
   margin-top:10px; padding:9px 11px; border:1px solid var(--rule);
@@ -2617,6 +2710,34 @@ body.home-page .nav-links a.on{color:var(--accent-bright); border-bottom-color:v
 .kn-item-body{font-size:12.5px; line-height:1.7}
 .kn-item-foot{display:flex; align-items:center; gap:6px; flex-wrap:wrap}
 .kn-item-foot .tiny{margin-left:auto}
+/* A6：证据抽屉 */
+.kn-drawer{position:fixed; inset:0; z-index:60}
+.kn-drawer[hidden]{display:none}
+.kn-drawer-mask{position:absolute; inset:0; background:rgba(20,26,24,.32)}
+.kn-drawer-panel{
+  position:absolute; top:0; right:0; bottom:0; width:min(520px, 92vw);
+  background:var(--surface); border-left:1px solid var(--rule);
+  display:flex; flex-direction:column; box-shadow:-8px 0 24px rgba(0,0,0,.08);
+}
+.kn-drawer-head{display:flex; align-items:center; justify-content:space-between;
+  padding:12px 16px; border-bottom:1px solid var(--rule)}
+.kn-drawer-body{padding:14px 16px; overflow:auto; font-size:12.5px; line-height:1.7}
+.kn-trace-head{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px}
+.kn-sec{margin:14px 0 6px; font-size:11px; letter-spacing:.04em; color:var(--faint);
+  text-transform:uppercase; font-weight:600}
+.kn-ev{padding:10px 0; border-top:1px solid var(--rule)}
+.kn-ev:first-of-type{border-top:0}
+.kn-ev-head{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:2px}
+.kn-ev canvas{width:100%; display:block; margin:6px 0}
+.kn-ev blockquote{margin:6px 0 0; padding:6px 10px; border-left:2px solid var(--rule);
+  color:var(--faint); font-size:11.5px; white-space:pre-wrap}
+.kn-hist{margin:0; padding-left:16px}
+.kn-hist li{margin:2px 0}
+/* U7：与上次复核的差异 + 就地复核 */
+.kn-diff{margin:4px 0 6px; padding:6px 8px; border:1px solid var(--rule);
+  border-left:3px solid var(--warn); background:var(--paper)}
+.kn-diff-row{margin-top:4px; font-size:11.5px; display:flex; align-items:center; gap:6px}
+.kn-verify-actions{display:flex; gap:6px; margin-top:6px; flex-wrap:wrap}
 .kn-tag{
   display:inline-block; padding:0 5px; font-size:10.5px; line-height:16px;
   font-family:var(--mono); color:var(--accent); background:var(--accent-soft);
@@ -3595,6 +3716,13 @@ body.cmdk-open{overflow:hidden}
 .cmp-pick-main{flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:1px}
 .cmp-pick-main b{font-size:13px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .cmp-pick-main small{font-size:11px; color:var(--faint)}
+/* A4：对比弹窗里的散点 / 平行坐标 */
+.cmp-charts{display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:14px; margin-bottom:14px}
+.cmp-chart{margin:0; padding:10px 12px; border:1px solid var(--rule); border-radius:var(--radius); background:var(--surface)}
+.cmp-chart figcaption{margin-bottom:6px}
+.cmp-chart svg{display:block; width:100%; height:auto}
+.overlay-bar{display:flex; align-items:center; gap:10px; margin:10px 0 6px}
+.btn.on{background:var(--accent-soft, rgba(15,95,70,.12)); border-color:var(--accent, #0F5F46); color:var(--accent, #0F5F46)}
 .cmp-chart-card, .cmp-table-card{margin-bottom:16px}
 .cmp-chart-head{display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:10px}
 #cmp-canvas{display:block; width:100%; height:320px}
@@ -3657,6 +3785,22 @@ body.pick-mode .home-exp-card:has(.exp-pick:checked){box-shadow:0 0 0 2px var(--
   font-family:var(--mono); font-size:12px; border-radius:4px;
 }
 .batch-actions{display:flex; align-items:center; gap:10px; margin:8px 0}
+/* N7 跨实验合并 */
+.meta-row{display:flex; align-items:center; gap:8px; padding:3px 0}
+.meta-row .tiny{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.meta-out{margin-top:6px}
+.meta-block{margin-top:8px; border:1px solid var(--rule); border-radius:4px; padding:8px 10px}
+/* N8 实验页成本-收益一行 */
+.cost-line{padding:6px 0 2px; font-size:12px; color:var(--faint)}
+.cost-line:empty{display:none}
+/* N4 参数敏感性：表格 + 建议网格 */
+.sensitivity-panel{margin-top:14px; padding-top:12px; border-top:1px dashed var(--rule)}
+.sens-suggest{margin-top:10px; border:1px solid var(--rule); border-radius:4px; padding:8px 10px}
+.sens-pre{
+  margin:8px 0; max-height:200px; overflow:auto; padding:8px;
+  background:var(--paper); border:1px solid var(--rule); border-radius:4px;
+  font-family:var(--mono); font-size:11.5px; line-height:1.55; white-space:pre-wrap;
+}
 .batch-item{border-bottom:1px dotted var(--rule); padding:6px 0}
 .batch-head{display:flex; align-items:baseline; gap:10px; cursor:pointer; flex-wrap:wrap}
 .batch-title{font-size:12.5px; font-weight:600}

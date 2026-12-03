@@ -127,7 +127,8 @@ def api_invite_apply(token):
     if res.get("status") == "wrong_invitee":
         return jsonify({"error": "这份邀请不是发给你的，请让受邀人本人打开"}), 403
     db.add_audit(0, "project", "提交加入申请",
-                 {"project_id": res["project_id"], "via": "invite"}, uid=g._auth_user["id"])
+                 {"project_id": res["project_id"], "via": "invite"},
+                 uid=g._auth_user["id"], project_id=res["project_id"])
     return jsonify({"ok": True, **res})
 
 

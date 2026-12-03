@@ -17,7 +17,6 @@ import time
 import urllib.error
 import urllib.request
 
-import paramiko
 
 from core.execution import ssh_runner
 

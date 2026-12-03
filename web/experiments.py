@@ -10,6 +10,7 @@ import time
 from flask import Blueprint, Response, g, jsonify, request
 
 from config import current_uid
+import config
 from core import auth, bus, crypto, db, gitlineage, stats as stats_mod, workspace
 from core.experiment_templates import BUILTIN_TEMPLATES, builtin_by_id, render_obj, render_text
 from core.experiment_templates import clean_params as tpl_clean_params
@@ -142,6 +143,16 @@ def api_create_exp():
                 workspace.write_files(eid, code)
         except Exception:
             pass
+    # N1：模板里的假设从 plan_json 文本变成台账行，跑完才有东西可对照
+    hypo = []
+    try:
+        _plan = json.loads(src_plan or "{}")
+        if isinstance(_plan, dict):
+            hypo = _plan.get("hypothesis") or []
+    except Exception:
+        hypo = []
+    if hypo:
+        db.import_hypotheses(eid, hypo)
     db.add_audit(eid, "experiment", "创建实验", {"title": title, "template_id": d.get("template_id") or "",
                                                 "project_id": pid},
                  decision="已创建")
@@ -220,6 +231,8 @@ def api_batch_exp():
                     workspace.write_files(eid, code)
             except Exception:
                 pass
+        if plan.get("hypothesis"):
+            db.import_hypotheses(eid, plan.get("hypothesis") or [])
         db.add_audit(eid, "experiment", "批量创建",
                      {"batch_index": idx, "params": params, "template_id": tid},
                      decision="已创建")
@@ -228,12 +241,109 @@ def api_batch_exp():
     return jsonify({"ok": True, "ids": ids, "count": len(ids)})
 
 
+@bp.get("/api/experiments/<int:eid>/paper-kit/checklist")
+def api_paper_kit_checklist(eid):
+    """U8：素材包自查清单（只读，不打包、不渲染图，毫秒级）。"""
+    own_exp_or_404(eid, "read")
+    from core.analysis import paper_kit, report
+    r = report.build(eid)
+    return jsonify(paper_kit.checklist_items(r))
+
+
+@bp.post("/api/experiments/<int:eid>/paper-kit")
+def api_paper_kit(eid):
+    """A3：论文素材包（分节 tex + 主表 + 图源 + 主张 + 复现 + 清单）。"""
+    from io import BytesIO
+    from flask import send_file
+    from core.analysis import paper_kit
+    own_exp_or_404(eid, "read")
+    content, r = paper_kit.zip_bytes(eid)
+    return send_file(BytesIO(content), mimetype="application/zip", as_attachment=True,
+                     download_name="paper-kit-%s.zip" % eid)
+
+
+@bp.get("/api/experiments/<int:eid>/series")
+def api_exp_series(eid):
+    """A4：统一序列接口（多 run / 多指标 / step|wall），点带 metric_id 便于溯源。"""
+    own_exp_or_404(eid, "read")
+    from core.analysis import series as series_mod
+    metrics = [m.strip() for m in (request.args.get("metrics") or "").split(",")
+               if m.strip()]
+    runs = [int(x) for x in (request.args.get("runs") or "").split(",") if x.isdigit()]
+    return jsonify(series_mod.build(eid, metrics=metrics, run_ids=runs,
+                                    x=request.args.get("x", "step"),
+                                    agg=request.args.get("agg", "mean")))
+
+
+@bp.get("/api/experiments/<int:eid>/figure")
+def api_exp_figure(eid):
+    """A4：矢量图导出（matplotlib 可选）。"""
+    from io import BytesIO
+    from flask import send_file
+    from core.analysis import figure as figure_mod, series as series_mod
+    exp = own_exp_or_404(eid, "read")
+    fmt = (request.args.get("format") or "svg").lower()
+    metric = (request.args.get("metric") or "").strip()
+    runs = [int(x) for x in (request.args.get("runs") or "").split(",") if x.isdigit()]
+    data = series_mod.build(eid, metrics=[metric] if metric else [],
+                            run_ids=runs, x=request.args.get("x", "step"))
+    if not data["metrics"]:
+        return jsonify({"error": "没有可画的指标"}), 404
+    try:
+        content, mime = figure_mod.render(
+            data, fmt=fmt, title=exp.get("title") or "",
+            log=request.args.get("log") in ("1", "true", "yes"))
+    except figure_mod.MissingDependency as e:
+        # 501 = 服务端「没实现这个能力」，比 503（服务暂不可用）语义更准：
+        # 装不装 matplotlib 是部署选择，不是临时故障，别让客户端傻等重试。
+        return jsonify({"error": str(e), "hint": "pip install matplotlib",
+                        "capability": "figure", "available": False}), 501
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return send_file(BytesIO(content), mimetype=mime,
+                     as_attachment=request.args.get("download") in ("1", "true"),
+                     download_name="figure.%s" % fmt)
+
+
 @bp.get("/api/experiments/<int:eid>/stats")
 def api_exp_stats(eid):
-    own_exp_or_404(eid, "read")
+    exp = own_exp_or_404(eid, "read")
     aggregate = request.args.get("aggregate", "last")
     from core import stats as stats_mod
-    return jsonify(stats_mod.experiment_stats(eid, aggregate=aggregate))
+    from core.analysis import comparability
+    runs = [r for r in db.list_runs(eid) if r.get("status") == "finished"]
+    for r in runs:
+        r["criteria_locked"] = bool(exp.get("criteria_locked"))
+    out = stats_mod.experiment_stats(eid, aggregate=aggregate, runs=runs)
+    # A2：同一实验的多个 run 也可能不可比（改过超参/换过数据），先判定能不能合并
+    out["comparability"] = comparability.compare(
+        runs, grid_whitelist=db.batch_param_keys([r["id"] for r in runs]))
+    return jsonify(out)
+
+
+@bp.get("/api/experiments/<int:eid>/roi")
+def api_exp_roi(eid):
+    """N8：本实验花费 / 相对对照的提升 / 元每点（只读）。"""
+    own_exp_or_404(eid, "read")
+    from core.analysis import portfolio
+    item = portfolio.experiment_roi(eid, uid=g._auth_user["id"])
+    if item is None:
+        return jsonify({"available": False, "reason": "这个实验还没有可比的 run"})
+    return jsonify({"available": True, "item": item,
+                    "note": "仅供参考，不构成取舍依据"})
+
+
+@bp.get("/api/experiments/<int:eid>/sensitivity")
+def api_exp_sensitivity(eid):
+    """N4：参数敏感性（探索性相关）与下一轮建议网格；只读，不写库。"""
+    own_exp_or_404(eid, "read")
+    from core.analysis import sensitivity
+    return jsonify(sensitivity.build(
+        eid,
+        metric=str(request.args.get("metric") or ""),
+        direction=str(request.args.get("direction") or "higher"),
+        uid=g._auth_user["id"],
+    ))
 
 
 @bp.get("/api/experiments/<int:eid>/power")
@@ -434,6 +544,95 @@ def api_save_criteria(eid):
                     "locked": bool(fields.get("criteria_locked", exp.get("criteria_locked")))})
 
 
+# ---------- N1：假设台账 ----------
+
+@bp.get("/api/experiments/<int:eid>/hypotheses")
+def api_list_hypotheses(eid):
+    """假设列表 + 每条的建议判定（只读，不改库）。"""
+    own_exp_or_404(eid, "read")
+    from core.analysis import ledger
+    return jsonify(ledger.attach(eid, uid=g._auth_user["id"]))
+
+
+@bp.post("/api/experiments/<int:eid>/hypotheses")
+def api_add_hypothesis(eid):
+    own_exp_or_404(eid, "write")
+    d = request.get_json(force=True) or {}
+    text = str(d.get("text") or "").strip()
+    if len(text) < 4:
+        return jsonify({"error": "假设至少写 4 个字"}), 400
+    hid = db.add_hypothesis(eid, text, metric=d.get("metric") or "",
+                            direction=d.get("direction") or "higher",
+                            compare_to=d.get("compare_to") or "threshold",
+                            threshold=d.get("threshold"),
+                            note=d.get("note") or "",
+                            uid=g._auth_user["id"])
+    db.add_audit(eid, "hypothesis", "新增假设", {"text": text[:200]}, decision="已新增")
+    return jsonify({"ok": True, "id": hid})
+
+
+@bp.patch("/api/hypotheses/<int:hid>")
+def api_edit_hypothesis(hid):
+    hyp = db.get_hypothesis(hid)
+    if not hyp:
+        return jsonify({"error": "假设不存在"}), 404
+    exp = own_exp_or_404(hyp["experiment_id"], "write")
+    d = request.get_json(force=True) or {}
+    fields = {}
+    if "text" in d:
+        text = str(d.get("text") or "").strip()
+        if len(text) < 4:
+            return jsonify({"error": "假设至少写 4 个字"}), 400
+        fields["text"] = text
+    for key in ("metric", "note", "direction", "compare_to"):
+        if key in d:
+            fields[key] = str(d.get(key) or "")
+    if "threshold" in d:
+        try:
+            fields["threshold"] = (None if d.get("threshold") in (None, "")
+                                   else float(d["threshold"]))
+        except (TypeError, ValueError):
+            return jsonify({"error": "阈值必须是数字"}), 400
+    if exp.get("criteria_locked") and any(
+            k in fields for k in ("text", "metric", "direction", "compare_to", "threshold")):
+        return jsonify({"error": "判据已锁定，假设文本与阈值不可修改；可先解锁再改"}), 409
+    if not fields:
+        return jsonify({"error": "没有要修改的字段"}), 400
+    db.update_hypothesis(hid, uid=g._auth_user["id"], **fields)
+    db.add_audit(hyp["experiment_id"], "hypothesis", "修改假设", fields, decision="已更新")
+    return jsonify({"ok": True})
+
+
+@bp.post("/api/hypotheses/<int:hid>/decide")
+def api_decide_hypothesis(hid):
+    """采纳 / 改判：这是唯一会写 status 的入口，并写审计。"""
+    hyp = db.get_hypothesis(hid)
+    if not hyp:
+        return jsonify({"error": "假设不存在"}), 404
+    own_exp_or_404(hyp["experiment_id"], "write")
+    d = request.get_json(force=True) or {}
+    from core.analysis import ledger
+    row, err = ledger.decide(hid, str(d.get("status") or ""),
+                             uid=g._auth_user["id"], note=str(d.get("note") or ""))
+    if err:
+        return jsonify({"error": err}), 400
+    return jsonify({"ok": True, "hypothesis": row})
+
+
+@bp.delete("/api/hypotheses/<int:hid>")
+def api_delete_hypothesis(hid):
+    hyp = db.get_hypothesis(hid)
+    if not hyp:
+        return jsonify({"error": "假设不存在"}), 404
+    exp = own_exp_or_404(hyp["experiment_id"], "write")
+    if exp.get("criteria_locked"):
+        return jsonify({"error": "判据已锁定，不能删除假设"}), 409
+    db.delete_hypothesis(hid, uid=g._auth_user["id"])
+    db.add_audit(hyp["experiment_id"], "hypothesis", "删除假设",
+                 {"text": str(hyp.get("text") or "")[:200]}, decision="已删除")
+    return jsonify({"ok": True})
+
+
 @bp.post("/api/experiments/<int:eid>/innovation")
 def api_save_innovation(eid):
     """换一份文稿：把新抽取的创新点写回实验并记录审计。"""
@@ -604,6 +803,26 @@ def api_runs(eid):
     return jsonify(db.list_runs(eid))
 
 
+def _pending_stream_rows(eid, last_id, uid=None, limit=200):
+    """按 seq 取游标之后的落库事件（跨进程补发用）。
+
+    单进程时内存队列已经覆盖，这里通常返回空；web/worker 分离后
+    worker 发布的事件只能从 stream_events 读到。
+    """
+    try:
+        rows = db.stream_events_after(eid, last_id, limit=limit, uid=uid)
+    except Exception:
+        return []
+    out = []
+    for row in rows:
+        try:
+            json.loads(row["payload"])
+        except Exception:
+            continue
+        out.append(row)
+    return out
+
+
 @bp.get("/api/experiments/<int:eid>/stream")
 def api_stream(eid):
     own_exp_or_404(eid, "read")
@@ -612,6 +831,9 @@ def api_stream(eid):
     last_id = request.headers.get("Last-Event-ID", "").strip() \
         or (request.args.get("last_id") or "").strip()
     last_id = int(last_id) if last_id.isdigit() else 0
+    # 生成器在请求上下文弹出之后才被消费，这里先把 uid 抓下来，
+    # 否则跨进程补发会按「无用户」查库而查不到任何事件。
+    uid = config.current_uid()
 
     def gen():
         nonlocal last_id
@@ -621,7 +843,12 @@ def api_stream(eid):
             last_ping = time.time()
             # 1) 先补发游标之后的落库事件；没有游标时从最新开始（避免灌满历史）
             if last_id:
-                for row in db.stream_events_after(eid, last_id):
+                rows = db.stream_events_after(eid, last_id, uid=uid)
+                # U10：先告诉前端「这次重连补了多少条」，否则补齐是静默的
+                if rows:
+                    yield "event: replay\n" + "data: " + json.dumps(
+                        {"count": len(rows)}, ensure_ascii=False) + "\n\n"
+                for row in rows:
                     try:
                         payload = json.loads(row["payload"])
                     except Exception:
@@ -630,7 +857,7 @@ def api_stream(eid):
                     last_id = max(last_id, row["id"])
                     yield f"id: {row['id']}\n" + "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
             else:
-                last_id = db.stream_event_cursor(eid)
+                last_id = db.stream_event_cursor(eid, uid=uid)
 
             while True:
                 try:
@@ -644,6 +871,12 @@ def api_stream(eid):
                     yield (f"id: {eid_val}\n" if eid_val else "") + \
                           "data: " + json.dumps(item, ensure_ascii=False) + "\n\n"
                 except queue.Empty:
+                    # A1：事件由 worker 进程发布时不在本进程内存队列里，
+                    # 这里按 seq 轮询落库事件补齐——web / worker 分离后日志也不断档。
+                    for row in _pending_stream_rows(eid, last_id, uid=uid):
+                        payload = row["payload"]
+                        last_id = max(last_id, row["id"])
+                        yield f"id: {row['id']}\n" + "data: " + payload + "\n\n"
                     # 5 秒一次心跳：注释行不会触达前端 onmessage，
                     # 但能让服务端在下一次写入时尽快发现客户端已断开（T33 后台暂停后回收）
                     if time.time() - last_ping > 5:
@@ -654,7 +887,7 @@ def api_stream(eid):
         finally:
             bus.unsubscribe(eid, q)
             try:
-                db.prune_stream_events(eid, keep=2000)
+                db.prune_stream_events(eid, keep=2000, uid=uid)
             except Exception:
                 pass
     return Response(gen(), mimetype="text/event-stream",
@@ -827,7 +1060,28 @@ def api_exp_stats_save(eid):
                                  method=d.get("method") or "holm")
     # F18：组间数据集版本不一致时，指标对比不可直接采信
     res["data_versions"] = db.dataset_version_conflicts(resolved)
+    # A2：门禁——存在 blocker 时保留均值，但不给 p 值（不静默给假数）
+    from core.analysis import comparability
+    flat = [r for rs in resolved.values() for r in rs]
+    comp = comparability.compare_groups(
+        resolved, grid_whitelist=db.batch_param_keys([r["id"] for r in flat]))
+    res["comparability"] = comp
+    if not comp["test_allowed"]:
+        for row in res.get("comparisons") or []:
+            for key in ("p_t", "p_u", "p_adjusted"):
+                if key in row:
+                    row[key] = None
+            for key in ("significant", "significant_adjusted"):
+                if key in row:
+                    row[key] = False
+            row["blocked"] = True
+        res["blocked"] = True
+        res["blocked_reason"] = comp["summary"] or "存在不可比因素，已拒绝给出 p 值"
     res["captured_at"] = db.now()
+    # U4：叠加图「就地比较」只要速看，dry_run 时不写 run.stats_json、不写审计
+    if d.get("dry_run"):
+        res["dry_run"] = True
+        return jsonify(res)
     latest = db.latest_run(eid)
     if latest:
         db.update_run(latest["id"], uid=g._auth_user["id"],

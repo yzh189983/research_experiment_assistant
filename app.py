@@ -26,7 +26,7 @@ from web.deps import _boot_flags
 from web.hooks import register as register_hooks
 from web.loops import (_admin_stats_loop, _budget_patrol_loop, _reap_stale_runs,
                        _reservation_patrol_loop, _retention_loop, _run_queue_loop,
-                       bootstrap)
+                       _stale_conclusion_loop, bootstrap)
 from web.terminal import register_ws
 
 # 兼容导出：老测试与运维脚本仍从 app 模块取这几个名字
@@ -103,7 +103,11 @@ if __name__ == "__main__":
     cfg = config.load_config()["server"]
     port = int(os.environ.get("PORT", cfg["port"]))
     scheme = os.environ.get("REKIT_SCHEME", cfg.get("scheme", "https")).lower()
-    bootstrap()
+    # A1：web 角色不碰执行状态，恢复/巡检交给执行器进程
+    from core.execution import worker as executor
+    if executor.role() != "web":
+        bootstrap()
+    executor.start_if_needed()
     threading.Thread(target=_reap_stale_runs, daemon=True, name="stale-reaper").start()
     threading.Thread(target=_budget_patrol_loop, daemon=True, name="budget-patrol").start()
     threading.Thread(target=_retention_loop, daemon=True, name="data-retention").start()
@@ -111,6 +115,8 @@ if __name__ == "__main__":
                      name="reservation-patrol").start()
     threading.Thread(target=_run_queue_loop, daemon=True, name="run-queue").start()
     threading.Thread(target=_admin_stats_loop, daemon=True, name="admin-stats").start()
+    threading.Thread(target=_stale_conclusion_loop, daemon=True,
+                     name="conclusion-stale").start()
     ssl_context = None
     if scheme == "https":
         cert, key = crypto.ensure_tls_cert(

@@ -4,14 +4,135 @@
 这里的 helper 保持原样，不在这里做权限判断——统一走 web.deps.own_project_or_404。
 """
 import json
+import time
 
 from flask import Blueprint, g, jsonify, request
 
 from core import auth, db, kaka
+from core.execution import policy
 from core.social import dm as social_dm, friends as social_friends
-from web.deps import _fail, _share_params, _share_public, own_project_or_404
+from web.deps import (_csv_response, _fail, _share_params, _share_public,
+                      own_project_or_404)
 
 bp = Blueprint("projects", __name__)
+
+
+@bp.get("/api/projects/<int:pid>/portfolio")
+def api_project_portfolio(pid):
+    """N2：实验组合矩阵 —— 一屏看清每个实验的主指标、花费、判据达成与缺件（只读）。"""
+    own_project_or_404(pid, "read")
+    from core.analysis import portfolio
+    return jsonify(portfolio.build(pid, uid=g._auth_user["id"]))
+
+
+@bp.get("/api/projects/<int:pid>/roi")
+def api_project_roi(pid):
+    """N8：成本-收益 —— 每实验「元/百分点」，无收益或无对照时给原因而不是 0。"""
+    own_project_or_404(pid, "read")
+    from core.analysis import portfolio
+    return jsonify(portfolio.roi(pid, metric=str(request.args.get("metric") or ""),
+                                 uid=g._auth_user["id"]))
+
+
+@bp.post("/api/projects/<int:pid>/meta")
+def api_project_meta(pid):
+    """N7：跨实验合并（meta）—— k≥2 个实验、同一指标、固定效应加权；只读。"""
+    own_project_or_404(pid, "read")
+    d = request.get_json(force=True) or {}
+    from core.analysis import meta
+    out = meta.merge(pid, str(d.get("metric") or ""), d.get("groups") or {},
+                     direction=str(d.get("direction") or "higher"),
+                     uid=g._auth_user["id"])
+    status = int(out.pop("status", 200))
+    return jsonify(out), status
+
+
+@bp.get("/api/projects/<int:pid>/failures/clusters")
+def api_project_failure_clusters(pid):
+    """N3：失败聚类 —— 同一类错误合成一行，一行一类的 run 数与实验数（只读）。"""
+    own_project_or_404(pid, "read")
+    try:
+        days = int(request.args.get("days") or 30)
+    except (TypeError, ValueError):
+        return jsonify({"error": "days 需为整数"}), 400
+    from core.analysis import failures
+    return jsonify(failures.clusters(pid, days=days, uid=g._auth_user["id"]))
+
+
+@bp.post("/api/projects/<int:pid>/failures/ignore")
+def api_project_failure_ignore(pid):
+    """N3：标记忽略 —— 只写审计（stage='note'），下次聚类照常返回并带标记。"""
+    own_project_or_404(pid, "write")
+    d = request.get_json(force=True) or {}
+    sig = str(d.get("signature") or "").strip()
+    if not sig:
+        return jsonify({"error": "缺少聚类签名"}), 400
+    from core.analysis import failures
+    hit = failures.find(pid, sig)
+    if not hit:
+        return jsonify({"error": "这个聚类已经不存在（运行记录可能被清理）"}), 404
+    db.add_audit(0, "note", "忽略失败聚类",
+                 {"signature": sig, "label": hit["label"], "runs": hit["run_count"],
+                  "note": str(d.get("note") or "").strip()[:300]},
+                 decision="已忽略", project_id=pid, uid=g._auth_user["id"])
+    failures.invalidate(pid)
+    return jsonify({"ok": True})
+
+
+@bp.post("/api/projects/<int:pid>/failures/unignore")
+def api_project_failure_unignore(pid):
+    """N3：取消忽略（忽略只是标记，随时可撤）。"""
+    own_project_or_404(pid, "write")
+    d = request.get_json(force=True) or {}
+    sig = str(d.get("signature") or "").strip()
+    if not sig:
+        return jsonify({"error": "缺少聚类签名"}), 400
+    db.add_audit(0, "note", "取消忽略失败聚类", {"signature": sig},
+                 decision="已取消", project_id=pid, uid=g._auth_user["id"])
+    from core.analysis import failures
+    failures.invalidate(pid)
+    return jsonify({"ok": True})
+
+
+@bp.post("/api/projects/<int:pid>/failures/requeue")
+def api_project_failure_requeue(pid):
+    """N3：批量重排 —— 复用入队逻辑，把失败的 run 按原主机重新排队。"""
+    own_project_or_404(pid, "write")
+    d = request.get_json(force=True) or {}
+    ids = []
+    for raw in (d.get("run_ids") or [])[:50]:
+        try:
+            ids.append(int(raw))
+        except (TypeError, ValueError):
+            continue
+    if not ids:
+        return jsonify({"error": "没有选中要重排的 run"}), 400
+    ph = ",".join("?" * len(ids))
+    rows = [dict(r) for r in db.q(
+        "SELECT r.id, r.experiment_id, r.host_id, r.dataset_json, r.status"
+        "  FROM runs r JOIN experiments e ON e.id=r.experiment_id"
+        " WHERE r.id IN (%s) AND e.project_id=?" % ph, tuple(ids + [int(pid)]))]
+    queued, skipped = [], []
+    for r in rows:
+        if str(r.get("status") or "") not in ("failed", "lost"):
+            skipped.append({"run_id": r["id"], "reason": "不是失败状态"})
+            continue
+        if not int(r.get("host_id") or 0):
+            skipped.append({"run_id": r["id"], "reason": "这次运行没有可用主机"})
+            continue
+        try:
+            ds = json.loads(r.get("dataset_json") or "[]")
+        except Exception:
+            ds = []
+        qid = db.enqueue_run(r["experiment_id"], r["host_id"], ds, g._auth_user["id"])
+        queued.append({"run_id": r["id"], "queue_id": qid})
+    if queued:
+        db.add_audit(0, "run", "批量重排失败 run",
+                     {"queued": queued, "skipped": skipped}, decision="已入队",
+                     project_id=pid, uid=g._auth_user["id"])
+    found = {r["id"] for r in rows}
+    return jsonify({"ok": True, "queued": queued, "skipped": skipped,
+                    "missing": [i for i in ids if i not in found]})
 
 
 @bp.get("/api/projects/<int:pid>/cost")
@@ -26,7 +147,126 @@ def api_project_cost(pid):
     budget = float(project.get("monthly_budget") or 0)
     out["monthly_budget"] = budget
     out["over_budget"] = bool(budget > 0 and out["this_month"] > budget)
+    # A5：附上账本口径的占用额（含预扣），页面可直接显示「还能开几个 run」
+    out["budget"] = db.budget_status(pid)
     return jsonify(out)
+
+
+@bp.get("/api/projects/<int:pid>/budget")
+def api_project_budget(pid):
+    """A5：预扣账本状态 —— 预算 / 已占用 / 可用 / 挂起的排队数 + 最近明细。"""
+    own_project_or_404(pid, "read")
+    month = request.args.get("month") or None
+    status = db.budget_status(pid, month=month)
+    status["entries"] = db.budget_ledger_entries(pid, month=status["month"], limit=100)
+    return jsonify(status)
+
+
+@bp.get("/api/projects/<int:pid>/budget/reconcile")
+def api_project_budget_reconcile(pid):
+    """A5：账本 vs 实花对账（usage_log + gpu_samples 估算），差额 > 5% 标红。"""
+    own_project_or_404(pid, "read")
+    month = request.args.get("month") or None
+    return jsonify(db.budget_reconcile(pid, month=month))
+
+
+# ---------------- A7：命令策略 / owner 审批 ----------------
+
+@bp.get("/api/projects/<int:pid>/command-policies")
+def api_command_policies(pid):
+    """项目策略 + 代码内置的全局默认 + 可一键启用的模板。"""
+    own_project_or_404(pid, "read")
+    role = db.get_project_role(pid, uid=g._auth_user["id"])
+    return jsonify({
+        "role": role,
+        "policies": db.list_command_policies(pid, include_global=False),
+        "global_defaults": policy.builtin_rules(),
+        "global_custom": db.list_command_policies(0),
+        "templates": policy.TEMPLATES,
+        "actions": list(db.COMMAND_ACTIONS),
+        "scopes": list(db.COMMAND_SCOPES),
+        "labels": policy.ACTION_LABELS,
+    })
+
+
+@bp.post("/api/projects/<int:pid>/command-policies")
+def api_command_policy_create(pid):
+    own_project_or_404(pid, "manage")
+    d = request.get_json(silent=True) or {}
+    uid = g._auth_user["id"]
+    if d.get("templates"):
+        keys = d.get("templates")
+        if isinstance(keys, str):
+            keys = [keys]
+        added = policy.seed_templates(pid, keys, uid=uid)
+        db.add_audit(0, "policy", "启用命令策略模板", added, project_id=pid)
+        return jsonify({"ok": True, "added": added,
+                        "policies": db.list_command_policies(pid, include_global=False)})
+    try:
+        rid = db.create_command_policy(pid, d.get("pattern"), d.get("action"),
+                                       role_scope=d.get("role_scope") or "member",
+                                       note=d.get("note") or "", uid=uid)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    db.add_audit(0, "policy", "新增命令策略",
+                 {"id": rid, "pattern": d.get("pattern"),
+                  "action": d.get("action")}, project_id=pid)
+    return jsonify({"ok": True, "id": rid,
+                    "policies": db.list_command_policies(pid, include_global=False)})
+
+
+@bp.delete("/api/projects/<int:pid>/command-policies/<int:policy_id>")
+def api_command_policy_delete(pid, policy_id):
+    own_project_or_404(pid, "manage")
+    n = db.delete_command_policy(pid, policy_id)
+    if not n:
+        return jsonify({"error": "规则不存在"}), 404
+    db.add_audit(0, "policy", "删除命令策略", {"id": policy_id}, project_id=pid)
+    return jsonify({"ok": True})
+
+
+@bp.get("/api/projects/<int:pid>/command-approvals")
+def api_command_approvals(pid):
+    own_project_or_404(pid, "read")
+    status = request.args.get("status") or None
+    rows = db.list_command_approvals(pid, status=status, limit=100)
+    pending = db.list_command_approvals(pid, status="pending", limit=100)
+    return jsonify({"approvals": rows, "pending": len(pending),
+                    "role": db.get_project_role(pid, uid=g._auth_user["id"])})
+
+
+@bp.post("/api/command-approvals/<int:aid>/decide")
+def api_command_approval_decide(aid):
+    """只有项目 owner（或管理员）能批；批完把挂起的命令真正放行。"""
+    row = db.get_command_approval(aid)
+    if not row:
+        return jsonify({"error": "审批单不存在"}), 404
+    uid = g._auth_user["id"]
+    pid = int(row.get("project_id") or 0)
+    if pid > 0:
+        if not db.role_allows(db.get_project_role(pid, uid=uid), "manage"):
+            return jsonify({"error": "只有项目 owner 可以审批"}), 403
+    elif uid != int(row.get("requested_by") or 0):
+        return jsonify({"error": "无权审批这条命令"}), 403
+    d = request.get_json(silent=True) or {}
+    try:
+        row = db.decide_command_approval(aid, uid, bool(d.get("approve")),
+                                         d.get("note") or "")
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    db.add_audit(0, "policy", "命令审批：" + row["status"],
+                 {"approval": aid, "command": row["command"],
+                  "approver": uid}, project_id=pid)
+    if row["status"] == "approved" and row.get("target_kind") == "agent_step" \
+            and row.get("target_id"):
+        try:
+            from core.agent import term_agent
+            term_agent.approve(row["requested_by"], row["target_id"],
+                               note="owner 审批通过")
+        except Exception as e:
+            return jsonify({"ok": True, "approval": row,
+                            "warning": "审批已记录，但步骤放行失败：%s" % e})
+    return jsonify({"ok": True, "approval": row})
 
 
 @bp.get("/api/projects")
@@ -120,7 +360,8 @@ def api_remove_project_member(pid, target_uid):
                  {"project_id": int(pid), "user_id": int(target_uid),
                   "forced": bool(pending),
                   "released_reservations": freed["reservations"],
-                  "cancelled_runs": freed["runs"]}, uid=g._auth_user["id"])
+                  "cancelled_runs": freed["runs"]}, uid=g._auth_user["id"],
+                 project_id=pid)
     if freed["reservations"] or freed["runs"]:
         from core.agent import kaka
         kaka.broadcast(pid, "member_changed", "成员移除",
@@ -158,8 +399,15 @@ def api_update_project(pid):
             return jsonify({"error": "月度阈值需为数字"}), 400
         if budget < 0:
             return jsonify({"error": "月度阈值不能为负"}), 400
+        old = float(db.get_project(pid).get("monthly_budget") or 0)
         db.ex("UPDATE projects SET monthly_budget=?, updated_at=? WHERE id=?",
               (budget, db.now(), pid))
+        # A5：预算调高后把挂起的排队任务放回队列（只入队，等巡检真正启动）
+        if budget > old:
+            resumed = db.resume_blocked_runs(pid)
+            if resumed:
+                db.add_audit(0, "budget", "预算调高，恢复排队任务",
+                             {"budget": budget, "resumed": resumed}, project_id=pid)
     return jsonify({"ok": True, "project": db.get_project(pid)})
 
 
@@ -442,8 +690,8 @@ def api_project_reservation_settings(pid):
     d = request.get_json(silent=True) or {}
     on = bool(d.get("auto_start"))
     db.set_project_auto_start(pid, on)
-    db.add_audit(pid, "gpu", "调整预约自动启动", {"auto_start": on},
-                 decision="开启" if on else "关闭")
+    db.add_audit(0, "gpu", "调整预约自动启动", {"auto_start": on},
+                 decision="开启" if on else "关闭", project_id=pid)
     return jsonify({"ok": True, "auto_start": on})
 
 
@@ -483,7 +731,8 @@ def api_project_invite_create(pid):
         return jsonify({"error": "邀请角色只能是 viewer 或 editor"}), 400
     db.add_audit(0, "project", "生成邀请链接",
                  {"project_id": int(pid), "role": inv["role"],
-                  "max_uses": int(inv.get("max_uses") or 0)}, uid=g._auth_user["id"])
+                  "max_uses": int(inv.get("max_uses") or 0)},
+                 uid=g._auth_user["id"], project_id=pid)
     return jsonify({"ok": True, "invite": inv, "url": "/invite/%s" % inv["token"]})
 
 
@@ -492,7 +741,8 @@ def api_project_invite_revoke(pid, iid):
     own_project_or_404(pid, "manage")
     db.revoke_project_invite(iid, pid, uid=g._auth_user["id"])
     db.add_audit(0, "project", "撤销邀请链接",
-                 {"project_id": int(pid), "invite_id": int(iid)}, uid=g._auth_user["id"])
+                 {"project_id": int(pid), "invite_id": int(iid)},
+                 uid=g._auth_user["id"], project_id=pid)
     return jsonify({"ok": True})
 
 
@@ -516,6 +766,10 @@ def api_project_board(pid):
 @bp.get("/api/projects/<int:pid>/conclusions")
 def api_conclusions(pid):
     own_project_or_404(pid, "read")
+    try:
+        db.refresh_stale_conclusions()      # A6：证据 run 没了的 verified 结论先降级
+    except Exception:
+        pass
     return jsonify({"items": db.list_conclusions(
         pid, search=(request.args.get("q") or "").strip(),
         limit=int(request.args.get("limit") or 100))})
@@ -541,7 +795,8 @@ def api_conclusion_add(pid):
     if not cid:
         return _fail("创建失败", 400)
     db.add_audit(d.get("source_experiment_id") or 0, "conclusion", "沉淀结论卡",
-                 {"conclusion_id": cid, "title": title}, decision="已创建")
+                 {"conclusion_id": cid, "title": title}, decision="已创建",
+                 project_id=pid)
     return jsonify({"ok": True, "id": cid})
 
 
@@ -558,6 +813,78 @@ def api_conclusion_delete(pid, cid):
     own_project_or_404(pid, "write")
     db.delete_conclusion(cid, pid, uid=g._auth_user["id"])
     return jsonify({"ok": True})
+
+
+# ---------- A6：证据溯源 ----------
+def _conclusion_guard(c, action="read"):
+    """项目结论走项目角色；个人工作区（project_id=0）只能本人访问。"""
+    pid = int(c.get("project_id") or 0)
+    if pid:
+        own_project_or_404(pid, action)
+        return None
+    if int(c.get("user_id") or 0) != int(g._auth_user["id"]):
+        return _fail("无权访问该结论", 403)
+    return None
+
+
+@bp.get("/api/projects/<int:pid>/conclusions/<int:cid>/trace")
+def api_conclusion_trace(pid, cid):
+    """结论 → 证据 run / 指标点 / 生成时的复核状态。"""
+    own_project_or_404(pid, "read")
+    data = db.conclusion_trace(cid)
+    if not data or int(data["conclusion"].get("project_id") or 0) != int(pid):
+        return _fail("结论不存在", 404)
+    return jsonify(data)
+
+
+@bp.get("/api/conclusions/<int:cid>/trace")
+def api_conclusion_trace_global(cid):
+    c = db.get_conclusion(cid)
+    if not c:
+        return _fail("结论不存在", 404)
+    bad = _conclusion_guard(c, "read")
+    if bad:
+        return bad
+    return jsonify(db.conclusion_trace(cid))
+
+
+@bp.get("/api/projects/<int:pid>/conclusions/<int:cid>/history")
+def api_conclusion_history(pid, cid):
+    own_project_or_404(pid, "read")
+    c = db.get_conclusion(cid, pid)
+    if not c:
+        return _fail("结论不存在", 404)
+    return jsonify({"items": db.conclusion_history(cid)})
+
+
+@bp.get("/api/conclusions/<int:cid>/history")
+def api_conclusion_history_global(cid):
+    c = db.get_conclusion(cid)
+    if not c:
+        return _fail("结论不存在", 404)
+    bad = _conclusion_guard(c, "read")
+    if bad:
+        return bad
+    return jsonify({"items": db.conclusion_history(cid)})
+
+
+@bp.post("/api/conclusions/<int:cid>/verify")
+def api_conclusion_verify(cid):
+    """人工复核：verified / unverified（stale 由系统自动标）。"""
+    c = db.get_conclusion(cid)
+    if not c:
+        return _fail("结论不存在", 404)
+    bad = _conclusion_guard(c, "write")
+    if bad:
+        return bad
+    pid = int(c["project_id"] or 0)
+    d = request.get_json(silent=True) or {}
+    ok = db.verify_conclusion(cid, pid, g._auth_user["id"],
+                              status=d.get("status") or "verified",
+                              note=d.get("note") or "")
+    if not ok:
+        return _fail("状态只能是 verified / unverified / stale", 400)
+    return jsonify({"ok": True, "item": db.get_conclusion(cid, pid)})
 
 
 @bp.get("/api/projects/<int:pid>/templates")
@@ -655,5 +982,54 @@ def api_project_invite_friends(pid):
     if invited:
         db.add_audit(0, "project", "邀请好友加入项目",
                      {"project_id": int(pid), "count": len(invited), "role": role},
-                     uid=uid)
+                     uid=uid, project_id=pid)
     return jsonify({"ok": True, "invited": invited})
+
+
+@bp.get("/api/projects/<int:pid>/audit")
+def api_project_audit(pid):
+    """E2：项目级审计 —— 项目动作 + 该项目下实验的审计，按需导出 CSV。
+
+    管理员审计页看全站；这一页给项目 owner/manager 看自己项目的账，
+    权限走 `own_project_or_404(pid, "manage")`（审计含成员与权限动作）。
+    """
+    own_project_or_404(pid, "manage")
+    try:
+        page = max(1, int(request.args.get("page") or 1))
+        size = min(200, max(1, int(request.args.get("size") or 50)))
+    except (TypeError, ValueError):
+        return jsonify({"error": "page / size 需为整数"}), 400
+    action = (request.args.get("action") or "").strip()[:40]
+    stage = (request.args.get("stage") or "").strip()[:20]
+    keyword = (request.args.get("q") or "").strip()[:60]
+    try:
+        user_id = int(request.args.get("user_id") or 0)
+        from_ts = float(request.args.get("from") or 0)
+        to_ts = float(request.args.get("to") or 0)
+        days = int(request.args.get("days") or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "user_id / from / to / days 参数不合法"}), 400
+    # U9：导出入口用「近 N 天」更直观；未显式给 from 时才生效，不覆盖精确区间
+    if from_ts <= 0 and days > 0:
+        from_ts = time.time() - days * 86400
+
+    if (request.args.get("format") or "").lower() == "csv":
+        rows = db.list_audit(page=1, size=5000, action=action, stage=stage,
+                             keyword=keyword, user_id=user_id,
+                             from_ts=from_ts, to_ts=to_ts, project_id=pid)["items"]
+        return _csv_response(
+            ["时间", "阶段", "动作", "决定", "操作人", "实验", "run", "明细"],
+            [[time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["ts"])),
+              r["stage"], r["action"], r.get("decision") or "",
+              r.get("username") or "", r.get("experiment_title") or "",
+              r.get("run_id") or "",
+              json.dumps(r.get("detail") or {}, ensure_ascii=False)]
+             for r in rows],
+            "project-%s-audit.csv" % pid)
+
+    out = db.list_audit(page=page, size=size, action=action, stage=stage,
+                        keyword=keyword, user_id=user_id,
+                        from_ts=from_ts, to_ts=to_ts, project_id=pid)
+    out["project_id"] = pid
+    out["facets"] = db.audit_facets(project_id=pid)
+    return jsonify(out)

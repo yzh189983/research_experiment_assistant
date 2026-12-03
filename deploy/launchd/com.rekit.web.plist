@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- macOS 常驻：cp 到 ~/Library/LaunchAgents/ 后 launchctl load -w 该文件。
+     路径按实际安装位置改（这里假设 /Users/你/rekit）。 -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.rekit.web</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/YOU/rekit/.venv/bin/python</string>
+    <string>-m</string>
+    <string>gunicorn</string>
+    <string>-w</string><string>2</string>
+    <string>-k</string><string>gthread</string>
+    <string>--threads</string><string>8</string>
+    <string>--timeout</string><string>120</string>
+    <string>-b</string><string>127.0.0.1:7788</string>
+    <string>--certfile</string><string>/Users/YOU/rekit/data/certs/local-cert.pem</string>
+    <string>--keyfile</string><string>/Users/YOU/rekit/data/certs/local-key.pem</string>
+    <string>app:app</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/YOU/rekit</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>REKIT_ROOT</key><string>/Users/YOU/rekit</string>
+    <key>REKIT_ROLE</key><string>web</string>
+    <key>REKIT_LOG_FORMAT</key><string>json</string>
+    <key>REKIT_EXPECT_WORKER</key><string>1</string>
+  </dict>
+
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key><false/>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/Users/YOU/rekit/data/logs/launchd-web.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/YOU/rekit/data/logs/launchd-web.err.log</string>
+</dict>
+</plist>

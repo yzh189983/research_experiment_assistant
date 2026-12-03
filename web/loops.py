@@ -9,7 +9,7 @@ import random
 import time
 
 import config
-from core import bus, crypto, db, gitlineage, kaka, mail, monitor, ssh_runner, workspace
+from core import bus, crypto, db, gitlineage, kaka, mail, monitor, workspace
 from core.integration import data_drift
 from core.storage import backup as data_backup
 from web import deps as webdeps
@@ -17,97 +17,79 @@ from web.deps import _job_run, _max_active_runs, _trash_keep_days, log
 
 
 def bootstrap():
-    """重启恢复：心跳仍在的 run 重新挂监控，心跳超时的直接判失联。
+    """重启恢复：把活跃 run 交回执行器（租约驱动）。
 
-    旧库没有 heartbeat_at（值为 NULL）时按有心跳处理并立即写一次，
-    由后续 monitor 循环接管；只有明确超时的才标记 lost。
+    有活租约说明别的进程正在盯，直接跳过；其余交给 `worker.recover_run`
+    抢租约 → 探活 → 已退出就收尾 / 还活着就重挂监控。抢不到或连不上就留给下一轮，
+    不在这里直接判 lost（失联只能由「远端确认进程消失」得出）。
     """
+    from core.execution import worker as executor
     for r in db.active_runs():
-        uid = r.get("user_id") or 1
-        with config.as_user(uid):
-            if r["status"] not in ("running", "setup", "uploading"):
-                continue
-            # 没有 remote_dir 说明还在部署阶段就重启了，无法恢复监控
-            if not r.get("remote_dir"):
-                db.update_run(r["id"], status="lost", finished_at=db.now())
-                bus.note(r["experiment_id"], "服务在部署阶段重启，无法恢复该任务", "warn", r["id"])
-                continue
+        if r["status"] not in ("running", "setup", "uploading"):
+            continue
+        lease = db.get_lease(r["id"])
+        if lease and lease.get("alive"):
+            continue
+        with config.as_user(r.get("user_id") or 1):
             try:
-                host = db.get_host(r["host_id"], include_secrets=True)
-                if not host:
-                    db.update_run(r["id"], status="lost", finished_at=db.now())
-                    continue
-                client = ssh_runner.connect(host)
-                sftp = client.open_sftp()
-                exited, code = monitor._read_exit(sftp, r["remote_dir"])
-                alive = monitor._is_alive(sftp, r["remote_dir"])
-                sftp.close()
-                client.close()
-                if exited:
-                    db.update_run(r["id"], status="finished" if code == "0" else "failed",
-                                  finished_at=db.now(), exit_code=str(code))
-                    db.update_experiment(r["experiment_id"],
-                                         status="done" if code == "0" else "failed")
-                elif alive:
-                    monitor.watch(r["id"], r["experiment_id"], r["host_id"],
-                                  r["remote_dir"], uid=uid)
-                    db.touch_run(r["id"])
-                    log.info("[bootstrap] 恢复监控 run=%s", r["id"])
-                else:
-                    db.update_run(r["id"], status="lost", finished_at=db.now())
-                    db.update_experiment(r["experiment_id"], status="failed")
+                executor.recover_run(r)
             except Exception as e:
                 log.warning("[bootstrap] run=%s 恢复失败: %s", r["id"], e)
-                db.update_run(r["id"], status="lost", finished_at=db.now())
+
+
+def _stale_conclusion_loop(loop=True):
+    """A6 兜底：证据 run 被清理/回收后，verified 结论降级成 stale。
+
+    列表接口读前也会调一次（保证用户看到的即时正确），这里只是让「没人打开页面」
+    的时候也不会长期挂着一条过期复核标记。
+    """
+    while True:
+        time.sleep(600)
+        try:
+            n = db.refresh_stale_conclusions()
+            if n:
+                log.info("[conclusions] %s 条结论的依据已失效，标记为待复核", n)
+        except Exception as e:
+            log.warning("[conclusions] 降级巡检失败: %s", e)
+        if not loop:
+            break
+
+
+_recover_retry = {}          # run_id -> 下次可再试的时间（探活失败退避）
 
 
 def _reap_stale_runs(loop=True):
-    """周期性检查心跳超时的运行任务：线程还活着就跳过，否则重新挂载或判失联。
+    """A1：租约巡检（替代「心跳超时直接判 lost」）。
 
-    单进程内 monitor._runs 是真相，心跳只是跨重启的补充信号。
+    租约过期只说明原持有者可能失联，不再直接判 lost：由任意执行器接管
+    （抢新 fencing），远端已退出就收尾、还活着就重挂监控、
+    只有 pid 与退出码都不见了才判失联。巡检间隔默认 5s（租约 15s、续约 5s）。
     """
-    interval = 30
-    timeout = 120
+    from core.execution import worker as executor
+    try:
+        interval = max(1.0, float(os.environ.get("REKIT_LEASE_PATROL_SEC", "5")))
+    except (TypeError, ValueError):
+        interval = 5.0
     while True:
         time.sleep(interval)
+        if executor.role() == "web":
+            continue        # web 角色不碰执行状态，接管交给 worker 进程
         try:
-            for r in db.stale_running_runs(heartbeat_timeout=timeout):
+            now = time.time()
+            for r in db.active_runs_with_lease():
                 if (r.get("remote_dir") or "").startswith("~/demo_run"):
-                    continue    # 演示数据：没有真实远程进程，跳过失联巡检
-                if monitor.is_watching(r["id"]):
-                    continue    # 监控线程还在，只是心跳写失败，放过
-                uid = r.get("user_id") or 1
-                with config.as_user(uid):
-                    if r.get("remote_dir"):
-                        try:
-                            host = db.get_host(r["host_id"], include_secrets=True)
-                            if host:
-                                client = ssh_runner.connect(host, timeout=15)
-                                sftp = client.open_sftp()
-                                exited, code = monitor._read_exit(sftp, r["remote_dir"])
-                                alive = monitor._is_alive(sftp, r["remote_dir"])
-                                sftp.close()
-                                client.close()
-                                if exited:
-                                    status = "finished" if code == "0" else "failed"
-                                    db.update_run(r["id"], status=status, finished_at=db.now(),
-                                                  exit_code=str(code))
-                                    db.update_experiment(r["experiment_id"],
-                                                         status="done" if status == "finished" else "failed")
-                                    continue
-                                if alive:
-                                    monitor.watch(r["id"], r["experiment_id"], r["host_id"],
-                                                  r["remote_dir"], uid=uid)
-                                    db.touch_run(r["id"])
-                                    log.info("[reaper] 重新挂载监控 run=%s", r["id"])
-                                    continue
-                        except Exception:
-                            pass
-                    # 连不上或进程已消失：标记失联
-                    db.update_run(r["id"], status="lost", finished_at=db.now())
-                    db.update_experiment(r["experiment_id"], status="failed")
-                    bus.note(r["experiment_id"], "监控线程失联且无法恢复，任务标记为失联",
-                             "error", r["id"])
+                    continue    # 演示数据：没有真实远程进程，跳过巡检
+                if r["lease_alive"] or monitor.is_watching(r["id"]):
+                    continue    # 有活租约或本进程在盯：不用管
+                if _recover_retry.get(r["id"], 0) > now:
+                    continue
+                with config.as_user(r.get("user_id") or 1):
+                    outcome = executor.recover_run(r)
+                if outcome is None:
+                    _recover_retry[r["id"]] = now + 60
+                else:
+                    _recover_retry.pop(r["id"], None)
+                    log.info("[reaper] run=%s 接管结果：%s", r["id"], outcome)
         except Exception as e:
             log.warning("[reaper] 巡检异常: %s", e)
         if not loop:
@@ -115,29 +97,56 @@ def _reap_stale_runs(loop=True):
 
 
 def _budget_patrol_once():
-    """T20：扫描设了月度预算的项目，超限就今天播报一次（不依赖有人打开页面）。"""
+    """T20 + A5：预算巡检 —— 软阈值只提醒，硬阈值提醒并熔断排队任务。
+
+    只把 `queued` 置 `blocked_budget`，已在跑的 run 不杀（避免浪费已花成本）。
+    """
     from core.agent import kaka
     from core import notify
-    nc = (config.load_config().get("notify") or {})
+    cfg = config.load_config()
+    nc = (cfg.get("notify") or {})
     if notify._quiet_now(nc.get("quiet_hours", "")):
         return 0
+    try:
+        soft = float((cfg.get("limits") or {}).get("budget_soft_ratio") or 0.8)
+    except (TypeError, ValueError):
+        soft = 0.8
+    soft = min(max(soft, 0.05), 1.0)
     sent = 0
+    try:
+        db.expire_command_approvals()      # A7：超时审批顺带清理，避免长期 pending
+    except Exception:
+        log.exception("[policy] 审批超时清理失败")
     for p in db.projects_with_budget():
         try:
-            if db.budget_alert_sent_today(p["id"]):
+            st = db.budget_status(p["id"])
+            budget = float(st.get("budget") or 0)
+            used = float(st.get("used") or 0)
+            if budget <= 0:
                 continue
-            data = db.project_usage(p["id"])
-            if not data.get("over_budget"):
-                continue
-            kaka.broadcast(p["id"], "budget_alert", "本月预算已超限",
-                           f"已花费 {float(data.get('cost') or 0):.2f}，"
-                           f"预算 {float(data.get('budget') or 0):.2f}"
-                           f"（{int(float(data.get('ratio') or 0) * 100)}%），"
-                           f"建议暂停非必要批量任务",
-                           extra={"project_id": p["id"],
-                                  "cost": data.get("cost"),
-                                  "budget": data.get("budget")})
-            sent += 1
+            pct = used / budget
+            if pct >= 1:
+                if not db.budget_alert_sent_today(p["id"]):
+                    kaka.broadcast(p["id"], "budget_alert", "本月预算已超限",
+                                   f"已占用 {used:.2f}，预算 {budget:.2f}"
+                                   f"（{int(pct * 100)}%），新的运行将被挂起",
+                                   extra={"project_id": p["id"], "cost": used,
+                                          "budget": budget})
+                    sent += 1
+                blocked = db.block_queued_runs(p["id"])
+                if blocked:
+                    kaka.broadcast(p["id"], "budget_fuse", "已暂停排队任务",
+                                   f"预算用尽，{blocked} 个排队中的运行已挂起；"
+                                   f"调高预算或等新月份后可在队列页放行",
+                                   extra={"project_id": p["id"], "blocked": blocked})
+                    sent += 1
+            elif pct >= soft and not db.budget_alert_sent_today(p["id"], kind="budget_warn"):
+                kaka.broadcast(p["id"], "budget_warn", "本月预算接近上限",
+                               f"已占用 {used:.2f} / {budget:.2f}"
+                               f"（{int(pct * 100)}%），超过后将挂起新运行",
+                               extra={"project_id": p["id"], "cost": used,
+                                      "budget": budget, "ratio": round(pct, 3)})
+                sent += 1
         except Exception:
             log.exception("[budget] 项目 #%s 巡检失败", p.get("id"))
     try:
@@ -207,24 +216,42 @@ def _launch_run(eid, host_id, ds_ids=None, tag="自动"):
             f["content"] = workspace.read_file(eid, f["path"])
         except Exception:
             pass
+    # A5：排队 / 预约启动同样先预扣，预算不足就抛 BudgetExceeded，由调用方挂起
+    project_id = int(exp.get("project_id") or 0)
+    reservation = None
+    if project_id:
+        est = db.estimate_run_budget(eid, host_id)
+        reservation = db.budget_reserve(project_id, est["amount"],
+                                        note="排队启动预扣（实验 #%s）" % eid)
+        if not reservation["ok"]:
+            raise db.BudgetExceeded(reservation.get("reason") or "本月预算不足",
+                                    {"budget": reservation, "estimate": est})
     snapshot = []
-    with db.transaction():
-        run_id = db.create_run(eid, int(host_id), remote_dir="",
-                               local_dir=workspace.exp_dir(eid))
-        seed = int(os.environ.get("REKIT_SEED")
-                   or random.SystemRandom().randint(1, 2147483647))
-        db.update_run(run_id, env_json=json.dumps({"seed": seed}))
-        sha = gitlineage.commit_snapshot(eid, code, run_id, message=exp["title"])
-        db.update_run(run_id, git_sha=sha)
-        if ds_ids:
-            snapshot = db.dataset_snapshot(exp.get("project_id") or 0, ds_ids)
-            if snapshot:
-                db.update_run(run_id, dataset_json=json.dumps(snapshot, ensure_ascii=False))
-        db.add_audit(eid, "run", f"{tag}启动",
-                     {"run_id": run_id, "sha": sha, "host_id": int(host_id)},
-                     decision="开始运行", run_id=run_id)
-        db.add_event(eid, run_id, f"{tag}启动运行（快照 {sha[:8]}）", kind="stage")
-        db.update_experiment(eid, status="running")
+    try:
+        with db.transaction():
+            run_id = db.create_run(eid, int(host_id), remote_dir="",
+                                   local_dir=workspace.exp_dir(eid))
+            if reservation and reservation.get("reservation_id"):
+                db.budget_bind_run(reservation["reservation_id"], run_id)
+            seed = int(os.environ.get("REKIT_SEED")
+                       or random.SystemRandom().randint(1, 2147483647))
+            db.update_run(run_id, env_json=json.dumps({"seed": seed}))
+            sha = gitlineage.commit_snapshot(eid, code, run_id, message=exp["title"])
+            db.update_run(run_id, git_sha=sha)
+            if ds_ids:
+                snapshot = db.dataset_snapshot(exp.get("project_id") or 0, ds_ids)
+                if snapshot:
+                    db.update_run(run_id,
+                                  dataset_json=json.dumps(snapshot, ensure_ascii=False))
+            db.add_audit(eid, "run", f"{tag}启动",
+                         {"run_id": run_id, "sha": sha, "host_id": int(host_id)},
+                         decision="开始运行", run_id=run_id)
+            db.add_event(eid, run_id, f"{tag}启动运行（快照 {sha[:8]}）", kind="stage")
+            db.update_experiment(eid, status="running")
+    except Exception:
+        if reservation and reservation.get("reservation_id"):
+            db.budget_cancel_reservation(reservation["reservation_id"])
+        raise
     bus.status(eid, "running", run_id)
     try:
         data_drift.warn_on_start(eid, run_id)      # 数据被换过就提醒，不拦启动
@@ -263,6 +290,11 @@ def _run_queue_loop():
                                        f"排队任务已启动（run #{run_id}）",
                                        f"实验「{entry.get('exp_title') or entry['experiment_id']}」",
                                        exp_id=int(entry["experiment_id"]), uid=uid or None)
+                except db.BudgetExceeded as e:
+                    msg = crypto.redact(str(e))
+                    db.set_queue_state(qid, "blocked_budget", error=msg)
+                    log.info("[queue] 排队任务 %s 因预算不足挂起：%s", qid, msg)
+                    break        # 预算不足时继续取下一个也只是同样被拒
                 except Exception as e:
                     msg = crypto.redact(str(e))
                     db.set_queue_state(qid, "failed", error=msg)

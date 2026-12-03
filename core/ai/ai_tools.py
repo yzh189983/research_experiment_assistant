@@ -142,6 +142,20 @@ def call(uid, name, args=None, confirm=False):
         return {"ok": False, "error": "工具不在白名单中"}
 
     role = _role_for(uid, _int(args, "experiment_id"), _int(args, "project_id"))
+    if spec["write"]:
+        # A7：写工具也走命令策略，项目可以加规则把某个工具直接拒掉
+        from core.execution import policy
+        pid = _int(args, "project_id")
+        if not pid and _int(args, "experiment_id"):
+            exp = db.get_experiment(_int(args, "experiment_id"), uid=uid) or {}
+            pid = int(exp.get("project_id") or 0)
+        ev = policy.evaluate("tool:%s %s" % (name, json.dumps(args, ensure_ascii=False)),
+                             project_id=pid, role=role)
+        if ev["action"] == "deny":
+            db.add_ai_tool_audit(name, args, {"error": "被命令策略拒绝", "policy": ev},
+                                 "denied", role, uid=uid)
+            return {"ok": False, "tool": name, "error": "被命令策略拒绝",
+                    "policy": ev}
     if spec["write"] and not confirm:
         db.add_ai_tool_audit(name, args,
                              {"preview": "写操作需要二次确认", "args": args},

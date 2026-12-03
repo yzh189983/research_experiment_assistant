@@ -7,11 +7,14 @@
     2. `_load_user`         —— 解析用户 + request_id
     3. `_csrf_origin_guard` —— 写请求的 Origin / CSRF 校验（依赖第 2 步的 session）
 """
+import gzip as _gzip_mod
 import hashlib
 import json
+import logging
 import os
 import secrets
 import threading
+import time
 from urllib.parse import urlparse
 
 from flask import (current_app, g, jsonify, redirect, render_template, request,
@@ -249,13 +252,79 @@ def _forbidden(e):
                                "换用被邀请的账号登录，或回到好友页继续。"), 403
 
 
+_access_log = logging.getLogger("rekit.access")
+
+
+def _access_start():
+    g._access_t0 = time.time()
+
+
+def _access_finish(resp):
+    """A8：一条访问日志带全 方法/路径/状态/耗时/用户，JSON 模式下直接可查。"""
+    t0 = getattr(g, "_access_t0", None)
+    if t0 is None:
+        return resp
+    if request.path.startswith("/static/") or request.path == "/healthz":
+        return resp
+    dur = round((time.time() - t0) * 1000, 1)
+    user = getattr(g, "_auth_user", None) or {}
+    try:
+        _access_log.info("%s %s %s %.1fms", request.method, request.path,
+                         resp.status_code, dur,
+                         extra={"method": request.method, "path": request.path,
+                                "status": resp.status_code, "duration_ms": dur,
+                                "user_id": user.get("id") or 0})
+    except Exception:
+        pass
+    return resp
+
+
+_COMPRESSIBLE = ("application/json", "text/html", "text/plain", "text/css",
+                 "text/javascript", "application/javascript", "image/svg+xml")
+
+
+def _gzip_response(resp):
+    """A8：对文本响应做 gzip；SSE / 下载流 / 已编码响应一律跳过。
+
+    跳过流式响应是硬要求：压缩会攒满缓冲区，实时日志就变成「跑完才出」，
+    还会把 `text/event-stream` 的分帧打乱。
+    """
+    try:
+        if resp.direct_passthrough or resp.status_code < 200 \
+                or resp.status_code in (204, 304):
+            return resp
+        if "gzip" not in (request.headers.get("Accept-Encoding") or "").lower():
+            return resp
+        if resp.headers.get("Content-Encoding"):
+            return resp
+        if resp.mimetype == "text/event-stream" or resp.mimetype not in _COMPRESSIBLE:
+            return resp
+        data = resp.get_data()
+        if len(data) < 1024:          # 小响应压缩反而更大
+            return resp
+        packed = _gzip_mod.compress(data, 6)
+        if len(packed) >= len(data):
+            return resp
+        resp.set_data(packed)
+        resp.headers["Content-Encoding"] = "gzip"
+        resp.headers["Content-Length"] = str(len(packed))
+        resp.headers["Vary"] = "Accept-Encoding"
+    except Exception:
+        pass                          # 压缩失败不影响原响应
+    return resp
+
+
 def register(app):
     """把上面这些钩子接到 app 上；调用点只有 `app.py` 一处。"""
     app.before_request(_force_https)
+    app.before_request(_access_start)
     app.before_request(_load_user)
     app.before_request(_csrf_origin_guard)
+    # after_request 后注册先执行：gzip 放最前注册 → 最后执行，压到的是最终字节
+    app.after_request(_gzip_response)
     app.after_request(_security_headers)
     app.after_request(_attach_error_code)
+    app.after_request(_access_finish)
     app.errorhandler(Exception)(_unhandled_error)
     app.errorhandler(404)(_not_found)
     app.errorhandler(403)(_forbidden)

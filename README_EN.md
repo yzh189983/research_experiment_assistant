@@ -51,6 +51,7 @@ In one sentence: an idea goes in, an experiment report comes out — plan and co
 - **Pipeline**: drop a manuscript to write the idea, optionally attach baseline code (files / folders / zip, structure preserved); plans and code are generated and editable, then deployed locally or over SFTP with logs, GPU and metrics polled every 3 seconds.
 - **Credibility and rigor**: Git snapshots (diff / restore / fork), locked pre-registered criteria, result verification with evidence lookup, five-tier AI trust ratings, full audit trail.
 - **Assets and governance**: dataset versions with drift warnings, auto-collected run artifacts and checkpoint resume, repro bundle export and verification, parameter-grid batches, metric guards and failure diagnosis, statistics and power analysis, conclusion library, cost estimates, cross-experiment comparison and metric export.
+- **Experiment ledger**: hypothesis ledger (suggested verdicts, audited only when adopted), a project-wide matrix (Δ, criteria x/y, hypothesis hit rate, spend at a glance), failure clustering with batch re-run, parameter sensitivity with a next-round suggestion, step pipelines (downstream skipped when upstream fails), data > code > hyperparameter diff attribution, fixed-effect meta merge across experiments with I², and cost-per-point ranking.
 - **Teams and Kaka**: project roles and isolation, peer review and DMs, admin dashboard and audit page, the three-stage Kaka agent, project chat, GPU queue.
 - **Terminal and productivity**: real PTY multi-session terminal plus file mode (preview / edit / upload), the `rekit` CLI, backup and restore, `⌘K` global search, Chinese / English toggle.
 
@@ -58,6 +59,8 @@ Full feature list and step-by-step instructions live in the docs (Chinese):
 
 - [Project overview](docs/项目介绍.html): positioning, design and feature map
 - [User guide](docs/使用指南.html): from installation to your first finished experiment, plus FAQ and CLI reference
+
+Once the service is running, the workbench home page has a "User guide" button that opens the same document.
 
 Want a quick look without SSH or an LLM:
 

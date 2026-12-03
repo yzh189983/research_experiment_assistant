@@ -3,6 +3,7 @@
 这些接口彼此不共享状态，只是历史上都长在 app.py 里，所以合到一块；
 真正按域聚合的业务在 experiments / projects / runs / terminal / social 各模块。
 """
+import os
 import threading
 
 from flask import Blueprint, g, jsonify, request
@@ -21,9 +22,31 @@ from web.deps import (_fail, _fmt_size, _ids_arg, _is_day, _max_active_runs,
 bp = Blueprint("misc", __name__)
 
 
+WORKER_STALE_SEC = 90        # 3 × 默认 30s 级巡检余量：超过就算执行器掉了
+
+
+def _disk_free():
+    """数据目录所在盘的剩余空间（GB），探活面板上比「线程数」有用得多。"""
+    try:
+        st = os.statvfs(config.DATA_DIR)          # Linux / macOS
+        return round(st.f_bavail * st.f_frsize / 1024 ** 3, 2)
+    except AttributeError:
+        try:
+            import shutil
+            return round(shutil.disk_usage(config.DATA_DIR).free / 1024 ** 3, 2)
+        except Exception:
+            return None
+    except Exception:
+        return None
+
+
 @bp.get("/healthz")
 def healthz():
-    """T14：反代 / 容器探活。不鉴权，只暴露计数，不暴露业务数据。"""
+    """T14：反代 / 容器探活。不鉴权，只暴露计数，不暴露业务数据。
+
+    A8：`?verbose=1` 给出能直接排查的细节（迁移版本、执行器心跳年龄、队列长度、磁盘），
+    并且「执行器该活着却已停止心跳」时返回 503——反代层面就能报警，不用等日志。
+    """
     db_ok = True
     try:
         db.q1("SELECT 1")
@@ -32,7 +55,37 @@ def healthz():
     payload = {"db": "ok" if db_ok else "fail",
                "sse_subscribers": bus.subscriber_count(),
                "threads": threading.active_count()}
-    return jsonify(payload), (200 if db_ok else 503)
+    status = 200 if db_ok else 503
+    # A1/A8：verbose=1 才带执行器与租约明细（不带 owner 的完整值，避免泄露主机名）
+    if request.args.get("verbose") in ("1", "true", "yes"):
+        from core.execution import worker as executor
+        from core.storage import migrations
+        rows = db.q("SELECT run_id, owner, fencing, expires_at FROM run_leases")
+        payload["role"] = executor.role()
+        payload["leases"] = {
+            "alive": sum(1 for r in rows if float(r["expires_at"] or 0) > db.now()),
+            "stale": sum(1 for r in rows if float(r["expires_at"] or 0) <= db.now()),
+            "owners": sorted({(r["owner"] or "").split(":")[0] for r in rows}),
+        }
+        pending = db.q1("SELECT COUNT(*) AS n FROM runs WHERE status='pending'")["n"]
+        active = db.q1("SELECT COUNT(*) AS n FROM runs "
+                       "WHERE status IN ('running','uploading','setup')")["n"]
+        payload["queue"] = {"pending": pending, "active": active}
+        payload["schema_version"] = {"code": migrations.CURRENT_VERSION,
+                                     "db": migrations.version_of(db.get_conn())}
+        payload["disk_free_gb"] = _disk_free()
+        age = db.beat_age("executor")
+        payload["worker"] = {"name": "executor", "beat_age_sec": age,
+                             "stale_after_sec": WORKER_STALE_SEC}
+        # 只有明确要求「本实例应当有执行器」时才因为心跳缺失而 503，
+        # 否则纯 web 部署会被自己的探活判死（compose 里设 REKIT_EXPECT_WORKER=1）
+        if os.environ.get("REKIT_EXPECT_WORKER") in ("1", "true", "yes"):
+            if age is None or age > WORKER_STALE_SEC:
+                payload["worker"]["state"] = "stale"
+                status = 503
+            else:
+                payload["worker"]["state"] = "ok"
+    return jsonify(payload), status
 
 
 @bp.get("/api/templates")
@@ -73,6 +126,11 @@ def api_conclusions_global():
         limit = min(100, max(1, int(request.args.get("limit") or 50)))
     except (TypeError, ValueError):
         limit = 50
+    # A6：证据 run 被回收/删除后，读过期的 verified 标记只会误导引用，读前兜底降级
+    try:
+        db.refresh_stale_conclusions()
+    except Exception:
+        pass
     rows = db.search_conclusions(
         g._auth_user["id"],
         query=(request.args.get("q") or "").strip(),
@@ -237,6 +295,23 @@ def api_run_queue_cancel(qid):
     if not db.cancel_queued_run(qid, g._auth_user["id"]):
         return jsonify({"error": "只能取消自己排队中的任务"}), 400
     return jsonify({"ok": True})
+
+
+@bp.post("/api/run-queue/resume")
+def api_run_queue_resume():
+    """U5：预算放开/清理后，把项目内因预算挂起的任务放回队列（只入队，等巡检启动）。"""
+    d = request.get_json(silent=True) or {}
+    try:
+        pid = int(d.get("project_id") or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "project_id 需为整数"}), 400
+    if pid <= 0:
+        return jsonify({"error": "缺少 project_id"}), 400
+    own_project_or_404(pid, "manage")
+    n = db.resume_blocked_runs(pid)
+    if n:
+        db.add_audit(0, "budget", "手动恢复排队任务", {"resumed": n}, project_id=pid)
+    return jsonify({"ok": True, "resumed": n})
 
 
 @bp.post("/api/extract")

@@ -238,6 +238,32 @@ class TestApi(unittest.TestCase):
         db.ex("DELETE FROM stream_events WHERE experiment_id=?", (eid,))
         db.ex("DELETE FROM experiments WHERE id=?", (eid,))
 
+    def test_sse_picks_up_events_published_by_other_process(self):
+        """A1：web/worker 分离后，worker 只写库不进本进程内存队列，SSE 要按 seq 补齐。"""
+        import time
+        self._login(self.u1)
+        eid = self.client.post("/api/experiments", json={
+            "title": "跨进程事件流", "innovation": "验证 worker 进程发布的事件也能推到浏览器"}).get_json()["id"]
+        base = db.add_stream_event(eid, "log", {"line": "before"}, uid=self.u1)
+        r = self.client.get(f"/api/experiments/{eid}/stream?last_id={base}", buffered=False)
+        it = iter(r.response)
+        next(it)                                  # retry 帧：游标已从 last_id 取定
+        seq = db.add_stream_event(eid, "log", {"line": "from-worker"}, uid=self.u1)
+        got, deadline = "", time.time() + 5
+        while time.time() < deadline:
+            try:
+                chunk = next(it)
+            except StopIteration:
+                break
+            got += chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
+            if "from-worker" in got:
+                break
+        r.close()
+        self.assertIn("from-worker", got)
+        self.assertIn(f"id: {seq}", got)
+        db.ex("DELETE FROM stream_events WHERE experiment_id=?", (eid,))
+        db.ex("DELETE FROM experiments WHERE id=?", (eid,))
+
     def test_batch_compare_and_retry(self):
         self._login(self.u1)
         ids = [self.client.post("/api/experiments", json={
@@ -245,7 +271,12 @@ class TestApi(unittest.TestCase):
             "template_id": "grid"}).get_json()["id"] for i in range(2)]
         r = self.client.get("/api/batch/compare?ids=" + ",".join(map(str, ids)))
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(len(r.get_json()["rows"]), 2)
+        data = r.get_json()
+        self.assertEqual(len(data["rows"]), 2)
+        # A2：批量对比也要带可比性结论（没有可比 run 时默认放行，字段始终存在）
+        self.assertIn("comparability", data)
+        self.assertIn("blocked", data)
+        self.assertIsInstance(data["comparability"], dict)
         # 无失败 run 时重试应跳过
         r = self.client.post("/api/batch/retry-failed", json={"ids": ids, "host_id": self.host_id})
         self.assertEqual(r.status_code, 200, r.data[:200])

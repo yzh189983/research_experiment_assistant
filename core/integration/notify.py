@@ -6,7 +6,6 @@
 - 事件类型白名单 + 免打扰时段，避免打扰。
 """
 import datetime
-import json
 import logging
 import threading
 

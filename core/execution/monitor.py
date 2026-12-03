@@ -6,6 +6,7 @@
 """
 import collections
 import json
+import logging
 import posixpath
 import threading
 import time
@@ -14,6 +15,8 @@ import traceback
 import config
 from core import bus, db, ssh_runner
 
+log = logging.getLogger(__name__)
+
 MAX_RUNTIME_SEC = 24 * 3600        # 最长盯 24 小时
 DEAD_CONFIRM_TICKS = 3             # 连续 3 次确认进程死了才算失败
 CONN_FAIL_TICKS = 5                # 连续 5 次连不上判定失联
@@ -21,6 +24,7 @@ CFG_TTL_SEC = 300                  # monitor 配置缓存时长（load_config �
 
 _runs = {}             # run_id -> 巡检参数（在盯就意味着"活着"）
 _states = {}           # run_id -> 每 run 的循环状态（offset / dead_ticks / ...）
+_leases = {}           # run_id -> (owner, fencing)  A1：本进程持有的执行权
 _host_workers = {}     # host_id -> worker 线程
 _lock = threading.Lock()
 
@@ -42,6 +46,54 @@ def watching_count():
         return len(_runs)
 
 
+def set_lease(run_id, owner, fencing):
+    """A1：登记本进程对该 run 的执行权，巡检时用它判断是否还被允许写状态。"""
+    with _lock:
+        _leases[int(run_id)] = (str(owner), int(fencing))
+
+
+def revoke_lease(run_id, owner, fencing):
+    """租约被接管：让巡检尽快停手（不标记失败，任务的新主人会接手）。"""
+    with _lock:
+        if _leases.get(int(run_id)) == (str(owner), int(fencing)):
+            _leases.pop(int(run_id), None)
+            spec = _runs.get(int(run_id))
+            if spec:
+                spec["lease_lost"] = True
+
+
+def lease_of(run_id):
+    """本进程持有的 (owner, fencing)；没有则 None。"""
+    with _lock:
+        return _leases.get(int(run_id))
+
+
+def probe(host, remote_dir, timeout=15):
+    """单 run 探活：远端是不是还活着、退出码是什么。
+
+    bootstrap / 租约巡检 / 接管都只需要这一个判定，所以从巡检循环里抽出来，
+    不再各写一份「连上去看两个文件」。
+    """
+    from core.execution import backend
+    client = backend.connect(host, timeout=timeout)
+    try:
+        sftp = client.open_sftp()
+        try:
+            exited, code = _read_exit(sftp, remote_dir)
+            alive = _is_alive(sftp, remote_dir)
+        finally:
+            try:
+                sftp.close()
+            except Exception:
+                pass
+        return {"exited": exited, "exit_code": code, "alive": alive}
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
 def watch(run_id, exp_id, host_id, remote_dir, interval=None, uid=None):
     if interval is None:
         interval = config.load_config()["monitor"]["interval_sec"]
@@ -57,6 +109,7 @@ def watch(run_id, exp_id, host_id, remote_dir, interval=None, uid=None):
             "remote_dir": remote_dir,
             "interval": max(1, int(interval or 10)),
             "uid": uid,
+            "lease": _leases.get(run_id),
         }
         _states[run_id] = {
             "t0": time.time(), "offset": 0, "dead_ticks": 0, "fail_ticks": 0,
@@ -171,13 +224,21 @@ def _tick(spec, st):
     st["tick"] += 1
     tick = st["tick"]
 
+    # A1：执行权丢给别人就立刻停手——旧进程继续写状态会把新进程的记录搅乱
+    lease = spec.get("lease")
+    if spec.get("lease_lost") or (lease and not db.lease_valid(run_id, lease[0], lease[1])):
+        bus.note(exp_id, "该 run 的执行权已由其它执行器接管，本进程停止监控",
+                 "warn", run_id)
+        return False
+
     # 心跳：让重启后的 bootstrap 能区分"真在跑"和"监控已死但状态还是 running"
     try:
         db.touch_run(run_id)
     except Exception:
         pass
     if time.time() - st["t0"] > MAX_RUNTIME_SEC:
-        _finish(run_id, exp_id, "failed", "超过最长监控时长，已停止监控（远程进程可能仍在跑）")
+        _finish(run_id, exp_id, "failed", "超过最长监控时长，已停止监控（远程进程可能仍在跑）",
+                lease=lease)
         return False
 
     host = st["host"]
@@ -224,7 +285,8 @@ def _tick(spec, st):
             _drain(host, remote_dir, st["offset"], exp_id, run_id, st["recent"].append, st["recent"])
             _collect_artifacts(host, remote_dir, run_id, exp_id)
             status = "finished" if code == "0" else "failed"
-            _finish(run_id, exp_id, status, f"进程退出，exit_code={code}", exit_code=code)
+            _finish(run_id, exp_id, status, f"进程退出，exit_code={code}", exit_code=code,
+                    lease=lease)
             return False
 
         if not alive:
@@ -232,7 +294,8 @@ def _tick(spec, st):
             if st["dead_ticks"] >= DEAD_CONFIRM_TICKS:
                 _drain(host, remote_dir, st["offset"], exp_id, run_id, st["recent"].append, st["recent"])
                 _collect_artifacts(host, remote_dir, run_id, exp_id)
-                _finish(run_id, exp_id, "failed", "进程已消失且没有写入退出码（可能被 OOM 杀掉或异常中断）")
+                _finish(run_id, exp_id, "failed",
+                        "进程已消失且没有写入退出码（可能被 OOM 杀掉或异常中断）", lease=lease)
                 return False
         else:
             st["dead_ticks"] = 0
@@ -243,7 +306,7 @@ def _tick(spec, st):
 
         # F4：指标护栏（每 5 个 tick 检查一次，触发则停 run 并收尾）
         if tick % 5 == 0 and _check_guards(run_id, exp_id, host, remote_dir):
-            _finish(run_id, exp_id, "stopped", "指标护栏触发，已自动停止")
+            _finish(run_id, exp_id, "stopped", "指标护栏触发，已自动停止", lease=lease)
             return False
 
     except Exception as e:
@@ -257,7 +320,8 @@ def _tick(spec, st):
         if st["fail_ticks"] == 3:
             bus.note(exp_id, f"监控连接异常：{e}，正在重试…", "warn", run_id)
         if st["fail_ticks"] >= CONN_FAIL_TICKS:
-            _finish(run_id, exp_id, "lost", f"连续 {st['fail_ticks']} 次无法连接服务器，监控中止：{e}")
+            _finish(run_id, exp_id, "lost",
+                    f"连续 {st['fail_ticks']} 次无法连接服务器，监控中止：{e}", lease=lease)
             return False
     return True
 
@@ -498,12 +562,30 @@ def _collect_artifacts(host, remote_dir, run_id, exp_id):
         pass          # 产物是增强能力，扫不到不能影响 run 收尾
 
 
-def _finish(run_id, exp_id, status, message, exit_code=None):
+def _finish(run_id, exp_id, status, message, exit_code=None, lease=None):
     flush_gpu_samples()               # run 收尾时把缓冲里的采样先落库
     fields = {"status": status, "finished_at": db.now()}
     if exit_code is not None:
         fields["exit_code"] = str(exit_code)
-    db.update_run(run_id, **fields)
+    lease = lease or lease_of(run_id)
+    if lease:
+        # A1：结束态写入带 fencing —— 租约已被别的执行器接管时，
+        # 这里的迟到写入会被丢弃，避免覆盖新 worker 的结论与总结。
+        if not db.finish_run_guarded(run_id, lease[0], lease[1], **fields):
+            log.warning("run=%s 租约已易主，放弃写入结束态（%s）", run_id, status)
+            return
+    else:
+        db.update_run(run_id, **fields)
+    # A6：这个 run 是某些结论的证据——它重新跑过，原来的复核状态就不再可信
+    try:
+        db.invalidate_conclusions_for_run(run_id)
+    except Exception:
+        pass
+    # A5：结算实际花费并退回预扣（没有预扣的 run 自动跳过）
+    try:
+        db.settle_run_budget(run_id)
+    except Exception:
+        pass
     level = "info" if status == "finished" else "error"
     bus.note(exp_id, message, level, run_id)
     db.add_event(exp_id, run_id, message, kind="stage", level=level)

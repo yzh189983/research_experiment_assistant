@@ -1,0 +1,7 @@
+[Unit]
+Description=REKIT 科研实验助手（Web + Worker）
+Wants=rekit-web.service rekit-worker.service
+After=rekit-web.service rekit-worker.service
+
+[Install]
+WantedBy=multi-user.target
