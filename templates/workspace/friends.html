@@ -22,6 +22,7 @@
     <div class="fz-tabs" role="tablist">
       <button type="button" role="tab" class="on" data-tab="chat">消息</button>
       <button type="button" role="tab" data-tab="friends">好友</button>
+      <button type="button" role="tab" data-tab="projects">项目群</button>
       <button type="button" role="tab" data-tab="new">新朋友<span class="fz-dot" id="fz-dot" hidden></span></button>
     </div>
 
@@ -37,8 +38,8 @@
   <main class="fz-main" id="fz-main">
     <div class="fz-empty" id="fz-empty">
       <span class="fz-empty-glyph">✉</span>
-      <b>选一个人开始聊</b>
-      <span class="tiny faint">可以发文字、发实验情况、发你的日历，也可以把朋友拉进项目</span>
+      <b>选一个好友或项目群开始聊</b>
+      <span class="tiny faint">好友之间可以发消息、实验、日历；「项目群」能直接看每个项目的讨论</span>
     </div>
 
     <section class="fz-chat" id="fz-chat" hidden>
@@ -65,7 +66,7 @@
       <div class="fz-stream" id="fz-stream" aria-live="polite"></div>
 
       <div class="fz-composer">
-        <div class="fz-tools">
+        <div class="fz-tools" id="fz-tools">
           <button type="button" class="fz-tool" id="fz-tool-img" title="发送图片（也可直接粘贴或拖入）">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.6"/><circle cx="8.6" cy="9.6" r="1.5"/><path d="M21 16.2l-4.8-4.8-3.9 3.9-2.9-2.9L3 18.8"/></svg>图片</button>
           <button type="button" class="fz-tool" id="fz-tool-file" title="发送文件（最大 10 MB）">

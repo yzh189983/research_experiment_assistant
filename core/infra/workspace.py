@@ -9,6 +9,7 @@ import os
 import shutil
 
 from config import WORKSPACE_DIR
+from core.infra import textfix
 
 MAX_REL_PATH = 512          # 单个相对路径长度上限
 MAX_FILE_BYTES = 8 * 1024 * 1024   # 单文件写入上限（与复现包保持一致）
@@ -58,7 +59,7 @@ def write_files(experiment_id, code):
     written, skipped = [], []
     for f in code.get("files", []) or []:
         rel = (f or {}).get("path")
-        content = (f or {}).get("content") or ""
+        content = textfix.fix_str((f or {}).get("content") or "")
         try:
             p = _safe_join(d, rel)
         except ValueError as exc:
@@ -79,7 +80,8 @@ def write_files(experiment_id, code):
         raise ValueError("代码文件路径全部非法，拒绝落盘")
 
     with open(os.path.join(d, ".code_meta.json"), "w", encoding="utf-8") as fh:
-        json.dump({k: v for k, v in code.items() if k != "files"}, fh, ensure_ascii=False, indent=2)
+        json.dump(textfix.fix_tree({k: v for k, v in code.items() if k != "files"}),
+                  fh, ensure_ascii=False, indent=2)
     return d
 
 

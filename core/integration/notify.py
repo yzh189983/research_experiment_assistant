@@ -24,6 +24,7 @@ _EVENT_LABELS = {
     "budget_exceeded": "预算超限",
     "gpu_offline": "GPU 掉线",
     "share_comment": "收到访客批注",
+    "regression": "回归看护",
 }
 
 

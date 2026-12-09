@@ -27,7 +27,8 @@ def api_kaka_chat():
     return jsonify(kaka.chat(g._auth_user["id"], d.get("message"), d.get("scope") or "global",
                              conversation_id=d.get("conversation_id"),
                              skill_keys=d.get("skill_keys"),
-                             extra_context=d.get("context")))
+                             extra_context=d.get("context"),
+                             model=llm.pick_model(d.get("model"))))
 
 
 @bp.get("/api/kaka/history")

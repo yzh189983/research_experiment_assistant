@@ -971,7 +971,8 @@
     askBox.innerHTML = '<div class="side-empty">' + t('terminal.askBusy', '卡卡思考中…') + '</div>';
     try {
       const d = await api('/api/terminal/' + HOST.id + '/ask-command', {
-        method: 'POST', body: { question: q }
+        method: 'POST',
+        body: { question: q, model: window.__chatModel ? window.__chatModel() : '' }
       });
       if (!d.ok) throw new Error(d.error || '生成失败');
       renderAsk(d);
@@ -2082,7 +2083,8 @@
     try {
       const d = await api('/api/kaka/chat', {
         method: 'POST',
-        body: JSON.stringify({ message: q, scope: 'global', context: fmContext() })
+        body: JSON.stringify({ message: q, scope: 'global', context: fmContext(),
+                               model: window.__chatModel ? window.__chatModel() : '' })
       });
       pending.remove();
       if (d && d.error) fmAppend('err', d.error);

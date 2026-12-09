@@ -4,6 +4,12 @@
 
 {% block body %}
 <div class="home-shell">
+  {% include "workspace/_view_tabs.html" %}
+  {% if view == 'calendar' %}
+  {% include "workspace/_calendar_body.html" %}
+  {% elif view == 'knowledge' %}
+  {% include "workspace/_knowledge_body.html" %}
+  {% else %}
   <section class="card home-hero">
     <div class="home-hero-copy">
       <div class="eyebrow" data-i18n="home.hero.eyebrow">Research pipeline · 研究流水线</div>
@@ -20,12 +26,13 @@
     <div class="home-hero-actions">
       <button class="btn bright" id="btn-toggle-create" data-i18n="home.hero.create">＋ 新建实验</button>
       <a class="btn" href="/projects" data-i18n="home.projects">项目管理</a>
+      <a class="btn" href="/docs/使用指南.html" target="_blank" rel="noopener" data-i18n="home.guide">使用指南</a>
     </div>
   </section>
 
-  {% if failed_runs %}
+  {% if failed_count %}
   <a class="run-alert home-alert" href="/?status=failed" title="筛选失败实验">
-    <b>⚠ <span data-i18n="home.alert.failed">最近有</span> {{ failed_runs|length }} <span data-i18n="home.alert.suffix">次运行未正常完成</span></b>
+    <b>⚠ <span data-i18n="home.alert.failed">近 7 天有</span> {{ failed_count if failed_count < 100 else '99+' }} <span data-i18n="home.alert.suffix">次运行未正常完成</span></b>
     <span class="tiny">点击查看失败实验，查看日志与异常原因，必要时重新运行 →</span>
   </a>
   {% endif %}
@@ -48,6 +55,13 @@
       <span class="eyebrow">Create</span>
     </div>
     <div class="card-pad">
+      <div class="draft-banner" id="draft-banner" hidden>
+        <span class="draft-banner-text" id="draft-banner-text">有一份没写完的实验草稿</span>
+        <span style="display:flex;gap:8px;flex-shrink:0">
+          <button type="button" class="btn sm" id="btn-resume-draft">继续填写</button>
+          <button type="button" class="btn ghost sm" id="btn-discard-draft">丢弃</button>
+        </span>
+      </div>
       <div class="home-create-grid">
         <div class="field">
           <div class="field-head">
@@ -135,10 +149,50 @@
         </div>
         <div class="tiny faint" id="exec-tip"></div>
       </div>
+      <div class="home-create-grid">
+        <div class="field">
+          <div class="field-head">
+            <span>代码在服务器上的目录 <em class="faint">可视化选择 · 不选就用主机运行目录</em></span>
+          </div>
+          <div class="dir-readonly-row">
+            <input type="text" id="remote-subdir" readonly
+                   placeholder="未选择（默认使用主机运行目录）" aria-label="实验代码在服务器上的父目录">
+            <button type="button" class="btn sm" id="btn-pick-remote-dir">选择文件夹</button>
+            <button type="button" class="btn ghost sm" id="btn-clear-remote-dir" title="恢复为主机默认运行目录">用默认</button>
+          </div>
+          <div class="tiny faint" id="remote-subdir-hint" style="margin-top:4px">
+            在弹窗里逐级进入目标文件夹；代码会放在所选目录下的 exp&lt;实验号&gt;_r&lt;运行号&gt; 子目录，不会覆盖旧代码。
+          </div>
+        </div>
+        <div class="field">
+          <div class="field-head">
+            <span>数据 / 模型下载 <em class="faint">连不上 HuggingFace 时换镜像或魔搭</em></span>
+            <button type="button" class="btn sm" id="btn-check-download">检测下载能力</button>
+          </div>
+          <select id="download-source" aria-label="数据与模型下载来源" style="width:100%">
+            <option value="">自动（按代码默认）</option>
+            <option value="hf">HuggingFace</option>
+            <option value="hf-mirror">HF 镜像（hf-mirror.com）</option>
+            <option value="modelscope">魔搭 ModelScope</option>
+          </select>
+          <div class="tiny faint" id="download-check-hint" style="margin-top:4px"></div>
+        </div>
+        <div class="field">
+          <div class="field-head">
+            <span>GPU 可用性 <em class="faint">跑训练前先确认卡在不在</em></span>
+            <button type="button" class="btn sm" id="btn-check-gpu">检测 GPU</button>
+          </div>
+          <div class="tiny faint" id="gpu-check-hint">
+            点「检测 GPU」查看目标机器有几张卡、显存与占用（nvidia-smi）。
+          </div>
+        </div>
+      </div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
         <button class="btn bright" id="btn-create">创建实验 →</button>
+        <button class="btn ghost" id="btn-save-draft" title="保存当前填写内容，下次回来接着填">存为草稿</button>
         <button class="btn" id="btn-toggle-batch">批量参数实验</button>
         <span class="tiny faint" id="create-hint"></span>
+        <span class="tiny faint" id="draft-hint"></span>
       </div>
 
       <div id="batch-panel" style="display:none;margin-top:14px;padding:13px 15px;background:var(--surface-2);border:1px solid var(--rule)">
@@ -163,11 +217,12 @@
     <section class="card home-recent">
       <div class="sec-head">
         <div class="sec-title">最近运行</div>
-        <span class="eyebrow">{{ recent_runs|length }} <span data-i18n="common.records">条</span></span>
+        <span class="eyebrow">{{ recent_runs|length }} <span data-i18n="common.records">条</span>
+          · <a href="/runs" style="color:var(--accent)">全部运行 →</a></span>
       </div>
       {% if recent_runs %}
       <div class="recent-run-grid">
-        {% for r in recent_runs[:6] %}
+        {% for r in recent_runs %}
         <a class="recent-run-card" href="/exp/{{ r.experiment_id }}">
           <div class="recent-run-top">
             <span class="mono tiny">run #{{ r.id }}</span>
@@ -186,7 +241,7 @@
     <section class="card home-experiments">
       <div class="sec-head">
         <div class="sec-title">最近的实验</div>
-        <span class="eyebrow">{{ experiments|length }} <span data-i18n="common.items">项</span></span>
+        <span class="eyebrow">{{ exp_total }} <span data-i18n="common.items">项</span></span>
       </div>
       <div class="card-pad home-filters">
         <input type="text" id="exp-search" class="log-tool" placeholder="搜索标题 / 标签…" aria-label="搜索实验">
@@ -205,13 +260,13 @@
                 title="多选 2–5 个实验做跨实验对比">对比…</button>
       </div>
 
-      {% if experiments %}
-      <div id="exp-list" class="home-exp-groups">
+      {% if exp_all_total %}
+      <div id="exp-list" class="home-exp-groups" data-page-size="{{ exp_page_size }}">
         {% for pid, group in experiments|groupby('project_id') %}
         <div class="project-group" data-project-id="{{ pid or 0 }}">
           <div class="exp-group-head">
             {% if pid %}<a href="/project/{{ pid }}" data-i18n-raw>{{ group[0].project_name or '项目' }}</a>{% else %}<span data-i18n="home.personalProject">个人项目</span>{% endif %}
-            <span>{{ exp_group_counts.get(pid or 0, group|length) }} <span data-i18n="common.items">项</span></span>
+            <span class="exp-group-count">{{ exp_group_counts.get(pid or 0, group|length) }}</span> <span data-i18n="common.items">项</span>
           </div>
           <div class="home-exp-grid">
             {% for e in group %}
@@ -238,13 +293,12 @@
         </div>
         {% endfor %}
       </div>
-      {% if exp_has_more %}
-      <div class="home-exp-more" id="exp-more-wrap">
+      <div class="empty" id="exp-empty-filter" {% if experiments %}hidden{% endif %}>没有符合筛选条件的实验，换个关键词或状态试试。</div>
+      <div class="home-exp-more" id="exp-more-wrap" {% if not exp_has_more %}hidden{% endif %}>
         <button id="exp-load-more" class="btn ghost" type="button"
                 data-offset="{{ experiments|length }}" data-limit="{{ exp_page_size }}"
                 data-total="{{ exp_total }}">加载更多（还有 {{ exp_total - experiments|length }} 条）</button>
       </div>
-      {% endif %}
       {% else %}
       <div class="empty" id="exp-empty">还没有实验，点右上角「新建实验」开始</div>
       {% endif %}
@@ -312,7 +366,6 @@
       </div>
     </div>
   </details>
-</div>
 
 <div id="compare-modal" class="compare-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="cmp-title">
   <div class="card" style="width:100%;max-width:820px;max-height:82vh;overflow:auto">
@@ -344,11 +397,21 @@
     </div>
   </div>
 </div>
+  {% endif %}
+</div>
 {% endblock %}
 
 {% block scripts %}
+{% if view == 'calendar' %}
+<script id="cal-boot" type="application/json">{{ cal_boot|tojson }}</script>
+<script src="{{ asset('js/calendar.js') }}"></script>
+<script src="{{ asset('js/calendar-share.js') }}"></script>
+{% elif view == 'knowledge' %}
+<script src="{{ asset('js/knowledge.js') }}"></script>
+{% else %}
 <script>
 window.__PAGE__ = { templates: {{ templates | tojson }} };
 </script>
 <script src="{{ asset('js/index.js') }}"></script>
+{% endif %}
 {% endblock %}

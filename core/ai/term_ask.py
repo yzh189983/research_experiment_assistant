@@ -80,18 +80,20 @@ _SYSTEM = """你是 Linux 服务器运维助手，把用户的中文需求翻译
 
 
 def cfg():
-    """问命令用的模型：卡卡单独配了就用卡卡的，没配的字段跟随主 LLM。
+    """问命令用的模型：与「大模型」配置同一份，地址 / Key / 模型都跟随主 LLM。
 
-    与侧栏卡卡问答保持同一套配置来源，避免「配了卡卡却提示没配 Key」。
+    终端问命令、文件问答、侧栏卡卡共用一套配置，所以这里不再读 kaka.model，
+    否则旧配置里残留的卡卡模型名会让三处表现不一致。
     """
     all_cfg = config.load_config()
     k = all_cfg.get("kaka") or {}
     base = all_cfg.get("llm") or {}
     return {
-        "enabled": k.get("enabled", True),
-        "base_url": k.get("base_url") or base.get("base_url") or "",
-        "api_key": k.get("api_key") or base.get("api_key") or "",
-        "model": k.get("model") or base.get("model") or "",
+        # 卡卡 / 终端的独立开关已合并进大模型配置，这里恒为可用状态
+        "enabled": True,
+        "base_url": base.get("base_url") or "",
+        "api_key": base.get("api_key") or "",
+        "model": base.get("model") or "",
         "temperature": float(k.get("temperature") or 0.2),
         "fallback_models": [],
     }
@@ -105,8 +107,11 @@ def ready():
     return bool(c.get("api_key") or (c.get("model") and presets.is_local_endpoint(c.get("base_url"))))
 
 
-def ask(question, host=None, context=None):
-    """生成命令建议。模型未配置时抛 llm.LLMError（由接口层转成友好提示）。"""
+def ask(question, host=None, context=None, model=None):
+    """生成命令建议。模型未配置时抛 llm.LLMError（由接口层转成友好提示）。
+
+    model：本轮临时指定的模型（用户在终端问答区选的），留空用主模型。
+    """
     question = (question or "").strip()
     if not question:
         raise ValueError("问题不能为空")
@@ -129,10 +134,13 @@ def ask(question, host=None, context=None):
     c = cfg()
     if not c.get("api_key"):
         raise llm.LLMError("还没有配置模型 API Key（主模型或卡卡），请先到「设置」填写。")
+    override = {k: v for k, v in c.items() if k != "enabled"}
+    want = str(model or "").strip()
+    if want:
+        override["model"] = want
     # 推理型模型（如 deepseek-flash）会先花掉一部分 token，给足预算避免正文被截空
     data = llm.chat_json(messages, system=_SYSTEM, temperature=c["temperature"],
-                         max_tokens=1600,
-                         cfg_override={k: v for k, v in c.items() if k != "enabled"})
+                         max_tokens=1600, cfg_override=override)
     if not isinstance(data, dict):
         raise llm.LLMError("模型返回格式异常，请重试")
 

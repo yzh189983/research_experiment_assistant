@@ -895,6 +895,7 @@ function exportCanvasPng(canvas, name) {
       say(scope === 'global' ? '有什么想聊的？' : '我在这儿，随时听你差遣。');
       if (!historyLoaded) loadHistory();
       loadUsage();
+      if (window.__growComposers) window.__growComposers();
       setTimeout(() => { if (pop.classList.contains('open')) input.focus(); }, 220);
     }
   }
@@ -1019,6 +1020,7 @@ function exportCanvasPng(canvas, name) {
     if (saSend) saSend.disabled = true;
     const saInput = document.getElementById('sa-input');
     if (saInput) saInput.value = '';
+    if (window.__growComposers) window.__growComposers();
     const thinking = document.createElement('div');
     thinking.className = 'kaka-thinking';
     thinking.textContent = mode === 'auto' ? 'SuperAgent 正在归类话题并思考…' : '卡卡正在想…';
@@ -1028,13 +1030,16 @@ function exportCanvasPng(canvas, name) {
       const body = { message: q, scope };
       if (mode !== 'auto' && activeConvId) body.conversation_id = activeConvId;
       if (selectedSkills) body.skill_keys = selectedSkills;
+      // 对话窗口里选过的模型（卡卡 / SuperAgent 共用同一份选择）
+      const pickedModel = window.__chatModel && window.__chatModel();
+      if (pickedModel) body.model = pickedModel;
       const r = await api('/api/kaka/chat', { method: 'POST', body });
       thinking.remove();
       // auto 模式：SuperAgent 路由到哪个会话就进入哪个会话
       if (mode === 'auto' && r.conversation_id) activeConvId = r.conversation_id;
       if (input) input.placeholder = activeConvId
-        ? `在会话「${r.topic || '当前话题'}」中提问…（Enter 发送）`
-        : '问卡卡…（Enter 发送，Shift+Enter 换行）';
+        ? `在会话「${r.topic || '当前话题'}」中继续问…`
+        : '问卡卡… 比如「这批 run 的 loss 为什么抖」';
       setTopic(r.topic, r.routed);
       if (r.context_usage) setUsage(r.context_usage);
       addMsg('assistant', r.answer || r.error || '（没有回复）', { id: r.message_id });
@@ -1210,7 +1215,9 @@ function exportCanvasPng(canvas, name) {
     if (open) {
       if (kp) { if (kp.classList.contains('open')) toast({ message: '已切换到 SuperAgent · 会话管理', type: 'info', duration: 1800 }); kp.classList.remove('open'); kp.setAttribute('aria-hidden', 'true'); }
       if (ko) ko.classList.remove('open');
-      loadSessions(); setTimeout(() => { if (panel.classList.contains('open') && input) input.focus(); }, 200);
+      loadSessions();
+      if (window.__growComposers) window.__growComposers();
+      setTimeout(() => { if (panel.classList.contains('open') && input) input.focus(); }, 200);
     }
   }
 
@@ -1323,6 +1330,7 @@ function exportCanvasPng(canvas, name) {
     if (!q) return;
     if (sendBtn) sendBtn.disabled = true;
     if (input) input.value = '';
+    if (window.__growComposers) window.__growComposers();
     if (window.__kakaBridge) {
       window.__kakaBridge.sendAuto(q);   // 自动路由话题，回答显示在卡卡对话
       setTopicBar('', '');
@@ -1335,7 +1343,10 @@ function exportCanvasPng(canvas, name) {
   }
 
   if (sendBtn) sendBtn.addEventListener('click', ask);
-  if (input) input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ask(); } });
+  // 提问框改成了 textarea：Enter 直接发，Shift+Enter 换行
+  if (input) input.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask(); }
+  });
   buddy.addEventListener('click', () => setOpen(!panel.classList.contains('open')));
   if (closeBtn) closeBtn.addEventListener('click', () => setOpen(false));
   overlay.addEventListener('click', () => setOpen(false));
@@ -1370,3 +1381,248 @@ function exportCanvasPng(canvas, name) {
   document.addEventListener('click', e => { if (!dock.contains(e.target)) close(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
 })();
+
+/* ---------- 对话模型选择：卡卡 / SuperAgent / 终端问答共用同一份选择 ----------
+   设置页勾了多个模型时，这里才出现选择器；只有一个（或没配置）就不显示，
+   免得占地方还让人以为必须选。选择存 localStorage，三处窗口互相同步。 */
+(function initChatModelPicker() {
+  const picks = () => Array.prototype.slice.call(document.querySelectorAll('[data-model-pick]'));
+  if (!picks().length) return;
+
+  const KEY = 'rekit.chat.model';
+  const esc = s => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const store = {
+    get() { try { return localStorage.getItem(KEY) || ''; } catch (e) { return ''; } },
+    set(v) {
+      try { if (v) localStorage.setItem(KEY, v); else localStorage.removeItem(KEY); } catch (e) { /* 隐私模式忽略 */ }
+    },
+  };
+
+  let models = [];
+  // 先用上次的选择：接口还没回来就发消息时也能带上，不用等下拉渲染
+  let current = store.get();
+
+  const show = (el, on) => {
+    const bar = el.closest ? el.closest('[data-model-bar]') : null;
+    (bar || el).style.display = on ? '' : 'none';
+  };
+
+  const sync = () => {
+    picks().forEach(sel => {
+      sel.innerHTML = models.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
+      sel.value = models.indexOf(current) >= 0 ? current : (models[0] || '');
+      show(sel, models.length > 1);
+    });
+  };
+
+  picks().forEach(sel => {
+    sel.addEventListener('change', () => {
+      current = sel.value;
+      store.set(current);
+      picks().forEach(other => { if (other !== sel && models.indexOf(current) >= 0) other.value = current; });
+    });
+  });
+
+  api('/api/llm/chat-models').then(r => {
+    models = (r.models || []).filter(Boolean);
+    const saved = store.get();
+    current = models.indexOf(saved) >= 0 ? saved : (r.default || models[0] || '');
+    if (models.length <= 1) {
+      // 只有一个模型时没有选择可言，清掉旧选择免得带到别的会话上
+      store.set('');
+      current = models[0] || '';
+    }
+    sync();
+  }).catch(() => {
+    picks().forEach(sel => show(sel, false));
+  });
+
+  // 发送消息时读：选中的模型名，没选就返回空（后端回落到主模型）
+  window.__chatModel = () => current || '';
+})();
+
+/* ---------- composer 自动高度：随内容长高，最多约 5 行 ----------
+   textarea 高度不会自己缩回（发送后 value 被清空也不触发 input 事件），
+   所以暴露 __growComposers()，发送清空后手动调一次。 */
+(function initComposers() {
+  const MAX = 132;
+  const boxes = Array.prototype.slice.call(document.querySelectorAll('.composer textarea'));
+  if (!boxes.length) return;
+  const grow = ta => {
+    ta.style.height = 'auto';
+    const h = Math.min(ta.scrollHeight, MAX);
+    ta.style.height = h + 'px';
+    ta.style.overflowY = ta.scrollHeight > MAX ? 'auto' : 'hidden';
+  };
+  boxes.forEach(ta => ta.addEventListener('input', () => grow(ta)));
+  window.__growComposers = () => boxes.forEach(grow);
+  window.__growComposers();
+})();
+
+/* ---------- 小图案的眼睛跟着鼠标转（卡卡 / SuperAgent 共用） ----------
+   每个 [data-eye-track] 各自算「鼠标 - 头像中心」的单位向量，位移按头像尺寸缩放，
+   rAF 节流；抽屉关着时头像在视口外，此时跳过，眼睛就停在最后的位置不乱瞟。 */
+(function initEyeTrackers() {
+  const avatars = Array.prototype.slice.call(document.querySelectorAll('[data-eye-track]'));
+  if (!avatars.length) return;
+  const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let frame = 0;
+  let px = 0, py = 0, hasPointer = false;
+
+  const paint = () => {
+    frame = 0;
+    if (!hasPointer) return;
+    avatars.forEach(av => {
+      const r = av.getBoundingClientRect();
+      if (!r.width) return;
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      if (cx < -20 || cy < -20 || cx > window.innerWidth + 20 || cy > window.innerHeight + 20) return;
+      const dx = px - cx;
+      const dy = py - cy;
+      const dist = Math.hypot(dx, dy) || 1;
+      const reach = Math.min(r.width * 0.072, dist / 40);
+      av.style.setProperty('--ex', ((dx / dist) * reach).toFixed(2) + 'px');
+      av.style.setProperty('--ey', ((dy / dist) * reach).toFixed(2) + 'px');
+    });
+  };
+
+  document.addEventListener('pointermove', e => {
+    if (calm.matches) return;
+    px = e.clientX; py = e.clientY; hasPointer = true;
+    if (!frame) frame = requestAnimationFrame(paint);
+  }, { passive: true });
+})();
+
+/* ---------- 可视化目录选择器（服务器上的父目录） ----------
+ * openFolderPicker({hostId, local, startPath, title, previewSuffix})
+ * 返回 Promise<string|null>：选中目录的绝对路径，取消为 null。
+ * 目录浏览走后端 SFTP/本机，前端只负责逐级展示与选择。
+ */
+function openFolderPicker(opts = {}) {
+  return new Promise(resolve => {
+    const state = { path: opts.startPath || '', data: null, busy: false, closed: false };
+    const hostQuery = opts.local ? 'local=1' : ('host_id=' + encodeURIComponent(opts.hostId || 0));
+    const wrap = document.createElement('div');
+    wrap.className = 'dirpick-backdrop';
+    wrap.innerHTML = `
+      <div class="dirpick" role="dialog" aria-modal="true" aria-label="选择服务器目录">
+        <div class="dirpick-head">
+          <b>${esc(opts.title || '选择代码在服务器上的文件夹')}</b>
+          <button type="button" class="dirpick-x" aria-label="关闭">×</button>
+        </div>
+        <div class="dirpick-roots" data-dirpick-roots></div>
+        <div class="dirpick-path mono" data-dirpick-path>—</div>
+        <div class="dirpick-body" data-dirpick-body><div class="dirpick-empty">正在读取目录…</div></div>
+        <div class="dirpick-tip">代码会放在：<span class="mono" data-dirpick-preview>—</span></div>
+        <div class="dirpick-foot">
+          <div class="dirpick-new">
+            <input type="text" data-dirpick-name placeholder="新建文件夹名" aria-label="新建文件夹名">
+            <button type="button" class="btn ghost sm" data-dirpick-mkdir>新建文件夹</button>
+          </div>
+          <div class="dirpick-err" data-dirpick-err></div>
+          <div class="dirpick-actions">
+            <button type="button" class="btn ghost sm" data-dirpick-cancel>取消</button>
+            <button type="button" class="btn sm primary" data-dirpick-pick>选择此目录</button>
+          </div>
+        </div>
+      </div>`;
+    document.body.appendChild(wrap);
+    const q = sel => wrap.querySelector(sel);
+
+    function close(value) {
+      if (state.closed) return;
+      state.closed = true;
+      document.removeEventListener('keydown', onKey);
+      wrap.remove();
+      resolve(value);
+    }
+    function onKey(e) {
+      if (e.key === 'Escape') { e.preventDefault(); close(null); }
+      if (e.key === 'Tab') {
+        const focusables = Array.from(wrap.querySelectorAll('button, input')).filter(el => !el.disabled);
+        if (!focusables.length) return;
+        const first = focusables[0], last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }
+    }
+    document.addEventListener('keydown', onKey);
+    wrap.addEventListener('click', e => { if (e.target === wrap) close(null); });
+
+    function showError(msg) { q('[data-dirpick-err]').textContent = msg || ''; }
+
+    function render(data) {
+      state.data = data;
+      state.path = data.path || '';
+      q('[data-dirpick-path]').textContent = state.path || '—';
+      q('[data-dirpick-preview]').textContent =
+        (state.path ? state.path.replace(/\/$/, '') : '—') + '/' + (opts.previewSuffix || 'exp<实验号>_r<运行号>');
+      const roots = q('[data-dirpick-roots]');
+      roots.innerHTML = (data.roots || []).map(r =>
+        `<button type="button" class="dirpick-root" data-root="${esc(r.path)}" title="${esc(r.path)}">${esc(r.name)}</button>`
+      ).join('');
+      roots.querySelectorAll('[data-root]').forEach(btn => {
+        btn.onclick = () => load(btn.dataset.root);
+      });
+      const body = q('[data-dirpick-body]');
+      const parent = data.parent
+        ? `<button type="button" class="dirpick-row dirpick-up" data-dir="${esc(data.parent)}">↑ 上一级</button>`
+        : '';
+      const rows = (data.dirs || []).map(d =>
+        `<button type="button" class="dirpick-row" data-dir="${esc(d.path)}" title="${esc(d.path)}">
+           <span class="dirpick-ico">▸</span><span class="dirpick-name">${esc(d.name)}</span>
+         </button>`).join('');
+      body.innerHTML = parent + (rows || '<div class="dirpick-empty">这个目录下没有子文件夹</div>');
+      body.querySelectorAll('[data-dir]').forEach(btn => {
+        btn.onclick = () => load(btn.dataset.dir);
+      });
+      showError('');
+    }
+
+    async function load(path) {
+      if (state.busy) return;
+      state.busy = true;
+      q('[data-dirpick-body]').innerHTML = '<div class="dirpick-empty">正在读取目录…</div>';
+      showError('');
+      try {
+        const url = '/api/browse?' + hostQuery + '&path=' + encodeURIComponent(path || '');
+        const data = await api(url, { fresh: true });
+        render(data);
+      } catch (e) {
+        showError(e.message || '读取目录失败');
+        q('[data-dirpick-body]').innerHTML = '<div class="dirpick-empty">读取失败，可点上方「主机工作目录 / 用户主目录」重新进入</div>';
+        if (state.data) q('[data-dirpick-path]').textContent = state.data.path || '—';
+      } finally {
+        state.busy = false;
+      }
+    }
+
+    q('.dirpick-x').onclick = () => close(null);
+    q('[data-dirpick-cancel]').onclick = () => close(null);
+    q('[data-dirpick-pick]').onclick = () => close(state.data ? state.data.path : null);
+    q('[data-dirpick-mkdir]').onclick = async () => {
+      const input = q('[data-dirpick-name]');
+      const name = (input.value || '').trim();
+      if (!name) { showError('先填文件夹名'); input.focus(); return; }
+      try {
+        const r = await api('/api/browse/mkdir', {
+          method: 'POST',
+          body: Object.assign({ path: state.data ? state.data.path : '' }, opts.local
+            ? { local: 1 } : { host_id: opts.hostId || 0 }, { name })
+        });
+        input.value = '';
+        await load(r.path);
+      } catch (e) {
+        showError(e.message || '新建文件夹失败');
+      }
+    };
+
+    load(state.path).then(() => {
+      const first = wrap.querySelector('[data-dirpick-roots] button, [data-dirpick-pick]');
+      if (first) first.focus();
+    });
+  });
+}

@@ -174,8 +174,8 @@ class BaselineCodeTest(unittest.TestCase):
             captured["plan_baseline"] = baseline
             return {"title": "t", "metrics": [{"name": "loss", "desc": "", "higher_better": False}]}
 
-        def fake_code(plan, python_bin="python3", gpu=False, feedback=None, baseline=""):
-            captured["code_baseline"] = baseline
+        def fake_code(plan, **kwargs):
+            captured["code_baseline"] = kwargs.get("baseline", "")
             return {"files": [{"path": "main.py", "content": "print(1)\n"}],
                     "entry": "main.py", "run_cmd": "python main.py",
                     "requirements": "", "notes": ""}

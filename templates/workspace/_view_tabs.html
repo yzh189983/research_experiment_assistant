@@ -1,0 +1,9 @@
+{# IA6 / IA7：实验的视图切换。列表 / 日历 / 知识库是同一批实验的三种看法，不再各占一个顶部导航项。 #}
+<nav class="view-tabs" aria-label="实验视图">
+  <a class="view-tab{{ ' on' if view == 'list' }}" href="/?view=list"
+     {% if view == 'list' %}aria-current="page"{% endif %} data-i18n="nav.list">列表</a>
+  <a class="view-tab{{ ' on' if view == 'calendar' }}" href="/?view=calendar"
+     {% if view == 'calendar' %}aria-current="page"{% endif %} data-i18n="nav.calendar">日历</a>
+  <a class="view-tab{{ ' on' if view == 'knowledge' }}" href="/?view=knowledge"
+     {% if view == 'knowledge' %}aria-current="page"{% endif %} data-i18n="nav.knowledge">知识库</a>
+</nav>

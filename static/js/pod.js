@@ -95,6 +95,9 @@
 
   function paint(unread, reqs) {
     const total = unread + reqs;
+    /* IA5：顶部好友图标与 pod 共用同一个未读数，两处一起亮 */
+    const navBadge = document.getElementById('nav-dm-badge');
+    if (navBadge) { navBadge.textContent = badgeText(unread); navBadge.hidden = !unread; }
     if (friendBadge) { friendBadge.textContent = badgeText(unread); friendBadge.hidden = !unread; }
     if (reqBadge) { reqBadge.textContent = badgeText(reqs); reqBadge.hidden = !reqs; }
     if (handleBadge) { handleBadge.textContent = badgeText(total); handleBadge.hidden = !total; }

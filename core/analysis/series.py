@@ -82,4 +82,11 @@ def build(eid, metrics=None, run_ids=None, x="step", agg="mean", max_points=600)
             "band": _band(per_run, max_points) if len(per_run) > 1 else None,
             "agg": agg,
         })
-    return {"experiment_id": int(eid), "x": x, "agg": agg, "metrics": out}
+    payload = {"experiment_id": int(eid), "x": x, "agg": agg, "metrics": out}
+    # E4：带出指标字典里的单位 / 方向 / 小数位；未登记时字段为空，保持原样
+    try:
+        from core.analysis import metric_defs
+        metric_defs.enrich_series(eid, payload)
+    except Exception:
+        pass
+    return payload

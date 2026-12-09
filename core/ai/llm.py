@@ -14,6 +14,7 @@ import requests
 import config
 from core import crypto
 from core.ai import presets
+from core.infra import textfix
 
 _local = threading.local()
 _circuit = {"fails": 0, "open_until": 0.0}
@@ -23,6 +24,21 @@ _circuit_lock = threading.Lock()
 def last_usage():
     """返回当前线程最近一次 LLM 调用的 token 用量，供成本账本记录。"""
     return getattr(_local, "last_usage", None)
+
+
+def last_finish_reason():
+    """最近一次调用的 finish_reason：length 表示输出撞到 max_tokens 上限，被截断。"""
+    return getattr(_local, "last_finish_reason", "") or ""
+
+
+def last_reasoning_chars():
+    """最近一次调用里思考链（reasoning_content）的字符数。
+
+    推理模型的思考也计入 max_tokens，思考很长而正文为空时，
+    真正的原因是「预算被思考吃光」，而不是方案信息太少。
+    """
+    return int(getattr(_local, "last_reasoning_chars", 0) or 0)
+
 
 
 
@@ -144,6 +160,91 @@ def _models(c):
     return models
 
 
+def chat_models():
+    """可切换的模型清单：设置页勾选的 enabled_models，主模型永远在列表里。"""
+    c = _cfg()
+    out = []
+    for m in (c.get("enabled_models") or []):
+        m = str(m or "").strip()
+        if m and m not in out:
+            out.append(m)
+    main = str(c.get("model") or "").strip()
+    if main and main not in out:
+        out.insert(0, main)
+    return {"models": out, "default": main or (out[0] if out else "")}
+
+
+def pick_model(model=None):
+    """把前端传来的模型名收敛到白名单里：不认识的名字一律回主模型，避免手改请求打到任意模型。"""
+    info = chat_models()
+    want = str(model or "").strip()[:120]
+    if want and want in info["models"]:
+        return want
+    return info["default"]
+
+
+def _models_url(base_url):
+    """把用户填的接口地址收拾成 …/models 这一层。"""
+    url = str(base_url or "").strip().rstrip("/")
+    for tail in ("/chat/completions", "/completions"):
+        if url.endswith(tail):
+            url = url[: -len(tail)].rstrip("/")
+            break
+    return url + "/models"
+
+
+def list_models(base_url=None, api_key=None, timeout=15):
+    """列出该地址下可用的模型（OpenAI 兼容 GET /models）。
+
+    设置页「填网址 + Key → 拉取模型列表」用它，返回
+    {"models": [{"id", "owned_by"}], "url"}；失败抛 LLMError，消息写清下一步查什么。
+    """
+    c = _cfg()
+    url = _models_url(base_url or c.get("base_url"))
+    key = str(api_key or c.get("api_key") or "").strip()
+    if not url.startswith(("http://", "https://")):
+        raise LLMError("接口地址要以 http:// 或 https:// 开头，例如 https://open.bigmodel.cn/api/paas/v4")
+    headers = {"Authorization": "Bearer " + key} if key else {}
+    proxies = {"http": None, "https": None} if presets.is_local_endpoint(url) else None
+    try:
+        r = requests.get(url, headers=headers, timeout=timeout, proxies=proxies)
+    except requests.Timeout:
+        raise LLMError("请求超时：确认该地址可达、端口放行，或稍后再试")
+    except requests.ConnectionError:
+        raise LLMError("连接失败：确认模型服务已启动、地址与端口可达")
+    except requests.RequestException as e:
+        raise LLMError(crypto.redact(str(e)))
+    if r.status_code in (401, 403):
+        raise LLMError("Key 无效或没有列模型的权限（HTTP %d）" % r.status_code)
+    if r.status_code == 404:
+        raise LLMError("该地址没有 /models 接口（404）：确认只填到 /v1 这一层，别带 /chat/completions")
+    if r.status_code >= 400:
+        raise LLMError("上游返回 HTTP %d：%s" % (r.status_code, crypto.redact((r.text or "")[:120])))
+    try:
+        data = r.json()
+    except ValueError:
+        raise LLMError("返回的不是 JSON：确认填的是 OpenAI 兼容接口地址，而不是网页地址")
+    rows = data.get("data") if isinstance(data, dict) else data
+    if not isinstance(rows, list):
+        rows = (data.get("models") if isinstance(data, dict) else None) or []
+    out, seen = [], set()
+    for row in rows:
+        if isinstance(row, str):
+            mid, owner = row, ""
+        elif isinstance(row, dict):
+            mid = row.get("id") or row.get("name") or row.get("model") or ""
+            owner = row.get("owned_by") or row.get("organization") or ""
+        else:
+            continue
+        mid = str(mid).strip()
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        out.append({"id": mid, "owned_by": str(owner)[:60]})
+    out.sort(key=lambda x: x["id"].lower())
+    return {"models": out, "url": url}
+
+
 def chat(messages, system=None, json_mode=False, temperature=None, max_tokens=8000,
          stream=False, on_delta=None, cfg_override=None, fast=False):
     """调用 LLM。支持重试/fallback/流式。
@@ -194,12 +295,22 @@ def chat(messages, system=None, json_mode=False, temperature=None, max_tokens=80
         _circuit_check()
         for attempt in range(max_retries + 1):
             payload = dict(base_payload, model=model, stream=use_stream)
+            # 提交前按上游能力自我修剪：不支持 response_format 就去掉；
+            # 输出上限比请求值小（glm 系常见 4k）就降一档重试，别拿 400 直接判失败
             r, err = _post_once(url, headers, payload, timeout, stream=use_stream)
-
-            # 部分模型不支持 response_format，去掉重试一次
-            if (r is not None and r.status_code >= 400 and
-                    "response_format" in (r.text or "") and "response_format" in payload):
-                payload.pop("response_format", None)
+            for _ in range(2):
+                if r is None or r.status_code not in (400, 422):
+                    break
+                body = (r.text or "").lower()
+                if "response_format" in body and "response_format" in payload:
+                    payload.pop("response_format", None)
+                else:
+                    mt = int(payload.get("max_tokens") or 0)
+                    smaller = max(4096, mt // 4)
+                    if mt <= 4096 or smaller >= mt or not any(
+                            k in body for k in ("max_tokens", "maximum", "too large", "超出", "最大")):
+                        break
+                    payload["max_tokens"] = smaller
                 r, err = _post_once(url, headers, payload, timeout, stream=use_stream)
 
             if err:  # 可重试错误
@@ -219,12 +330,20 @@ def chat(messages, system=None, json_mode=False, temperature=None, max_tokens=80
 
             try:
                 if use_stream:
-                    full, usage, req_id = _parse_stream(r, on_delta, model)
+                    full, usage, req_id, finish = _parse_stream(r, on_delta, model)
+                    reasoning_len = 0
                 else:
                     data = r.json()
-                    full = data["choices"][0]["message"]["content"]
+                    choice = (data.get("choices") or [{}])[0]
+                    msg = choice.get("message") or {}
+                    # 部分推理模型只给 reasoning_content，content 为空；缺字段时不要 KeyError
+                    full = msg.get("content") or ""
+                    reasoning_len = len(msg.get("reasoning_content") or msg.get("reasoning") or "")
                     usage = data.get("usage") or {}
                     req_id = r.headers.get("x-request-id") or data.get("id") or ""
+                    finish = choice.get("finish_reason") or ""
+                _local.last_finish_reason = finish or ""
+                _local.last_reasoning_chars = reasoning_len
                 _local.last_usage = {
                     "model": model,
                     "prompt_tokens": int(usage.get("prompt_tokens") or 0),
@@ -235,7 +354,7 @@ def chat(messages, system=None, json_mode=False, temperature=None, max_tokens=80
                     "request_id": req_id or "",
                 }
                 _circuit_ok()
-                return full
+                return textfix.fix_str(full)
             except Exception as e:
                 last_err = crypto.redact(f"无法解析 LLM 响应：{e}")
                 break
@@ -250,6 +369,13 @@ def _parse_stream(resp, on_delta, model):
     full = []
     usage = {}
     req_id = resp.headers.get("x-request-id") or ""
+    finish = ""
+    # 多数 OpenAI 兼容服务的 text/event-stream 不带 charset；requests 会按
+    # ISO-8859-1 解码，中文直接变 mojibake。这里强制按 UTF-8 读。
+    try:
+        resp.encoding = "utf-8"
+    except Exception:
+        pass
     for line in resp.iter_lines(decode_unicode=True):
         if not line or not line.startswith("data:"):
             continue
@@ -263,14 +389,17 @@ def _parse_stream(resp, on_delta, model):
         if chunk.get("usage"):
             usage = chunk["usage"]
         try:
-            delta = chunk["choices"][0].get("delta", {}).get("content") or ""
+            choice = chunk["choices"][0]
         except (KeyError, IndexError):
-            delta = ""
+            continue
+        if choice.get("finish_reason"):
+            finish = choice["finish_reason"]
+        delta = (choice.get("delta") or {}).get("content") or ""
         if delta:
             full.append(delta)
             if on_delta:
                 on_delta(delta)
-    return "".join(full), usage, req_id
+    return textfix.fix_str("".join(full)), usage, req_id, finish
 
 
 def extract_json(text):

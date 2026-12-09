@@ -310,7 +310,9 @@ textarea{resize:vertical; line-height:1.75; font-size:13.5px}
 .grid2{display:grid; grid-template-columns:1fr 1fr; gap:0 16px}
 @media(max-width:900px){.grid2{grid-template-columns:1fr}}
 @media(max-width:640px){
-  .nav{flex-wrap:wrap}
+  /* 折行后要让第二行真正落在顶栏里：高度自适应，否则内容会溢出到页面正文上 */
+  .nav{flex-wrap:wrap; height:auto; min-height:56px; padding-bottom:6px}
+  .nav-user{margin-left:auto}
   .nav-links{width:100%; order:3; overflow-x:auto; padding-bottom:4px}
   .nav-links a{white-space:nowrap; flex:none}
   .nav-user-name{display:none}

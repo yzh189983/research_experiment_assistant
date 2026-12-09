@@ -11,6 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
+import config
 from core.social import cards, friends
 from core.storage import db
 
@@ -21,8 +22,14 @@ KINDS = {"text", "experiment_card", "calendar_card", "project_invite",
          "image", "file", "review_invite", "digest_card", "conclusion_card"}
 MAX_DIGEST = 8000     # R7 摘要卡只存渲染文本
 
-# 附件落盘目录：data/dm_uploads/<token><ext>，token 随机不可猜
-UPLOAD_DIR = Path(__file__).resolve().parents[2] / "data" / "dm_uploads"
+# 附件落盘目录：<数据根>/dm_uploads/<token><ext>，token 随机不可猜
+def upload_dir():
+    """私信附件目录：每次现算，不缓存 Path。
+
+    数据根在运行期可能被切换（测试隔离、rekit unpack 后重启），
+    模块级缓存会让附件写进旧根，搬迁时找不到。
+    """
+    return Path(config.DATA_DIR) / "dm_uploads"
 MAX_FILE = 10 * 1024 * 1024  # 10 MB，受 app.MAX_CONTENT_LENGTH(12MB) 约束
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"}
 FILE_EXTS = {
@@ -284,8 +291,9 @@ def send_attachment(me: int, other: int, upload):
         return None, "文件太大（上限 %d MB）" % (MAX_FILE // (1024 * 1024))
 
     token = uuid.uuid4().hex
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    path = UPLOAD_DIR / (token + ext)
+    base = upload_dir()
+    base.mkdir(parents=True, exist_ok=True)
+    path = base / (token + ext)
     upload.save(str(path))
 
     kind = "image" if ext in IMAGE_EXTS else "file"
@@ -317,7 +325,7 @@ def attachment_of(mid: int, me: int):
     token = str(payload.get("token") or "")
     if not token.isalnum():
         return None
-    path = UPLOAD_DIR / (token + "." + str(payload.get("ext") or ""))
+    path = upload_dir() / (token + "." + str(payload.get("ext") or ""))
     if not path.is_file():
         return None
     return path, payload

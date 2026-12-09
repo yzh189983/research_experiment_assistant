@@ -17,6 +17,8 @@
   </div>
   <div class="exp-actions">
     <button class="btn sm" type="button" id="btn-view-experiments">查看项目实验</button>
+    <a class="btn sm" href="/api/projects/{{ project.id }}/report.html" target="_blank"
+       rel="noopener" title="多实验汇成一页纸：目标、关键结果、进行中、结论与花费">阶段报告</a>
     {% if role == 'owner' and project.kind != 'personal' %}
     <button class="btn sm" id="btn-project-archive" data-archived="{{ project.archived }}">
       {{ '取消归档' if project.archived else '归档项目' }}
@@ -29,8 +31,11 @@
   <button class="project-tab on" data-detail-tab="overview">概览</button>
   <button class="project-tab" data-detail-tab="members">成员</button>
   <button class="project-tab" data-detail-tab="experiments">实验</button>
+  <button class="project-tab" data-detail-tab="tasks">任务<span class="tab-badge">{{ open_tasks }}</span></button>
   <button class="project-tab" data-detail-tab="discuss">讨论</button>
   <button class="project-tab" data-detail-tab="datasets">数据集</button>
+  <button class="project-tab" data-detail-tab="refs">文献</button>
+  <button class="project-tab" data-detail-tab="metrics">指标口径</button>
   <button class="project-tab" data-detail-tab="conclusions">结论库<span class="tab-badge">{{ conclusions|length }}</span></button>
   <button class="project-tab" data-detail-tab="lineage">血缘<span class="tab-badge">{{ lineage.stale|length }}</span></button>
   <button class="project-tab" data-detail-tab="templates">模板</button>
@@ -265,6 +270,37 @@
   {% endif %}
 </section>
 
+<section class="card detail-panel" data-detail-panel="tasks" style="display:none">
+  <div class="sec-head"><div class="sec-title">任务清单</div><span class="eyebrow">实验 · 负责人 · 完成时间</span></div>
+  <div class="card-pad">
+    {% if role in ['owner', 'editor'] %}
+      {% if experiments %}
+      <div class="task-form">
+        <select class="log-tool" id="task-exp" aria-label="任务关联的实验">
+          {% for e in experiments %}
+          <option value="{{ e.id }}">{{ e.title }}</option>
+          {% endfor %}
+        </select>
+        <select class="log-tool" id="task-assignee" aria-label="任务负责人">
+          {% for m in members %}
+          <option value="{{ m.id }}">{{ m.username }}（{{ m.role }}）</option>
+          {% endfor %}
+        </select>
+        <input type="datetime-local" class="log-tool" id="task-due" aria-label="预计完成时间" title="预计完成时间">
+        <button type="button" class="btn sm" id="btn-task-add">添加任务</button>
+      </div>
+      {% else %}
+      <div class="hint">这个项目还没有实验，先去「实验」页签创建或移入实验，再分配任务。</div>
+      {% endif %}
+    {% else %}
+    <div class="hint">你是 viewer，可以查看任务清单，但不能分配或修改任务。</div>
+    {% endif %}
+    <div class="task-summary" id="task-summary"></div>
+    <div id="task-list"><div class="tiny faint">加载中…</div></div>
+    <div class="tiny faint" style="margin-top:8px">预计完成时间由分配人填写；负责人标记完成后自动记录实际完成时间，可手动修正。</div>
+  </div>
+</section>
+
 <section class="card detail-panel" data-detail-panel="discuss" style="display:none">
   <div class="sec-head"><div class="sec-title">项目群聊</div><span class="eyebrow">卡卡会播报进度与结果</span></div>
   <div class="card-pad">
@@ -300,6 +336,26 @@
     <div class="hint">你是 viewer，只能查看数据集资产。</div>
     {% endif %}
     <div id="ds-list" style="margin-top:14px">加载中…</div>
+    <div class="ds-check">
+      <div class="sec-head" style="margin-top:18px">
+        <div class="sec-title">文件清单与泄漏检查</div><span class="eyebrow">Overlap &amp; leak</span>
+      </div>
+      <p class="section-intro">在数据副本所在机器上生成文件级清单，检查同一版本内 train / val / test 是否共用文件；
+        外部 URL 只提示未检查，不会偷偷下载。清单按需生成，可手动刷新。</p>
+      {% if role in ['owner', 'editor'] %}
+      <div class="ds-diff-form">
+        <select id="ds-host" aria-label="扫描执行机">
+          <option value="0">本机</option>
+          {% for h in dataset_hosts %}<option value="{{ h.id }}">{{ h.name or h.host }}</option>{% endfor %}
+        </select>
+        <label class="tiny" style="display:inline-flex;align-items:center;gap:4px">
+          <input type="checkbox" id="ds-strict" {% if project.dataset_strict %}checked{% endif %}>
+          严格模式（跨 split 重复阻塞启动）
+        </label>
+      </div>
+      {% endif %}
+      <div id="ds-check-out"></div>
+    </div>
     <div class="ds-diff">
       <div class="sec-head" style="margin-top:18px">
         <div class="sec-title">版本对比</div><span class="eyebrow">Version diff</span>
@@ -310,9 +366,63 @@
         <span class="tiny faint">vs</span>
         <select id="ds-diff-b" aria-label="版本 B"><option value="">版本 B</option></select>
         <button type="button" class="btn sm" id="btn-ds-diff">对比</button>
+        <button type="button" class="btn sm" id="btn-ds-overlap">文件重叠</button>
       </div>
       <div id="ds-diff-out"></div>
+      <div id="ds-overlap-out"></div>
     </div>
+  </div>
+</section>
+
+<section class="card detail-panel" data-detail-panel="refs" style="display:none">
+  <div class="sec-head"><div class="sec-title">文献卡片</div><span class="eyebrow">References</span></div>
+  <div class="card-pad">
+    <p class="section-intro">检索结果一键收藏，或手动粘贴 BibTeX；文献可关联到实验，报告与论文素材包会带上编号和 refs.bib。</p>
+    {% if role in ['owner', 'editor'] %}
+    <div class="ds-collect">
+      <input type="text" id="ref-query" placeholder="关键词，例如：medical VQA hallucination" aria-label="文献检索关键词">
+      <input type="number" id="ref-year-from" min="0" max="2100" placeholder="起始年" style="width:88px" aria-label="起始年份">
+      <span class="tiny faint">—</span>
+      <input type="number" id="ref-year-to" min="0" max="2100" placeholder="结束年" style="width:88px" aria-label="结束年份">
+      <button type="button" class="btn sm" id="btn-ref-search">检索文献</button>
+      <a class="btn ghost sm" id="btn-ref-bib-export" href="/api/projects/{{ project.id }}/refs.bib">导出 .bib</a>
+    </div>
+    <div id="ref-candidates"></div>
+    <details class="gpu-block" style="margin-top:10px">
+      <summary>手动粘贴 BibTeX</summary>
+      <textarea id="ref-bibtex" class="batch-matrix" rows="4"
+                placeholder="@article{key, title = {...}, author = {...}, year = {...}}"></textarea>
+      <div class="batch-actions"><button class="btn sm" id="btn-ref-bibtex-add">解析并收藏</button></div>
+    </details>
+    {% else %}
+    <div class="hint">你是 viewer，只能查看文献卡片。</div>
+    {% endif %}
+    <div id="ref-list" style="margin-top:14px">加载中…</div>
+  </div>
+</section>
+
+<section class="card detail-panel" data-detail-panel="metrics" style="display:none">
+  <div class="sec-head"><div class="sec-title">指标口径</div><span class="eyebrow">Metric dictionary</span></div>
+  <div class="card-pad">
+    <p class="section-intro">给指标登记单位、优化方向、别名与聚合口径。图表 / 报告 / 护栏 / 台账按同一套口径走；
+      未登记的指标保持原行为，不会被迫改名。实验页可以为单个实验做覆盖。</p>
+    <div id="metric-def-list">加载中…</div>
+    {% if role in ['owner', 'editor'] %}
+    <div class="sec-head" style="margin-top:18px"><div class="sec-title">登记指标</div><span class="eyebrow">Register</span></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <label class="field"><span>指标名</span><input type="text" id="pm-name" placeholder="acc"></label>
+      <label class="field"><span>别名（逗号分隔）</span><input type="text" id="pm-aliases" placeholder="accuracy, top1"></label>
+      <label class="field"><span>单位</span><input type="text" id="pm-unit" placeholder="%"></label>
+      <label class="field"><span>方向</span><select id="pm-direction"><option value="">未设置</option><option value="higher">越高越好</option><option value="lower">越低越好</option></select></label>
+      <label class="field"><span>聚合</span><select id="pm-agg"><option value="">未设置</option><option value="last">最后一次</option><option value="best">最优</option><option value="mean">均值</option></select></label>
+      <label class="field"><span>小数位</span><input type="number" id="pm-decimals" value="0" min="0" max="8"></label>
+    </div>
+    <label class="field"><span>说明</span><input type="text" id="pm-desc" placeholder="口径说明（可选）"></label>
+    <button class="btn primary" id="pm-save">保存</button>
+    <span class="tiny faint" id="pm-hint" style="margin-left:8px"></span>
+    {% else %}
+    <div class="hint">你是 viewer，只能查看指标口径。</div>
+    {% endif %}
   </div>
 </section>
 
@@ -530,10 +640,13 @@
 <script>
 window.__PAGE__ = {
   pid: {{ project.id }},
+  uid: {{ g._auth_user["id"] }},
   canWrite: {{ 'true' if role in ['owner', 'editor'] else 'false' }},
   canManage: {{ 'true' if perms.can_manage else 'false' }},
+  members: {{ members | tojson }},
   chatMembers: {{ members | selectattr('username') | map(attribute='username') | list | tojson }}
 };
 </script>
 <script src="{{ asset('js/project.js') }}"></script>
+<script src="{{ asset('js/project-metrics.js') }}"></script>
 {% endblock %}

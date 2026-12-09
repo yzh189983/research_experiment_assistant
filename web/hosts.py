@@ -158,6 +158,39 @@ def api_add_host():
     return jsonify({"id": hid})
 
 
+@bp.post("/api/hosts/<int:hid>")
+@bp.put("/api/hosts/<int:hid>")
+def api_update_host(hid):
+    """R6：编辑服务器配置，不用删了重建。
+
+    密码 / 私钥路径留空表示不修改；切换认证方式时校验新凭据是否可用。
+    """
+    host = own_host_or_404(hid)
+    if (host.get("kind") or "ssh") == "local":
+        return jsonify({"error": "「本机」是内置执行位置，不能编辑"}), 400
+    d = request.get_json(force=True) or {}
+    for k in ("name", "host", "username"):
+        if not str(d.get(k) or "").strip():
+            return jsonify({"error": f"{k} 不能为空"}), 400
+    existing = db.get_host(hid, include_secrets=True) or {}
+    auth_type = d.get("auth_type") or existing.get("auth_type") or "password"
+    if auth_type == "key":
+        if not (str(d.get("key_path") or "").strip() or existing.get("key_path")):
+            return jsonify({"error": "使用密钥登录需要填写私钥路径"}), 400
+    else:
+        if not (str(d.get("password") or "") or existing.get("password")):
+            return jsonify({"error": "使用密码登录需要填写密码"}), 400
+    try:
+        price = float(d.get("gpu_price_per_hour") or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "GPU 单价需为数字"}), 400
+    if price < 0:
+        return jsonify({"error": "GPU 单价不能为负"}), 400
+    if not db.update_host(hid, d):
+        return jsonify({"error": "保存失败：服务器不存在或无权修改"}), 400
+    return jsonify({"ok": True, "host": db.get_host(hid)})
+
+
 @bp.delete("/api/hosts/<int:hid>")
 def api_del_host(hid):
     own_host_or_404(hid)
@@ -182,9 +215,148 @@ def api_test_host(hid):
     host = db.get_host(hid, include_secrets=True)
     try:
         info = ssh_runner.test_connection(host)
+        if str(host.get("scheduler") or "").lower() == "slurm":
+            try:
+                from core.execution import backend
+                client = backend.connect(host, timeout=15)
+                rc, out, err = ssh_runner.run(client, "sbatch --version 2>&1", timeout=10)
+                text = (out or err or "").strip()
+                info["scheduler"] = "slurm"
+                info["slurm"] = text[:200]
+                info["slurm_ok"] = int(rc) == 0
+            except Exception as exc:
+                info["scheduler"] = "slurm"
+                info["slurm_ok"] = False
+                info["slurm"] = str(exc)[:200]
         return jsonify({"ok": True, "info": info})
     except Exception as e:
         return _fail(crypto.redact(str(e)), 502)
+
+
+def _ssh_hosts():
+    return [h for h in db.list_hosts() if (h.get("kind") or "ssh") != "local"]
+
+
+def _resolve_exec_host(hid, local):
+    """把「没带 host_id」收敛成一个可用主机。
+
+    - local=1 → 本机；
+    - 只带一台 SSH 服务器 → 就用它（前端偶发丢 host_id 时也不至于直接报错）；
+    - 多台 → 返回 0，让调用方提示用户明确选择。
+    """
+    if hid:
+        return int(hid), False
+    if local:
+        return db.ensure_local_host(), True
+    hosts = _ssh_hosts()
+    if len(hosts) == 1:
+        return int(hosts[0]["id"]), False
+    return 0, False
+
+
+def _no_host_error():
+    hosts = _ssh_hosts()
+    if hosts:
+        return jsonify({"error": "有多台服务器，请先选择一台：%s" %
+                                 "、".join(h.get("name") or ("#%s" % h.get("id")) for h in hosts)}), 400
+    return jsonify({"error": "还没有服务器：先在「服务器」页添加，或在「跑在哪」选本机"}), 400
+
+
+@bp.post("/api/download-check")
+def api_download_check():
+    """创建实验前探测目标机器能否下载 HF 数据集/模型。
+
+    请求体：{"host_id": 3} 或 {"exec_target": "local"}；返回三个站点的连通性
+    与建议来源（hf-mirror / modelscope），前端据此预选下载源。
+    """
+    d = request.get_json(silent=True) or {}
+    try:
+        hid = int(d.get("host_id") or 0)
+    except (TypeError, ValueError):
+        hid = 0
+    local = str(d.get("exec_target") or "") == "local"
+    hid, local = _resolve_exec_host(hid, local)
+    if not hid:
+        return _no_host_error()
+    if not db.get_host(hid):
+        return jsonify({"error": "服务器不存在或不属于你"}), 400
+    host = db.get_host(hid, include_secrets=True)
+    from core.integration import download_check
+    res = download_check.check(host)
+    if not res.get("ok"):
+        return _fail(res.get("summary") or res.get("error") or "检测失败", 502)
+    return jsonify(res)
+
+
+@bp.post("/api/gpu-check")
+def api_gpu_check():
+    """检测目标机器是否有可用 GPU；与下载检测共用同一套主机解析。"""
+    d = request.get_json(silent=True) or {}
+    try:
+        hid = int(d.get("host_id") or 0)
+    except (TypeError, ValueError):
+        hid = 0
+    local = str(d.get("exec_target") or "") == "local"
+    hid, local = _resolve_exec_host(hid, local)
+    if not hid:
+        return _no_host_error()
+    host = db.get_host(hid, include_secrets=True)
+    if not host:
+        return jsonify({"error": "服务器不存在或不属于你"}), 400
+    from core.execution import gpu_probe
+    res = gpu_probe.check(host)
+    if not res.get("ok"):
+        return _fail(res.get("summary") or res.get("error") or "检测失败", 502)
+    return jsonify(res)
+
+
+def _browse_target(args):
+    """从 query/JSON 里解析 host_id / local，返回 (host_id, local)。"""
+    try:
+        hid = int(args.get("host_id") or 0)
+    except (TypeError, ValueError):
+        hid = 0
+    local = str(args.get("local") or "").lower() in ("1", "true", "yes")
+    if hid:
+        own_host_or_404(hid)
+        return hid, False
+    hid, local = _resolve_exec_host(0, local)
+    return hid, local
+
+
+@bp.get("/api/browse")
+def api_browse():
+    """可视化选目录：列出一层子目录，供「代码放哪」弹窗逐级选择。"""
+    from core.execution import browse as browse_mod
+    hid, local = _browse_target(request.args)
+    if not hid:
+        return _no_host_error()
+    try:
+        data = browse_mod.browse(host_id=hid, local=local,
+                                 path=request.args.get("path") or "")
+    except browse_mod.BrowseError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        return _fail(crypto.redact(str(e)), 502)
+    return jsonify(data)
+
+
+@bp.post("/api/browse/mkdir")
+def api_browse_mkdir():
+    """在选中的目录下新建一个文件夹。"""
+    from core.execution import browse as browse_mod
+    d = request.get_json(silent=True) or {}
+    hid, local = _browse_target(d)
+    if not hid:
+        return _no_host_error()
+    try:
+        path = browse_mod.mkdir(host_id=hid, local=local,
+                                parent=d.get("path") or "", name=d.get("name") or "")
+    except browse_mod.BrowseError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        return _fail(crypto.redact(str(e)), 502)
+    return jsonify({"ok": True, "path": path})
 
 
 _PROCESS_CACHE = {}

@@ -7,6 +7,7 @@ import json
 import os
 import random
 import re
+import shlex
 import threading
 import time
 
@@ -15,7 +16,7 @@ from flask import Blueprint, Response, abort, g, jsonify, request
 import config
 from core import (auth, bus, crypto, db, gitlineage, kaka, ssh_runner,
                   stats as stats_mod, summarizer, workspace)
-from core.analysis import comparability
+from core.analysis import comparability, hpo as hpo_mod
 from core.execution import pipeline as pipeline_mod
 from core.integration import data_drift
 from web import deps as webdeps
@@ -230,6 +231,69 @@ def api_run_rediagnose(rid):
     return jsonify({"ok": True, "diagnosis": dg})
 
 
+
+def queue_window_start(window, now_ts=None):
+    """G6：把「22:00–08:00」这类时间窗换算成最早可启动时间；在窗内返回 0。
+
+    只决定何时允许开始，不杀正在跑的长任务。
+    """
+    from datetime import datetime, timedelta
+    if isinstance(window, str):
+        try:
+            window = json.loads(window)
+        except Exception:
+            window = None
+    if not isinstance(window, dict):
+        return 0.0
+    start_text = str(window.get("start") or "").strip()
+    if not start_text:
+        return 0.0
+    try:
+        sh, sm = [int(x) for x in start_text.split(":")[:2]]
+    except (TypeError, ValueError):
+        return 0.0
+    now_ts = time.time() if now_ts is None else float(now_ts)
+    now_dt = datetime.fromtimestamp(now_ts)
+    start_dt = now_dt.replace(hour=sh, minute=sm, second=0, microsecond=0)
+    end_text = str(window.get("end") or "").strip()
+    if end_text:
+        try:
+            eh, em = [int(x) for x in end_text.split(":")[:2]]
+            end_dt = now_dt.replace(hour=eh, minute=em, second=0, microsecond=0)
+            if end_dt <= start_dt:
+                end_dt += timedelta(days=1)
+            if start_dt <= now_dt < end_dt:
+                return 0.0
+        except (TypeError, ValueError):
+            pass
+    if now_dt < start_dt:
+        return start_dt.timestamp()
+    # 已经开始过：有结束时间说明在窗外，等明天同一窗口；没有结束时间视为明天
+    return (start_dt + timedelta(days=1)).timestamp()
+
+
+def _queue_opts(payload):
+    """G6：解析提交表单里的优先级 / 时间窗 / 最早期望时间。"""
+    d = payload or {}
+    try:
+        priority = max(-1, min(1, int(d.get("priority") or 0)))
+    except (TypeError, ValueError):
+        priority = 0
+    try:
+        not_before = max(0.0, float(d.get("not_before") or 0))
+    except (TypeError, ValueError):
+        not_before = 0.0
+    window = d.get("window")
+    if window is not None and not not_before:
+        not_before = queue_window_start(window)
+    try:
+        deadline = max(0.0, float(d.get("deadline") or 0))
+    except (TypeError, ValueError):
+        deadline = 0.0
+    return {"priority": priority, "not_before": not_before,
+            "deadline": deadline, "window": window}
+
+
 def _resolve_run_host(exp, payload):
     """决定这次运行落在哪台机器：显式指定 > 实验创建时的选择 > 上一次运行。
 
@@ -334,6 +398,36 @@ def api_precheck(eid):
     })
 
 
+@bp.post("/api/experiments/<int:eid>/envcheck")
+def api_envcheck(eid):
+    """E5：开跑前环境体检。只读，不写审计、不建 run。"""
+    exp = own_exp_or_404(eid, "write")
+    d = request.get_json(silent=True) or {}
+    host_id, host_err = _resolve_run_host(exp, d)
+    if host_err:
+        return jsonify({"error": host_err}), 400
+    from core.execution import envcheck
+    try:
+        result = envcheck.run(
+            eid, host_id,
+            dataset_ids=_ids_arg(d.get("dataset_ids")),
+            params={"gpu_gb": d.get("gpu_gb"), "disk_gb": d.get("disk_gb"),
+                    "ports": d.get("ports") or []},
+            force=bool(d.get("refresh")),
+            uid=g._auth_user["id"])
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except Exception as exc:
+        log.warning("[envcheck] 体检异常：%s", crypto.redact(str(exc)))
+        return jsonify({
+            "ok": False, "cached": False, "checks": [{
+                "key": "host", "label": "体检", "status": "fail",
+                "detail": "体检自身异常：%s" % crypto.redact(str(exc)),
+                "fix": "可稍后重试；这不是实验代码的问题"}],
+            "summary": "体检自身异常，未阻塞任何操作"}), 200
+    return jsonify(result)
+
+
 @bp.post("/api/experiments/<int:eid>/run")
 def api_run(eid):
     exp = own_exp_or_404(eid, "run")
@@ -348,6 +442,21 @@ def api_run(eid):
     host_id, host_err = _resolve_run_host(exp, d)
     if host_err:
         return jsonify({"error": host_err}), 400
+    # E5：调用方显式要求先体检时，fail 项阻塞启动（可 force 跳过并写审计）；
+    # 不带 envcheck 参数的旧客户端行为完全不变。
+    if d.get("envcheck") or d.get("skip_envcheck"):
+        from core.execution import envcheck
+        result = envcheck.run(
+            eid, host_id, dataset_ids=_ids_arg(d.get("dataset_ids")),
+            params={"gpu_gb": d.get("gpu_gb"), "disk_gb": d.get("disk_gb"),
+                    "ports": d.get("ports") or []},
+            uid=g._auth_user["id"])
+        if not result.get("ok"):
+            if not d.get("force"):
+                return jsonify({"error": "环境体检未通过，先处理阻塞项或强制跳过",
+                                "envcheck": result}), 409
+            db.add_audit(eid, "run", "强制跳过未通过的环境体检",
+                         {"envcheck": result}, decision="强制继续")
     code = json.loads(exp["code_json"])
     # 把本地可能被手动改过的文件同步进 code 结构
     for f in code.get("files", []):
@@ -367,9 +476,11 @@ def api_run(eid):
         if not d.get("queue"):
             return jsonify({"error": f"当前已有 {active} 个运行在跑（上限 {limit}），"
                                      f"稍后再试，或勾选「排队运行」"}), 409
-        qid = db.enqueue_run(eid, host_id, ds_ids, g._auth_user["id"])
+        qid = db.enqueue_run(eid, host_id, ds_ids, g._auth_user["id"],
+                             **_queue_opts(d))
         return jsonify({"ok": True, "queued": True, "queue_id": qid,
-                        "position": db.queue_position(qid), "max_active": limit})
+                        "position": db.queue_position(qid), "max_active": limit,
+                        "priority": _queue_opts(d)["priority"]})
     # A5：启动前预扣。预算为 0 的项目短路，行为与以前完全一致。
     project_id = int(exp.get("project_id") or 0)
     estimate, reservation = db.estimate_run_budget(eid, host_id), None
@@ -436,6 +547,18 @@ def api_run(eid):
 
 
 _TERMINAL_RUN_STATUS = ("finished", "failed", "stopped", "lost", "cancelled", "canceled")
+# G1：HPO 默认 12 个 trial，最多 24 个（与矩阵批次的组数上限一致）
+_HPO_DEFAULT_TRIALS = hpo_mod.DEFAULT_MAX_TRIALS
+_HPO_MAX_TRIALS = hpo_mod.MAX_TRIALS
+
+
+def _batch_started(bid):
+    row = db.q1("SELECT started FROM run_batches WHERE id=?", (int(bid),))
+    return int((row or {}).get("started") or 0)
+
+
+def _batch_cancelled(bid):
+    return _batch_started(bid) == _PIPELINE_CANCELLED
 
 
 def _expand_matrix(matrix):
@@ -473,12 +596,22 @@ def _wait_run(run_id, timeout=24 * 3600):
     return "timeout"
 
 
-def _batch_worker(eid, bid, host_id, combos, uid, code, ds_ids, exp):
+def _batch_worker(eid, bid, host_id, combos, uid, code, ds_ids, exp, not_before=0):
     """串行跑完一组参数：一个结束再起下一个；单个失败只记事件，不中断整批。"""
     with config.as_user(uid):
-        db.update_run_batch(bid, started=1)
+        # 已被取消的批次不要再改回「运行中」
+        if not _batch_cancelled(bid):
+            db.update_run_batch(bid, started=1)
+    # G6：矩阵批次也可以按时间窗等一会儿再开始（可取消）
+    while not_before and time.time() < float(not_before):
+        if _batch_cancelled(bid):
+            return
+        time.sleep(min(30, max(1, float(not_before) - time.time())))
     parent_sha = ""
     for idx, params in enumerate(combos, 1):
+        # G1：矩阵批次也支持整体取消——取消后不再起新的组合（正在跑的不打断）
+        if _batch_cancelled(bid):
+            break
         try:
             with config.as_user(uid):
                 run_id, seed, sha, _ = _create_run_row(
@@ -502,8 +635,307 @@ def _batch_worker(eid, bid, host_id, combos, uid, code, ds_ids, exp):
                 pass
             continue
     with config.as_user(uid):
-        db.update_run_batch(bid, started=2)
+        if not _batch_cancelled(bid):
+            db.update_run_batch(bid, started=2)
     bus.note(eid, "参数网格批量运行结束（共 %d 组）" % len(combos), "info", None)
+
+
+# ---------------- G1 自适应参数搜索（HPO） ----------------
+
+def _read_trial_objective(run_id, metric):
+    metric = str(metric or "").strip()
+    if not metric:
+        return None
+    row = db.q1("SELECT value FROM metrics WHERE run_id=? AND name=? "
+                "ORDER BY id DESC LIMIT 1", (int(run_id), metric))
+    try:
+        return float(row["value"])
+    except (TypeError, ValueError):
+        return None
+
+
+def _stop_run_for_prune(run_id):
+    """剪枝走与手动「停止」同一条 kill 通道：发停止信号 + 记终态 + 结算预算。"""
+    run = db.get_run(run_id)
+    if not run:
+        return
+    try:
+        host = db.get_host(run["host_id"], include_secrets=True)
+        if host:
+            client = ssh_runner.connect(host)
+            try:
+                if str(host.get("scheduler") or "").lower() == "slurm":
+                    from core.execution import slurm as slurm_mod
+                    slurm_mod.cancel(client, slurm_mod.job_id_of(run))
+                else:
+                    ssh_runner.run(
+                        client, "cd %s && [ -f .run.pid ] && "
+                                "kill $(cat .run.pid) || true"
+                                % shlex.quote(run.get("remote_dir") or ""))
+            finally:
+                client.close()
+    except Exception as e:
+        log.warning("[hpo] 剪枝停止 run=%s 失败：%s", run_id, crypto.redact(str(e)))
+    try:
+        db.update_run(run_id, status="stopped", finished_at=db.now())
+        db.settle_run_budget(run_id, note="HPO 剪枝结算")
+    except Exception as e:
+        log.warning("[hpo] 剪枝结算 run=%s 失败：%s", run_id, crypto.redact(str(e)))
+
+
+def _wait_trial(run_id, rules, objective, uid, poll=10, timeout=24 * 3600):
+    """等一个 trial 结束；期间按剪枝规则轮询指标，命中就停进程并标 pruned。"""
+    from core.analysis import guard as guard_mod
+    metric = str((objective or {}).get("metric") or "")
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        with config.as_user(uid):
+            row = db.q1("SELECT status FROM runs WHERE id=?", (int(run_id),))
+            if not row:
+                return {"status": "missing", "objective": None}
+            status = str(row["status"] or "")
+            if status in _TERMINAL_RUN_STATUS:
+                return {"status": status,
+                        "objective": _read_trial_objective(run_id, metric)}
+            for rule in rules or []:
+                name = str(rule.get("metric") or "").strip()
+                if not name:
+                    continue
+                pts = db.q("SELECT step, value FROM metrics WHERE run_id=? AND name=? "
+                           "ORDER BY id", (int(run_id), name))
+                if not pts:
+                    continue
+                res = guard_mod.check_rules(
+                    [rule], [(r["step"], r["value"]) for r in pts])
+                if res.get("triggered"):
+                    reason = res.get("reason") or "触发剪枝规则"
+                    _stop_run_for_prune(run_id)
+                    return {"status": "pruned", "reason": reason,
+                            "objective": _read_trial_objective(run_id, metric)}
+        time.sleep(poll)
+    return {"status": "timeout", "objective": _read_trial_objective(run_id, metric)}
+
+
+def _finish_hpo(eid, bid, uid, reason, cancelled=False):
+    """收尾：未开始的 trial 全 cancelled、写批次终态与停止原因、记审计。"""
+    with config.as_user(uid):
+        reason = str(reason or "")[:300]
+        n = db.cancel_pending_hpo_trials(bid, reason or "批次结束")
+        cur = db.get_run_batch(bid, uid=uid) or {}
+        if int(cur.get("started") or 0) == _PIPELINE_CANCELLED:
+            cancelled = True
+            if "取消" not in reason:
+                reason = cur.get("stop_reason") or "用户取消"
+        best = db.best_hpo_trial(
+            bid, (cur.get("objective") or {}).get("direction") or "higher")
+        started = _PIPELINE_CANCELLED if cancelled else 2
+        db.update_run_batch(bid, started=started, stop_reason=reason,
+                            best_trial_id=int((best or {}).get("id") or 0))
+        db.add_audit(eid, "batch", "HPO 批次结束",
+                     {"batch_id": int(bid), "cancelled_trials": n,
+                      "best_trial_id": int((best or {}).get("id") or 0),
+                      "stop_reason": reason},
+                     decision=reason or "搜索完成")
+        bus.note(eid, "HPO 批次结束：%s" % (reason or "搜索完成"), "info", None)
+    return n
+
+
+def _hpo_worker(eid, bid, host_id, uid, code, ds_ids, exp):
+    """自适应参数搜索：逐 trial 采样 → 起 run → 看指标剪枝 → 记录最优。"""
+    with config.as_user(uid):
+        # 已经取消的批次不要再被 worker 启动流程改回「运行中」
+        if not _batch_cancelled(bid):
+            db.update_run_batch(bid, started=1)
+        batch = db.get_run_batch(bid, uid=uid) or {}
+        trials = db.hpo_trials(bid)
+    try:
+        space = hpo_mod.normalize_space(batch.get("space") or {})
+        objective = hpo_mod.normalize_objective(batch.get("objective") or {})
+        rules = hpo_mod.normalize_pruner(batch.get("pruner") or {}, objective)
+    except ValueError as e:
+        _finish_hpo(eid, bid, uid, "参数空间无效：%s" % e, cancelled=True)
+        return
+    direction = objective.get("direction") or "higher"
+    metric = objective.get("metric") or ""
+    seed = int(batch.get("seed") or 0)
+    project_id = int(exp.get("project_id") or 0)
+    history, parent_sha = [], ""
+    best_value, streak = None, 0
+    stop_reason, cancelled = "", False
+
+    for trial in trials:
+        with config.as_user(uid):
+            row = db.get_hpo_trial(trial["id"])
+            cur = db.get_run_batch(bid, uid=uid) or {}
+        if not row or row.get("state") != "pending":
+            continue
+        if int(cur.get("started") or 0) == _PIPELINE_CANCELLED:
+            cancelled, stop_reason = True, "用户取消"
+            break
+        if streak >= hpo_mod.MAX_PRUNE_STREAK:
+            stop_reason = "连续 %d 个 trial 被剪枝" % streak
+            break
+        params = hpo_mod.sample_next(space, history, seed=seed, direction=direction)
+        if params is None:
+            stop_reason = "参数空间已经采样完"
+            break
+        reservation = None
+        if project_id:
+            with config.as_user(uid):
+                estimate = db.estimate_run_budget(eid, host_id)
+                reservation = db.budget_reserve(
+                    project_id, estimate["amount"],
+                    note="HPO trial %s 启动预扣（实验 #%s）" % (trial["trial_index"], eid))
+            if not reservation.get("ok"):
+                stop_reason = reservation.get("reason") or "本月预算不足"
+                break
+        run_id = None
+        try:
+            with config.as_user(uid):
+                run_id, run_seed, sha, _ = _create_run_row(
+                    eid, exp, host_id, code, ds_ids, params=params,
+                    batch_id=bid, code_sha=parent_sha)
+                parent_sha = sha
+                if reservation:
+                    db.budget_bind_run(reservation["reservation_id"], run_id)
+                db.update_hpo_trial(trial["id"], params=params, state="running",
+                                    run_id=run_id, started_at=db.now())
+                db.add_event(eid, run_id, "HPO trial %s/%s 启动：%s" % (
+                    trial["trial_index"], len(trials),
+                    ", ".join("%s=%s" % (k, v) for k, v in params.items())),
+                    kind="stage")
+                ssh_runner.deploy_and_launch(run_id, host_id, eid, code,
+                                             seed=run_seed, params=params)
+        except Exception as e:
+            if run_id:
+                # 已经建了 run 但部署失败：按实际花费结算并退回预扣，避免账本留死账
+                try:
+                    db.settle_run_budget(run_id, note="HPO trial 启动失败结算")
+                except Exception:
+                    pass
+            elif reservation:
+                db.budget_cancel_reservation(reservation["reservation_id"])
+            msg = crypto.redact("HPO trial %s 启动失败：%s"
+                                % (trial["trial_index"], e))
+            with config.as_user(uid):
+                db.update_hpo_trial(trial["id"], state="failed", reason=msg,
+                                    finished_at=db.now())
+                db.add_event(eid, run_id, msg, kind="error", level="error")
+            continue
+
+        res = _wait_trial(run_id, rules, objective, uid)
+        status = str(res.get("status") or "")
+        value = res.get("objective")
+        state, reason = "failed", str(res.get("reason") or "")
+        if status == "finished":
+            if value is None:
+                reason = "运行完成但没有目标指标「%s」" % (metric or "?")
+            else:
+                state = "finished"
+                streak = 0
+        elif status == "pruned":
+            state, streak = "pruned", streak + 1
+        elif status == "missing":
+            state, reason = "cancelled", "run 记录已不存在"
+        elif status == "timeout":
+            state, reason = "failed", "等待运行结束超时"
+        else:
+            reason = reason or "运行状态：%s" % status
+        with config.as_user(uid):
+            db.update_hpo_trial(trial["id"], state=state,
+                                objective_value=value, reason=reason,
+                                finished_at=db.now())
+            if value is not None:
+                history.append({"params": params, "objective": value})
+                if hpo_mod.is_better(value, best_value, direction):
+                    best_value = value
+                    db.update_run_batch(bid, best_trial_id=trial["id"])
+        if state in ("finished", "pruned"):
+            with config.as_user(uid):
+                bus.note(eid, "HPO trial %s %s：%s" % (
+                    trial["trial_index"],
+                    "最优" if state == "finished" else "被剪枝",
+                    ("%s=%s" % (metric or "目标", value)) if value is not None else reason),
+                    "info", run_id)
+
+    if not stop_reason:
+        stop_reason = "搜索完成（%d 个 trial）" % len(trials)
+    _finish_hpo(eid, bid, uid, stop_reason, cancelled=cancelled)
+
+
+def _default_objective_metric(exp):
+    """缺省目标指标：判据的主指标 > 方案里的第一个指标。"""
+    try:
+        crit = json.loads(exp.get("criteria_json") or "{}")
+    except Exception:
+        crit = {}
+    for key in ("success", "failure"):
+        for item in crit.get(key) or []:
+            if isinstance(item, dict) and item.get("metric"):
+                return str(item["metric"])
+    try:
+        plan = json.loads(exp.get("plan_json") or "{}")
+    except Exception:
+        plan = {}
+    for item in plan.get("metrics") or []:
+        name = item.get("name") if isinstance(item, dict) else item
+        if name:
+            return str(name)
+    return ""
+
+
+def _resolve_objective(exp, body):
+    """目标指标 + 方向：显式传入 > 实验判据 > 指标字典方向 > higher。"""
+    from core.analysis import metric_defs
+    obj = body.get("objective") if isinstance(body.get("objective"), dict) else {}
+    metric = str(obj.get("metric") or "").strip() or _default_objective_metric(exp)
+    if not metric:
+        return None
+    raw = str(obj.get("direction") or "").strip().lower()
+    if not raw:
+        try:
+            d = metric_defs.direction_for_experiment(exp["id"], metric, default="")
+        except Exception:
+            d = ""
+        raw = "lower" if str(d).lower() in ("lower", "min", "minimize") else "higher"
+    return hpo_mod.normalize_objective({"metric": metric, "direction": raw})
+
+
+def _launch_adhoc_run(eid, exp, host_id, uid, code, ds_ids, params, note=""):
+    """按一组参数立刻起一个单 run（「用最优组合再跑一次」复用现有执行链路）。"""
+    project_id = int(exp.get("project_id") or 0)
+    reservation = None
+    if project_id:
+        with config.as_user(uid):
+            estimate = db.estimate_run_budget(eid, host_id)
+            reservation = db.budget_reserve(
+                project_id, estimate["amount"], note=note or "最优组合重跑预扣")
+        if not reservation.get("ok"):
+            return None, reservation.get("reason") or "本月预算不足"
+    try:
+        with config.as_user(uid):
+            run_id, seed, _sha, _snap = _create_run_row(
+                eid, exp, host_id, code, ds_ids, params=params)
+            if reservation:
+                db.budget_bind_run(reservation["reservation_id"], run_id)
+        bus.status(eid, "running", run_id)
+    except Exception as e:
+        if reservation:
+            db.budget_cancel_reservation(reservation["reservation_id"])
+        return None, crypto.redact("启动运行失败：%s" % e)
+    with config.as_user(uid):
+        try:
+            data_drift.warn_on_start(eid, run_id)
+        except Exception as exc:
+            log.warning("[data_drift] 检查失败：%s", crypto.redact(str(exc)))
+    from core.execution import worker as executor
+    if executor.role() == "web":
+        bus.note(eid, "已入队，等待执行器接手", "info", run_id)
+    else:
+        webdeps.bg(eid, "run", lambda _eid, _rid=run_id, _hid=host_id,
+                   _code=code, _seed=seed, _params=params:
+                   _job_run(_eid, _rid, _hid, _code, _seed, _params))
+    return run_id, None
 
 
 # ---------------- N5 步骤流水线 ----------------
@@ -665,8 +1097,9 @@ def api_pipeline_create(eid):
                               kind="pipeline", steps=steps)
     if not bid:
         return jsonify({"error": "创建流水线失败"}), 500
+    opts = _queue_opts(d)
     for s in steps:
-        qid = db.enqueue_run(eid, host_id, ds_ids, uid=uid)
+        qid = db.enqueue_run(eid, host_id, ds_ids, uid=uid, **opts)
         db.queue_bind_batch(qid, bid, s["index"])
     threading.Thread(target=_pipeline_worker,
                      args=(eid, bid, host_id, steps, uid, code, ds_ids, dict(exp)),
@@ -677,13 +1110,33 @@ def api_pipeline_create(eid):
 
 @bp.post("/api/experiments/<int:eid>/batches/<int:bid>/cancel")
 def api_batch_cancel(eid, bid):
-    """取消整条流水线：未开始的步骤全 cancelled，不残留 queued。"""
+    """取消批次：流水线取消未开始步骤；HPO / 矩阵取消未开始的 trial / 组合。
+
+    正在跑的 run 不在这里打断——按现有「停止运行」单品逻辑处理。
+    """
     own_exp_or_404(eid, "run")
     batch = db.get_run_batch(bid)
     if not batch or int(batch["experiment_id"]) != int(eid):
         return jsonify({"error": "批次不存在"}), 404
-    if str(batch.get("kind") or "matrix") != "pipeline":
-        return jsonify({"error": "只有流水线支持整体取消；参数矩阵请逐个取消 run"}), 400
+    kind = str(batch.get("kind") or "matrix")
+    if kind == "hpo":
+        db.update_run_batch(bid, started=_PIPELINE_CANCELLED, stop_reason="用户取消")
+        n = db.cancel_pending_hpo_trials(bid, "用户取消")
+        n += db.cancel_queue_for_batch(bid)
+        db.add_audit(eid, "batch", "取消 HPO 批次",
+                     {"batch_id": int(bid), "cancelled_trials": n},
+                     decision="取消 HPO 批次")
+        return jsonify({"ok": True, "kind": "hpo", "cancelled": n})
+    if kind == "matrix":
+        made = db.q1("SELECT COUNT(*) AS n FROM runs WHERE batch_id=?", (int(bid),))
+        total = int(batch.get("total") or 0)
+        db.update_run_batch(bid, started=_PIPELINE_CANCELLED)
+        n = db.cancel_queue_for_batch(bid)
+        unstarted = max(0, total - int((made or {}).get("n") or 0))
+        db.add_audit(eid, "batch", "取消参数矩阵批次",
+                     {"batch_id": int(bid), "unstarted": unstarted},
+                     decision="取消参数矩阵批次")
+        return jsonify({"ok": True, "kind": "matrix", "cancelled": unstarted})
     steps = batch.get("steps") or []
     db.update_run_batch(bid, started=_PIPELINE_CANCELLED)
     for s in steps:
@@ -702,6 +1155,77 @@ def api_batch_cancel(eid, bid):
                     "steps": steps})
 
 
+def _create_hpo_batch(eid, exp, d, host_id):
+    """创建 kind='hpo' 批次：校验参数空间 → 落批次与 pending trial → 起 worker。"""
+    uid = g._auth_user["id"]
+    try:
+        space = hpo_mod.normalize_space(d.get("space"))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    objective = _resolve_objective(exp, d)
+    if not objective or not objective.get("metric"):
+        return jsonify({"error": "请指定目标指标（实验判据里还没有主指标）"}), 400
+    try:
+        max_trials = int(d.get("max_trials") or _HPO_DEFAULT_TRIALS)
+    except (TypeError, ValueError):
+        max_trials = _HPO_DEFAULT_TRIALS
+    if max_trials < 1 or max_trials > _HPO_MAX_TRIALS:
+        return jsonify({"error": "trial 数需在 1～%d 之间" % _HPO_MAX_TRIALS}), 400
+    pruner = d.get("pruner") if isinstance(d.get("pruner"), dict) else {}
+    # 同一实验同时只允许一个进行中的 HPO 批次，其余走队列 / 稍后再提
+    active = db.q1("SELECT id FROM run_batches WHERE experiment_id=? AND kind='hpo' "
+                   "AND started IN (0,1) LIMIT 1", (int(eid),))
+    if active:
+        return jsonify({"error": "这个实验已有进行中的 HPO 批次（#%s），先等它结束"
+                                 % active["id"]}), 409
+    code = json.loads(exp["code_json"])
+    for f in code.get("files", []):
+        try:
+            f["content"] = workspace.read_file(eid, f["path"])
+        except Exception:
+            pass
+    ds_ids = _ids_arg(d.get("dataset_ids"))
+    seed = int(d.get("seed") or 0) or hpo_mod.derive_seed(
+        eid, json.dumps(space, ensure_ascii=False, sort_keys=True))
+    batch_id = db.create_run_batch(
+        eid, host_id, {}, max_trials, note=d.get("note") or "", uid=uid,
+        kind="hpo", space=space, objective=objective, pruner=pruner,
+        max_trials=max_trials, seed=seed)
+    if not batch_id:
+        return jsonify({"error": "创建 HPO 批次失败"}), 500
+    for idx in range(1, max_trials + 1):
+        db.create_hpo_trial(batch_id, eid, idx)
+    db.add_audit(eid, "batch", "创建 HPO 批次",
+                 {"batch_id": int(batch_id), "max_trials": max_trials,
+                  "objective": objective, "space": space, "seed": seed},
+                 decision="自适应参数搜索")
+    threading.Thread(target=_hpo_worker,
+                     args=(eid, batch_id, host_id, uid, code, ds_ids, dict(exp)),
+                     daemon=True).start()
+    return jsonify({"ok": True, "kind": "hpo", "batch_id": batch_id,
+                    "total": max_trials, "objective": objective, "seed": seed})
+
+
+def start_matrix_batch(eid, exp, host_id, matrix, combos, uid, ds_ids=None, note="",
+                       not_before=0):
+    """矩阵批次的统一入口（G4 迭代器复用）：快照代码 → 建批次 → 起串行 worker。"""
+    code = json.loads(exp["code_json"])
+    for f in code.get("files", []):
+        try:
+            f["content"] = workspace.read_file(eid, f["path"])
+        except Exception:
+            pass
+    batch_id = db.create_run_batch(eid, host_id, matrix or {}, len(combos),
+                                   note=note or "")
+    if not batch_id:
+        return None
+    threading.Thread(target=_batch_worker,
+                     args=(eid, batch_id, host_id, combos, uid, code,
+                           list(ds_ids or []), dict(exp), not_before),
+                     daemon=True).start()
+    return batch_id
+
+
 @bp.post("/api/experiments/<int:eid>/batches")
 def api_batch_create(eid):
     exp = own_exp_or_404(eid, "run")
@@ -715,26 +1239,21 @@ def api_batch_create(eid):
     host_id, host_err = _resolve_run_host(exp, d)
     if host_err:
         return jsonify({"error": host_err}), 400
+    if str(d.get("kind") or "matrix") == "hpo":
+        return _create_hpo_batch(eid, exp, d, host_id)
     combos = _expand_matrix(d.get("matrix"))
     if not combos:
         return jsonify({"error": "参数矩阵为空，示例：{\"lr\": [\"1e-3\",\"1e-4\"]}"}), 400
     if len(combos) > _MAX_BATCH:
         return jsonify({"error": "一次最多 %d 组参数" % _MAX_BATCH}), 400
-    code = json.loads(exp["code_json"])
-    for f in code.get("files", []):
-        try:
-            f["content"] = workspace.read_file(eid, f["path"])
-        except Exception:
-            pass
     ds_ids = _ids_arg(d.get("dataset_ids"))
-    batch_id = db.create_run_batch(eid, host_id, d.get("matrix") or {},
-                                   len(combos), note=d.get("note") or "")
+    opts = _queue_opts(d)
+    batch_id = start_matrix_batch(eid, exp, host_id, d.get("matrix") or {}, combos,
+                                  g._auth_user["id"], ds_ids=ds_ids,
+                                  note=d.get("note") or "",
+                                  not_before=opts["not_before"])
     if not batch_id:
         return jsonify({"error": "创建批量任务失败"}), 500
-    uid = g._auth_user["id"]
-    threading.Thread(target=_batch_worker,
-                     args=(eid, batch_id, host_id, combos, uid, code, ds_ids, dict(exp)),
-                     daemon=True).start()
     return jsonify({"ok": True, "batch_id": batch_id, "total": len(combos)})
 
 
@@ -766,12 +1285,115 @@ def api_batch_detail(eid, bid):
         # N5：时间线按步骤分组——步骤名 + 状态 + 耗时，前端直接渲染
         out["steps"] = [dict(s, duration=pipeline_mod.duration(s)) for s in steps]
         out["step_counts"] = pipeline_mod.status_counts(steps)
+    # G1：HPO 批次额外给逐 trial 表、最优 trial 与停止原因
+    if str(batch.get("kind") or "matrix") == "hpo":
+        objective = batch.get("objective") or {}
+        direction = str(objective.get("direction") or "higher")
+        trials = db.hpo_trials(bid)
+        best = hpo_mod.pick_best(trials, direction)
+        out["objective"] = objective
+        out["space"] = batch.get("space") or {}
+        out["stop_reason"] = batch.get("stop_reason") or ""
+        out["best_trial_id"] = int((best or {}).get("id") or 0) or \
+            int(batch.get("best_trial_id") or 0)
+        out["trials"] = [dict(t, best=int((best or {}).get("id") or 0) == int(t["id"]))
+                         for t in trials]
+        out["progress"] = {
+            "done": len([t for t in trials
+                         if t["state"] in ("finished", "pruned", "failed", "cancelled")]),
+            "ok": len([t for t in trials if t["state"] == "finished"]),
+            "pruned": len([t for t in trials if t["state"] == "pruned"]),
+            "total": len(trials)}
     # A5：成本归因 —— 每组花费 + 参数组合；给了 metric 时还算「每提升 1 点花多少」
     metric = str(request.args.get("metric") or "").strip()
     if metric and metric not in metric_names:
         metric = ""
     out["cost"] = db.batch_cost(bid, metric=metric)
+    if str(batch.get("kind") or "matrix") == "hpo":
+        cost_by_run = {x["run_id"]: x["cost"] for x in out["cost"].get("runs") or []}
+        for item in out["trials"]:
+            item["cost"] = cost_by_run.get(int(item.get("run_id") or 0), 0.0)
     return jsonify(out)
+
+
+@bp.post("/api/experiments/<int:eid>/batches/<int:bid>/best-rerun")
+def api_hpo_best_rerun(eid, bid):
+    """用 HPO 最优 trial 的参数再跑一次（单 run，走现有执行 / 预算链路）。"""
+    exp = own_exp_or_404(eid, "run")
+    blocked = _copilot_gate(exp, "run")
+    if blocked:
+        return jsonify({"error": blocked}), 409
+    batch = db.get_run_batch(bid)
+    if not batch or int(batch["experiment_id"]) != int(eid):
+        return jsonify({"error": "批次不存在"}), 404
+    if str(batch.get("kind") or "matrix") != "hpo":
+        return jsonify({"error": "只有 HPO 批次支持用最优组合重跑"}), 400
+    objective = batch.get("objective") or {}
+    best = hpo_mod.pick_best(db.hpo_trials(bid),
+                             objective.get("direction") or "higher")
+    if not best or not best.get("params"):
+        return jsonify({"error": "还没有可复用的最优 trial"}), 400
+    d = request.get_json(force=True) or {}
+    host_id, host_err = _resolve_run_host(exp, d)
+    if host_err:
+        return jsonify({"error": host_err}), 400
+    code = json.loads(exp["code_json"])
+    for f in code.get("files", []):
+        try:
+            f["content"] = workspace.read_file(eid, f["path"])
+        except Exception:
+            pass
+    run_id, err = _launch_adhoc_run(
+        eid, exp, host_id, g._auth_user["id"], code,
+        _ids_arg(d.get("dataset_ids")), best["params"],
+        note="HPO 最优 trial #%s 重跑预扣（实验 #%s）" % (best["trial_index"], eid))
+    if err:
+        return jsonify({"error": err}), 409 if "预算" in err else 500
+    db.add_audit(eid, "batch", "HPO 最优组合重跑",
+                 {"batch_id": int(bid), "trial_id": best["id"],
+                  "run_id": run_id, "params": best["params"]},
+                 decision="重跑最优组合")
+    return jsonify({"ok": True, "run_id": run_id, "params": best["params"]})
+
+
+@bp.post("/api/experiments/<int:eid>/batches/<int:bid>/conclude")
+def api_hpo_conclude(eid, bid):
+    """把 HPO 最优 trial 写成一张结论卡（带 run / 参数证据）。"""
+    exp = own_exp_or_404(eid, "write")
+    batch = db.get_run_batch(bid)
+    if not batch or int(batch["experiment_id"]) != int(eid):
+        return jsonify({"error": "批次不存在"}), 404
+    if str(batch.get("kind") or "matrix") != "hpo":
+        return jsonify({"error": "只有 HPO 批次支持写入结论库"}), 400
+    project_id = int(exp.get("project_id") or 0)
+    if not project_id:
+        return jsonify({"error": "实验还没归属项目，无法写入项目结论库"}), 400
+    objective = batch.get("objective") or {}
+    best = hpo_mod.pick_best(db.hpo_trials(bid),
+                             objective.get("direction") or "higher")
+    if not best:
+        return jsonify({"error": "还没有可沉淀的最优 trial"}), 400
+    params_text = "、".join("%s=%s" % (k, v) for k, v in best["params"].items())
+    direction = "最高" if (objective.get("direction") or "higher") != "lower" else "最低"
+    title = "HPO：%s 的最优参数" % str(exp.get("title") or ("实验 %s" % eid))[:80]
+    body = ("参数搜索（%d 个 trial）在「%s」上取得%s值 %s。\n最优组合：%s\n"
+            "该结论只覆盖本次搜索的空间与预算，不承诺全局最优。"
+            % (len(db.hpo_trials(bid)), objective.get("metric") or "目标指标",
+               direction, best.get("objective_value"), params_text))
+    evidence = []
+    if best.get("run_id"):
+        evidence.append({"run_id": int(best["run_id"]),
+                         "label": "HPO best trial #%s" % best["trial_index"]})
+    cid = db.add_conclusion(
+        project_id, title, body=body, tags="hpo,参数搜索",
+        evidence=evidence, source_experiment_id=eid,
+        source_run_id=int(best.get("run_id") or 0), uid=g._auth_user["id"])
+    if not cid:
+        return jsonify({"error": "写入结论库失败"}), 500
+    db.add_audit(eid, "batch", "HPO 最优组合写入结论库",
+                 {"batch_id": int(bid), "trial_id": best["id"], "conclusion_id": cid},
+                 decision="沉淀结论", project_id=project_id)
+    return jsonify({"ok": True, "conclusion_id": cid})
 
 
 @bp.get("/api/runs/<int:rid>/diff")
@@ -884,12 +1506,21 @@ def api_summarize(rid):
 @bp.post("/api/runs/<int:rid>/stop")
 def api_stop(rid):
     run = own_run_or_404(rid, "run")
+    if run.get("source") == "imported":
+        return jsonify({"error": "外部导入的运行是只读记录，不能停止或续跑"}), 400
     host = db.get_host(run["host_id"], include_secrets=True)
     if not host:
         abort(404)
     try:
         client = ssh_runner.connect(host)
-        ssh_runner.run(client, f"cd {run['remote_dir']} && [ -f .run.pid ] && kill $(cat .run.pid) || true")
+        if str(host.get("scheduler") or "").lower() == "slurm":
+            from core.execution import slurm as slurm_mod
+            ok, msg = slurm_mod.cancel(client, slurm_mod.job_id_of(run))
+            if not ok:
+                client.close()
+                return jsonify({"error": "取消 Slurm 作业失败：%s" % msg}), 502
+        else:
+            ssh_runner.run(client, f"cd {run['remote_dir']} && [ -f .run.pid ] && kill $(cat .run.pid) || true")
         client.close()
         db.update_run(rid, status="stopped", finished_at=db.now())
         # A5：停止也走结算（监控线程收到终态前可能已结算，这里幂等跳过）
@@ -910,6 +1541,9 @@ def api_run_log(rid):
     run = db.get_run(rid, u["id"])
     if not run:
         return jsonify({"ok": False, "error": "运行记录不存在或无权限"}), 404
+    if run.get("source") == "imported":
+        return jsonify({"ok": True, "text": "", "offset": 0, "size": 0,
+                        "exists": False, "note": "外部导入的运行没有远端日志，只看指标"})
     own_host_or_404(run["host_id"])
     name = request.args.get("name") or "run.log"
     if not re.fullmatch(r"[\w.\-]{1,64}", name):
@@ -928,12 +1562,25 @@ def api_run_log(rid):
     })
 
 
+@bp.get("/api/runs/<int:rid>/tail")
+def api_run_tail(rid):
+    """R8：首屏不再内联最新 run 的日志尾，打开实验页后按需取一次。"""
+    u = auth.current_user()
+    run = db.get_run(rid, u["id"])
+    if not run:
+        return _fail("运行记录不存在或无权限", 404)
+    return jsonify({"id": run["id"], "status": run.get("status") or "",
+                    "log_tail": run.get("log_tail") or ""})
+
+
 @bp.get("/api/runs/<int:rid>/repro")
 def api_run_repro(rid):
     run = db.q1("SELECT * FROM runs WHERE id=?", (int(rid),))
     if not run:
         return _fail("运行记录不存在", 404)
     exp = own_exp_or_404(run["experiment_id"], "read")
+    if run.get("source") == "imported":
+        return _fail("外部导入的运行没有复现材料，只有指标与元数据", 400)
     from core.integration import repro
     env_text = run["env_json"] or ""
     try:

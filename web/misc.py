@@ -5,13 +5,15 @@
 """
 import os
 import threading
+import time
 
 from flask import Blueprint, g, jsonify, request
 
 import config
-from core import auth, bus, crypto, db, extract, github, gitlineage
+from core import auth, bus, crypto, db, extract, github, gitlineage, mail
 from core.experiment_templates import (BUILTIN_TEMPLATES, find_placeholders,
                                        public_view as builtin_public_view)
+from core.integration import reminders
 from core.social import endorse as social_endorse
 from core.social import resource_share as social_resources
 from web.deps import (_fail, _fmt_size, _ids_arg, _is_day, _max_active_runs,
@@ -283,11 +285,32 @@ def api_run_queue():
     # 不带 project_id 时只看自己的队列，避免把别人的任务列表暴露出来
     items = db.list_run_queue(project_id=pid, limit=50,
                               uid=None if pid else g._auth_user["id"])
+    limit = _max_active_runs()
+    active = db.active_run_count()
+    try:
+        per = max(0, int(os.environ.get("REKIT_MAX_PROJECT_RUNS", "1")))
+    except (TypeError, ValueError):
+        per = 1
+    now_ts = db.now()
     for it in items:
-        if it.get("state") == "queued":
-            it["position"] = db.queue_position(it["id"])
-    return jsonify({"max_active": _max_active_runs(), "active": db.active_run_count(),
-                    "items": items})
+        if it.get("state") != "queued":
+            continue
+        it["position"] = db.queue_position(it["id"])
+        nb = float(it.get("not_before") or 0)
+        proj_active = db.active_project_run_count(int(it.get("project_id") or 0))
+        if nb and nb > now_ts:
+            it["wait_reason"] = "等待时间窗（%s 开始）" % time.strftime(
+                "%m-%d %H:%M", time.localtime(nb))
+        elif active >= limit:
+            it["wait_reason"] = "并发已满（%d/%d）" % (active, limit)
+        elif per and it.get("project_id") and proj_active >= per:
+            it["wait_reason"] = "同项目并发已满（%d/%d），让位其他项目" % (proj_active, per)
+        elif int(it["position"]) > 1:
+            it["wait_reason"] = "前面还有更高优先级 / 更早的任务"
+        else:
+            it["wait_reason"] = "等待队列巡检启动"
+    return jsonify({"max_active": limit, "active": active,
+                    "max_per_project": per, "items": items})
 
 
 @bp.post("/api/run-queue/<int:qid>/cancel")
@@ -463,6 +486,41 @@ def api_repro_inspect():
                       "bytes": len(blob), "filename": f.filename or ""},
                      decision=report.get("level"))
     return jsonify(report)
+
+
+@bp.get("/api/profile/reminders")
+def api_reminders_get():
+    uid = int(g._auth_user["id"])
+    return jsonify({"reminders": reminders.get_items(uid),
+                    "mail_ready": mail.is_enabled(),
+                    "max_items": reminders._max_items()})
+
+
+@bp.post("/api/profile/reminders")
+def api_reminders_set():
+    uid = int(g._auth_user["id"])
+    d = request.get_json(force=True) or {}
+    try:
+        items = reminders.save_items(uid, d.get("reminders") or [])
+    except ValueError as e:
+        return _fail(str(e), 400)
+    return jsonify({"ok": True, "reminders": items})
+
+
+@bp.post("/api/profile/reminders/test")
+def api_reminders_test():
+    """立即发一封提醒样例，用来验证 SMTP 和摘要内容。"""
+    uid = int(g._auth_user["id"])
+    d = request.get_json(silent=True) or {}
+    if not mail.is_enabled():
+        return _fail("邮件服务尚未启用，请先在「设置 → 邮件」里配置 SMTP", 400)
+    try:
+        addr = reminders.send_test(uid, d.get("email"))
+    except ValueError as e:
+        return _fail(str(e), 400)
+    except mail.MailError as e:
+        return _fail(str(e), 400)
+    return jsonify({"ok": True, "to": addr})
 
 
 @bp.get("/api/profile/notify")

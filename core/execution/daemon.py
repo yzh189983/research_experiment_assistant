@@ -25,6 +25,8 @@ def main():
             (loops._reservation_patrol_loop, "reservation-patrol"),
             (loops._run_queue_loop, "run-queue"),
             (loops._admin_stats_loop, "admin-stats"),
+            (loops._reminder_loop, "reminders"),
+            (loops._regression_patrol_loop, "regression-patrol"),
     ):
         threading.Thread(target=target, daemon=True, name=name).start()
     executor.start()

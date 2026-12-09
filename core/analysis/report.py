@@ -55,6 +55,122 @@ def _comparability_lines(r):
     return lines
 
 
+def _metric_cell(report, name, value):
+    """E4：按指标字典给数值补小数位与单位；未登记时与原来完全一致。"""
+    mm = (report.get("metric_meta") or {}).get(str(name)) or {}
+    if value in (None, ""):
+        return "—"
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return _fmt(value)
+    decimals = int(mm.get("decimals") or 0)
+    text = ("%.%df" % num) % decimals if decimals else _fmt(value)
+    return text + (mm.get("unit") or "")
+
+
+def _human_eval(eid, uid=None):
+    try:
+        from core.social import humaneval
+        return humaneval.summary_for_experiment(eid, uid=uid)
+    except Exception:
+        return []
+
+
+def _human_eval_lines(r):
+    rows = r.get("human_eval") or []
+    if not rows:
+        return []
+    out = ["**人工评估**", "",
+           "| 任务 | 题数 | 评者 | 已完成 | ICC(2,1) | κ | 两臂胜率 |",
+           "|---|---|---|---|---|---|---|"]
+    for t in rows:
+        kappa = "、".join("%s=%.2f" % (k, v) for k, v in
+                         (t.get("kappas") or {}).items()) or "—"
+        icc = t.get("icc")
+        icc_text = "%.2f" % icc if isinstance(icc, (int, float)) else "—"
+        win = (t.get("win_rate") or {}).get("winner")
+        win_text = {"A": "A 更好", "B": "B 更好", "tie": "持平"}.get(win, "—")
+        out.append("| %s | %s | %s | %s/%s | %s | %s | %s |" % (
+            _fmt(t.get("title")), _fmt(t.get("item_count")),
+            _fmt(t.get("rater_count")), _fmt(t.get("completed")),
+            _fmt(t.get("expected")), icc_text, kappa, win_text))
+    out.append("")
+    detail = [(t.get("title"), a) for t in rows for a in (t.get("ratings") or [])
+              if a.get("status") == "done"][:60]
+    if detail:
+        out += ["**评分明细**", "",
+                "| 任务 | 评者 | 题 | 臂 | 分数 | 备注 |", "|---|---|---|---|---|---|"]
+        for title, a in detail:
+            out.append("| %s | %s | #%s | %s | %s | %s |" % (
+                _fmt(title), _fmt(a.get("rater")), _fmt(a.get("item_id")),
+                _fmt(a.get("arm") or "—"),
+                _fmt(json.dumps(a.get("scores") or {}, ensure_ascii=False)),
+                _fmt(a.get("comment"))))
+        out.append("")
+    return out
+
+
+def _docx_human_eval(doc, r):
+    he = r.get("human_eval") or []
+    if not he:
+        return
+    doc.add_paragraph("人工评估：")
+    t_he = doc.add_table(rows=1, cols=7)
+    _docx_borders(t_he)
+    for i, h in enumerate(("任务", "题数", "评者", "已完成", "ICC(2,1)", "κ",
+                            "两臂胜率")):
+        t_he.rows[0].cells[i].text = h
+    for item in he:
+        cells = t_he.add_row().cells
+        kappa = "、".join("%s=%.2f" % (k, v) for k, v in
+                         (item.get("kappas") or {}).items()) or "—"
+        icc = item.get("icc")
+        cells[0].text = _fmt(item.get("title"))
+        cells[1].text = _fmt(item.get("item_count"))
+        cells[2].text = _fmt(item.get("rater_count"))
+        cells[3].text = "%s/%s" % (_fmt(item.get("completed")),
+                                   _fmt(item.get("expected")))
+        cells[4].text = ("%.2f" % icc) if isinstance(icc, (int, float)) else "—"
+        cells[5].text = kappa
+        cells[6].text = {"A": "A 更好", "B": "B 更好", "tie": "持平"}.get(
+            (item.get("win_rate") or {}).get("winner"), "—")
+    detail = [(it.get("title"), a) for it in he for a in (it.get("ratings") or [])
+              if a.get("status") == "done"][:60]
+    if detail:
+        doc.add_paragraph("评分明细：")
+        t_d = doc.add_table(rows=1, cols=6)
+        _docx_borders(t_d)
+        for i, h in enumerate(("任务", "评者", "题", "臂", "分数", "备注")):
+            t_d.rows[0].cells[i].text = h
+        for title, a in detail:
+            cells = t_d.add_row().cells
+            cells[0].text = _fmt(title)
+            cells[1].text = _fmt(a.get("rater"))
+            cells[2].text = "#%s" % _fmt(a.get("item_id"))
+            cells[3].text = _fmt(a.get("arm") or "—")
+            cells[4].text = json.dumps(a.get("scores") or {}, ensure_ascii=False)
+            cells[5].text = _fmt(a.get("comment"))
+
+
+def _data_check(dataset_json):
+    """G2：报告里的数据检查摘要；异常时降级为空，不影响报告生成。"""
+    try:
+        from core.integration import data_manifest
+        return data_manifest.report_section(dataset_json)
+    except Exception:
+        return []
+
+
+def _experiment_refs(eid):
+    """G3：实验关联文献；异常时降级为空，不影响报告生成。"""
+    try:
+        from core.analysis import refs as refs_mod
+        return refs_mod.experiment_refs(eid)
+    except Exception:
+        return []
+
+
 def build(eid, limit_audits=200):
     """构建完整报告数据字典（调用方已校验归属）。"""
     # 归属校验由调用方负责（见 docstring），这里直接取，
@@ -74,7 +190,7 @@ def build(eid, limit_audits=200):
     usage = db.usage_summary(eid)
     env = _load(latest.get("env_json"), {}) if latest else {}
     # A2：只把彼此可比的 run 放进统计表，其余在「可比性声明」里说明为什么被排除
-    from core.analysis import comparability
+    from core.analysis import comparability, metric_defs
     finished = [r for r in runs if r.get("status") == "finished"]
     split = comparability.split_comparable(
         finished, grid_whitelist=db.batch_param_keys([r["id"] for r in finished]))
@@ -104,6 +220,10 @@ def build(eid, limit_audits=200):
         "ai_outputs": db.list_ai_outputs(experiment_id=eid, limit=80),
         # F1：本次运行绑定的数据版本（含指纹），报告里要能一眼看出「用的哪版数据」
         "datasets": _load((latest or {}).get("dataset_json"), []),
+        # G2：本次数据版本的重叠 / 泄漏检查结果（只汇总已生成清单的版本）
+        "data_check": _data_check((latest or {}).get("dataset_json")),
+        # G3：实验关联的参考文献（只列被引用的）
+        "refs": _experiment_refs(eid),
         # F14：GPU 成本（按主机单价 × 时长 × 卡数）
         "cost": _experiment_cost(eid),
         "code_sha": (latest or {}).get("git_sha") or "",
@@ -111,6 +231,14 @@ def build(eid, limit_audits=200):
         "group_stats": _load((latest or {}).get("stats_json"), {}),
         # R1：好友签署过的同行复核（只取 done，撤销/过期的都不进报告）
         "peer_reviews": _peer_reviews(eid),
+        # E3：人工评估（盲评任务、评分表与一致性数字）
+        "human_eval": _human_eval(eid, uid=exp.get("user_id")),
+        # E4：指标字典（单位 / 方向 / 小数位），报告里的数字按这套口径渲染
+        "metric_meta": metric_defs.meta(
+            exp.get("project_id") or 0,
+            [m.get("name") for m in ((summary or {}).get("metrics_stats") or [])
+             if m.get("name")],
+            experiment_id=eid),
     }
 
 
@@ -173,6 +301,14 @@ def _fmt(v):
     if v is None or v == "":
         return "—"
     return str(v)
+
+
+def _refs_markdown(items):
+    try:
+        from core.analysis import refs as refs_mod
+        return refs_mod.markdown_section(items)
+    except Exception:
+        return [], []
 
 
 def markdown(r):
@@ -238,6 +374,7 @@ def markdown(r):
     out += ["## 四、实验结果", ""]
     if r.get("summary") is None:
         out += ["本次运行尚未生成结论。", ""]
+        out += _human_eval_lines(r)
     else:
         if s.get("hypothesis_results"):
             out += ["**假设检验**"]
@@ -255,8 +392,11 @@ def markdown(r):
             out += ["**指标汇总**", "", "| 指标 | 点数 | 起始 | 结束 | 最优 |", "|---|---|---|---|---|"]
             for m in stats:
                 out.append(f"| {_fmt(m.get('name'))} | {_fmt(m.get('points'))} | "
-                           f"{_fmt(m.get('first'))} | {_fmt(m.get('last'))} | {_fmt(m.get('best'))} |")
+                           f"{_metric_cell(r, m.get('name'), m.get('first'))} | "
+                           f"{_metric_cell(r, m.get('name'), m.get('last'))} | "
+                           f"{_metric_cell(r, m.get('name'), m.get('best'))} |")
             out.append("")
+        out += _human_eval_lines(r)
         if s.get("paper_paragraph"):
             out += ["## 五、论文结果段落", "", s["paper_paragraph"], ""]
 
@@ -274,6 +414,21 @@ def markdown(r):
                        f"{_fmt(d.get('hash')) or '—'} | {_fmt(d.get('url')) or '—'} |")
     else:
         out += ["- 数据集：本次运行未绑定数据版本"]
+    dc = r.get("data_check") or []
+    if dc:
+        out += ["", "**数据检查（重叠 / 泄漏）**"]
+        for x in dc:
+            if x.get("external"):
+                out.append(f"- {_fmt(x.get('name'))}：外部 URL，未检查重叠 / 泄漏")
+            elif not x.get("checked"):
+                out.append(f"- {_fmt(x.get('name'))}：未生成文件清单，未检查")
+            else:
+                out.append(f"- {_fmt(x.get('name'))}：{x.get('file_count', 0)} 个文件，"
+                           f"跨 split 重复 {float(x.get('cross_split_ratio') or 0) * 100:.1f}%"
+                           f"（{x.get('cross_split_count', 0)} 组）"
+                           + (f"；{x.get('note')}" if x.get("note") else ""))
+                for p in (x.get("paths") or [])[:6]:
+                    out.append(f"  - 重复文件：{p}")
     out.append("")
 
     # F5：组间统计对比（多重比较已校正）
@@ -381,6 +536,8 @@ def markdown(r):
                     f"  - 签名：{p['signature'][:16]}…（站内防篡改指纹，非第三方公证）", ""]
         out += ["复核意见在原记录签署后不可修改；如需新意见，应再发起一轮复核。", ""]
 
+    ref_lines, _keys = _refs_markdown(r.get("refs") or [])
+    out += ref_lines
     out += ["## 十、实验过程摘要（审计轨迹）", "", process_summary(r.get("audits")), ""]
     return "\n".join(out)
 
@@ -468,10 +625,13 @@ def docx_bytes(r):
             for m in stats:
                 cells = t.add_row().cells
                 for i, key in enumerate(("name", "points", "first", "last", "best")):
-                    cells[i].text = _fmt(m.get(key))
+                    cells[i].text = _fmt(m.get(key)) if key in ("name", "points") \
+                        else _metric_cell(r, m.get("name"), m.get(key))
         if s.get("paper_paragraph"):
             doc.add_heading("五、论文结果段落", level=1)
             doc.add_paragraph(s["paper_paragraph"])
+
+    _docx_human_eval(doc, r)
 
     # A2：可比性声明（Word 版与 Markdown 同源）
     for line in _comparability_lines(r):
@@ -495,6 +655,19 @@ def docx_bytes(r):
                 cells[i].text = _fmt(d.get(key)) or "—"
     else:
         doc.add_paragraph("数据集：本次运行未绑定数据版本", style="List Bullet")
+    dc = r.get("data_check") or []
+    if dc:
+        doc.add_paragraph("数据检查（重叠 / 泄漏）：")
+        for x in dc:
+            if x.get("external") or not x.get("checked"):
+                doc.add_paragraph(f"{x.get('name')}：未检查（"
+                                  + ("外部 URL" if x.get("external") else "未生成文件清单") + "）",
+                                  style="List Bullet")
+                continue
+            doc.add_paragraph(
+                f"{x.get('name')}：{x.get('file_count', 0)} 个文件，跨 split 重复 "
+                f"{float(x.get('cross_split_ratio') or 0) * 100:.1f}%（{x.get('cross_split_count', 0)} 组）"
+                + (f"；{x.get('note')}" if x.get("note") else ""), style="List Bullet")
 
     # F5：组间统计对比
     gs = r.get("group_stats") or {}
@@ -568,6 +741,18 @@ def docx_bytes(r):
                 f"（{db_time(p['done_at'])}）", style="List Bullet")
             doc.add_paragraph(f"意见：{p['note']}")
             doc.add_paragraph(f"签名：{p['signature'][:16]}…（站内防篡改指纹，非第三方公证）")
+
+    refs = r.get("refs") or []
+    if refs:
+        doc.add_heading("参考文献", level=1)
+        from core.analysis import refs as refs_mod
+        for i, ref in enumerate(refs, 1):
+            authors = str(ref.get("authors") or "").strip() or "佚名"
+            tail = "，".join(x for x in (str(ref.get("venue") or "").strip(),
+                                         str(ref.get("year") or ""),
+                                         str(ref.get("doi") or "")) if x)
+            doc.add_paragraph(f"{i}. {authors}. {ref.get('title') or ''}. {tail}",
+                              style="List Bullet")
 
     doc.add_heading("十、实验过程摘要（审计轨迹）", level=1)
     for line in process_summary(r.get("audits")).splitlines():

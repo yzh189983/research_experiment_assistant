@@ -479,6 +479,9 @@ def cmd_worker(args):
 
 
 def cmd_doctor(args):
+    code = _data_checks(args)
+    if getattr(args, "data", False) or getattr(args, "json", False):
+        return code
     title("环境体检")
     _check_dependencies(fix=getattr(args, "fix", False))
     say()
@@ -510,6 +513,40 @@ def cmd_doctor(args):
                 hint(f"GPU: {info.get('gpu','').strip()[:60]}")
         else:
             err(f"{h['name']} 连接失败：{one_line(r.get('error'), 90)}")
+    return code
+
+
+def cmd_envcheck(args):
+    """E5：对「这一次实验、这一台机器」做开跑前体检。"""
+    ensure_server()
+    d = exp_or_die(args.id)
+    payload = {}
+    if getattr(args, "host", None):
+        payload["host_id"] = args.host
+    if getattr(args, "refresh", False):
+        payload["refresh"] = True
+    r = api("POST", f"/api/experiments/{d['id']}/envcheck", payload)
+    if getattr(args, "json", False):
+        say(json.dumps(r, ensure_ascii=False, indent=2))
+        return 0 if r.get("ok") else 1
+    title(f"环境体检 · #{d['id']} {one_line(d.get('title'), 40)}")
+    if not r.get("checks"):
+        err(one_line(r.get("error") or r.get("summary") or "体检未返回结果", 200))
+        return 1
+    icon = {"ok": c("✓", C.G), "warn": c("!", C.Y), "fail": c("✗", C.RE)}
+    for item in r["checks"]:
+        say(f"  {icon.get(item.get('status'), '?')} {item.get('label')}  "
+            f"{one_line(item.get('detail'), 110)}")
+        if item.get("fix") and item.get("status") != "ok":
+            say(f"      {c('修复：' + item['fix'], C.GY)}")
+    say()
+    if r.get("cached"):
+        hint("（结果来自 10 分钟内的缓存，--refresh 可重新体检）")
+    if r.get("ok"):
+        ok(r.get("summary") or "全部检查通过")
+    else:
+        err(r.get("summary") or "体检未通过")
+    return 0 if r.get("ok") else 1
 
 
 def cmd_list(args):
@@ -1178,6 +1215,491 @@ def cmd_server(args):
     hint("rekit server start / stop / restart / logs -f")
 
 
+def cmd_relocate(args):
+    """M2：把库里记录的旧数据根路径批量改到新目录。
+
+    换机器 / 换目录后跑一次。新写入的目录本来就是「相对数据根」的形式，
+    这条命令负责把历史遗留的绝对路径一次性收干净（不跑也能用，resolve_path 会兜底）。
+    """
+    import config
+    from core.storage import db as dbm
+    from core.storage import backup as backup_mod
+
+    old_root = os.path.abspath(os.path.expanduser(args.from_root)).rstrip("/")
+    new_root = os.path.abspath(os.path.expanduser(args.to_root)).rstrip("/")
+    if old_root == new_root:
+        err("--from 与 --to 相同，无需重定位")
+        return
+    title("重定位数据路径")
+    say("  旧根 %s" % old_root)
+    say("  新根 %s" % new_root)
+
+    pat = old_root + "/%"
+    rows = dbm.q("SELECT id, remote_dir, local_dir FROM runs "
+                 "WHERE remote_dir LIKE ? OR local_dir LIKE ?", (pat, pat))
+    if not rows:
+        ok("没有以旧根开头的记录，无需改动")
+        return
+
+    plan = []
+    for r in rows:
+        new_vals = {}
+        for k in ("remote_dir", "local_dir"):
+            v = r[k] or ""
+            if v.startswith(old_root + "/"):
+                nv = config.to_storage_path(new_root + v[len(old_root):])
+                if nv != v:
+                    new_vals[k] = nv
+        if new_vals:
+            plan.append((r["id"], new_vals))
+    if not plan:
+        ok("记录已是相对路径形态，无需改动")
+        return
+
+    say("  将改动 %d 条 run" % len(plan))
+    for rid, vals in plan[:5]:
+        for k, v in vals.items():
+            say("    #%s %s → %s" % (rid, k, v))
+    if len(plan) > 5:
+        say("    …… 其余 %d 条" % (len(plan) - 5))
+    if args.dry_run:
+        hint("--dry-run：未写入。去掉它才会真正改库")
+        return
+
+    # 改库前留一份文件级快照，改错可原地回滚
+    if backup_mod._backend_name() == "sqlite":
+        snap = "%s.pre-relocate-%s" % (config.DB_PATH, time.strftime("%Y%m%d-%H%M%S"))
+        try:
+            backup_mod._snapshot(config.DB_PATH, snap)
+            say("  已留快照 %s" % os.path.basename(snap))
+        except Exception as e:
+            err("快照失败，已中止：%s" % e)
+            return
+
+    for rid, vals in plan:
+        cols = ", ".join("%s=?" % k for k in vals)
+        dbm.ex("UPDATE runs SET %s WHERE id=?" % cols, list(vals.values()) + [rid])
+    ok("已更新 %d 条 run" % len(plan))
+    hint("重启服务后生效：rekit server restart")
+
+
+def _pack_passphrase(args, confirm=False):
+    """口令来源：--passphrase > REKIT_PACK_PASSWORD > 交互输入。"""
+    text = (getattr(args, "passphrase", None) or os.environ.get("REKIT_PACK_PASSWORD") or "").strip()
+    if text:
+        return text
+    import getpass
+    try:
+        text = getpass.getpass("包口令（至少 8 位）：").strip()
+        if confirm:
+            again = getpass.getpass("再输一次：").strip()
+            if text != again:
+                err("两次输入不一致")
+                return None
+    except Exception:
+        err("需要口令：用 --passphrase 或环境变量 REKIT_PACK_PASSWORD")
+        return None
+    if not text:
+        err("口令不能为空")
+        return None
+    return text
+
+
+def cmd_pack(args):
+    """M3：把整个数据根打成一个可校验的搬迁包。"""
+    from core.migrate import pack as pack_mod
+
+    title("打包数据根")
+    passphrase = None
+    if args.encrypt:
+        passphrase = _pack_passphrase(args, confirm=True)
+        if not passphrase:
+            return
+    try:
+        res = pack_mod.create_pack(
+            out_dir=args.out,
+            include_secret=not args.no_secret,
+            include_workspace=not args.no_workspace,
+            include_recordings=args.with_recordings,
+            only_user=args.only_user,
+            encrypt=args.encrypt,
+            passphrase=passphrase,
+            progress=lambda s: say("  %s…" % s),
+        )
+    except pack_mod.PackError as e:
+        err(str(e))
+        return
+
+    m = res["manifest"]
+    ok("已生成 %s" % res["path"])
+    say("  体积 %.1f MB，库结构 v%s" % (res["bytes"] / 1048576.0, m.get("schema_version")))
+    sec = m.get("secrets") or {}
+    say("  凭据 %d 条（库 %d / 全局配置 %d / 用户配置 %d）"
+        % (sec.get("total", 0), sec.get("db", 0), sec.get("global_config", 0), sec.get("user_config", 0)))
+    chk = res.get("secrets_check") or pack_mod.check_secrets()
+    if chk["failures"]:
+        hint("注意：包里就有 %d 条凭据解不开（%s），搬过去同样不可用，建议在新机器重新填写"
+             % (len(chk["failures"]), ", ".join(chk["failures"][:3])))
+    for arc, st in (m.get("dirs") or {}).items():
+        say("  %-12s %d 个文件，%.1f MB" % (arc, st["files"], st["bytes"] / 1048576.0))
+    only = m.get("only_user")
+    if only:
+        say("  只含账号 %s（uid=%s），别人的实验与文件不在包里" % (only["username"], only["id"]))
+        hint("单账号包不含全局 config.json：全局 LLM 配置需在新机器重填")
+    if res.get("encrypted"):
+        say("  已加密：传输或放网盘都安全，口令别和包放一起")
+        if res.get("weak_passphrase"):
+            hint("口令少于 8 位，建议换更长的")
+        hint("新机器：rekit unpack %s --into <空目录>（会提示输入口令）"
+             % os.path.basename(res["path"]))
+    elif m["options"].get("include_secret"):
+        hint("包内含 secret.key，等同于密码本：走加密通道传输，用完即删；"
+             "或改用 rekit pack --encrypt")
+        hint("新机器：rekit unpack %s --into <空目录>" % os.path.basename(res["path"]))
+    else:
+        hint("未含 secret.key：新机器上已保存的凭据都需要重新填写")
+        hint("新机器：rekit unpack %s --into <空目录>" % os.path.basename(res["path"]))
+
+
+def cmd_unpack(args):
+    """M3：把搬迁包落地到一个数据根（默认要求目标为空）。"""
+    import config
+    from core.migrate import pack as pack_mod
+
+    title("导入搬迁包")
+    target = os.path.abspath(os.path.expanduser(args.into)) if args.into else config.DATA_DIR
+    if os.path.abspath(target) == os.path.abspath(config.DATA_DIR) and server_alive():
+        err("服务正在运行，直接覆盖当前数据根很危险：先 rekit server stop，或换 --into 到空目录")
+        return
+    from core.migrate import packcrypt
+    passphrase = None
+    if os.path.exists(args.file) and packcrypt.is_encrypted(args.file):
+        passphrase = _pack_passphrase(args, confirm=False)
+        if not passphrase:
+            return
+    try:
+        res = pack_mod.unpack_pack(
+            args.file, into=target, dry_run=args.dry_run,
+            force=args.force, allow_no_secret=args.allow_no_secret,
+            merge=args.merge, user_rename=args.user_rename,
+            user_skip=args.user_skip, with_sessions=args.with_sessions,
+            passphrase=passphrase, set_default=not args.no_set_default)
+    except pack_mod.PackError as e:
+        err(str(e))
+        return
+
+    m = res["manifest"]
+    if res["dry_run"]:
+        say("  包内库结构 v%s，来源 %s（%s）" % (m.get("schema_version"), m.get("hostname"), m.get("created_at")))
+        if res.get("merge_plan"):
+            _print_merge_plan(res["merge_plan"], dry_run=True)
+        say("  凭据 %d 条，将落地到 %s" % ((m.get("secrets") or {}).get("total", 0), res["target"]))
+        hint("--dry-run：未写入。去掉它才会真正解包")
+        return
+
+    if res.get("merge"):
+        _print_merge_plan(res["merge"])
+        if res.get("backup"):
+            say("  并库前已备份原库：%s" % res["backup"])
+        if res.get("report_path"):
+            say("  uid 映射与跳过明细：%s" % res["report_path"])
+        sec = res.get("secrets") or {}
+        if sec.get("failures"):
+            err("凭据校验失败 %d / %d：%s" % (len(sec["failures"]), sec["total"],
+                                          ", ".join(sec["failures"][:5])))
+        ok("已并入 %s" % res["target"])
+        hint("重启服务后生效：rekit server restart")
+        return
+
+    ok("已落地到 %s" % res["target"])
+    sec = res.get("secrets") or {}
+    if sec.get("total"):
+        if sec.get("failures"):
+            err("凭据校验失败 %d / %d：%s" % (len(sec["failures"]), sec["total"],
+                                          ", ".join(sec["failures"][:5])))
+            hint("检查 secret.key 是否随包；或在新机器上重新填写 API Key")
+        else:
+            ok("凭据校验通过 %d / %d" % (sec["ok"], sec["total"]))
+    elif not m["options"].get("include_secret"):
+        hint("包内不带密钥，凭据未校验；启动后需要重新填写 API Key")
+    if res.get("boot_pointer"):
+        say("  默认数据根已指向新目录（写 %s）" % res["boot_pointer"])
+    else:
+        hint("启动时请显式指定：REKIT_DATA_DIR=%s ./rekit server start" % res["target"])
+    hint("启动：./rekit server start")
+
+
+def _print_merge_plan(plan, dry_run=False):
+    """并库预览：每个源账号的去向 + 会写入多少行 + 跳过了什么。"""
+    users = plan.get("plan") or []
+    totals = plan.get("totals") or {}
+    label = {"merge": "并入已有账号", "new": "新建账号", "skip": "跳过"}
+    say("  账号处理（共 %d 个）：" % len(users))
+    for u in users:
+        line = "    %-16s %s" % (u["username"], label.get(u["action"], u["action"]))
+        if u["action"] == "new" and u.get("target_name") != u["username"]:
+            line += " → %s" % u["target_name"]
+        if u.get("reason"):
+            line += "（%s）" % u["reason"]
+        say(line)
+    skipped = [u for u in users if u["action"] == "skip"]
+    if skipped:
+        hint("同名不同密码的账号已跳过：确认是同一人就用 --user-rename 旧名:新名 再来一次")
+    if dry_run:
+        say("  预计写入 %d 行数据" % totals.get("rows", 0))
+        return
+    rows = totals.get("rows", 0)
+    say("  已写入 %d 行数据" % rows)
+    for t, n in sorted((plan.get("tables") or {}).items()):
+        if n:
+            say("    %-24s %d 行" % (t, n))
+    conflicts = plan.get("conflicts") or []
+    if conflicts:
+        err("  %d 行因唯一约束冲突被跳过（例：%s）" % (
+            len(conflicts), conflicts[0].get("reason")))
+        hint("冲突行多半是两实例本就重复的数据（同一 IP 会话、同一成员）；不影响其余数据")
+
+
+def cmd_key(args):
+    """M4 延伸：轮换主密钥，并把库内 / 配置文件里的凭据重加密。"""
+    import config
+    from core.migrate import keyrot
+
+    title("轮换主密钥")
+    data_dir = os.path.abspath(os.path.expanduser(args.data_dir)) if args.data_dir else config.DATA_DIR
+    if (not args.dry_run and os.path.abspath(data_dir) == os.path.abspath(config.DATA_DIR)
+            and server_alive()):
+        err("服务正在运行，轮换会改库和 secret.key：先 rekit server stop")
+        return
+    try:
+        res = keyrot.rotate(new_password=args.to, data_dir=data_dir,
+                            dry_run=args.dry_run, force=args.force)
+    except keyrot.RotateError as e:
+        err(str(e))
+        return
+
+    say("  旧密钥来源：%s" % res["old_source"])
+    say("  待重加密：库内 %d 条；配置文件 %d 个（%d 条）"
+        % (res["db_rows"], res["config_files"], res["config_values"]))
+    if res["failures"]:
+        err("  %d 条解不开（例：%s）" % (len(res["failures"]), ", ".join(res["failures"][:3])))
+    if res["dry_run"]:
+        hint("--dry-run：未写入。去掉它才会真正换密钥")
+        return
+
+    ok("密钥已轮换")
+    if res["backup"]:
+        say("  旧 secret.key 备份：%s" % res["backup"])
+    say("  新密钥已写入 %s（权限 600）" % os.path.join(data_dir, "secret.key"))
+    if not args.to:
+        say("  本次生成的新主密钥：%s" % res["new_secret"])
+        hint("只显示这一次：抄到密码管理器，或直接保管 secret.key 文件")
+    v = res.get("verified") or {}
+    if v.get("ok"):
+        say("  复检：库内凭据全部可用新密钥解密")
+    else:
+        err("  复检：仍有 %d 条解不开（例：%s）" % (v.get("failed"), ", ".join(v.get("sample") or [])))
+        hint("先别删备份 secret.key，确认这些凭据是什么再处理")
+    hint("重启服务后生效；若设了 REKIT_MASTER_PASSWORD，请同步改成新值")
+
+
+def cmd_secrets(args):
+    """M4：校验凭据能否解密（不启动服务）。"""
+    import config
+    from core.migrate import pack as pack_mod
+
+    title("凭据校验")
+    data_dir = os.path.abspath(os.path.expanduser(args.data_dir)) if args.data_dir else config.DATA_DIR
+    res = pack_mod.check_secrets(data_dir)
+    if res["total"] == 0:
+        ok("没有加密凭据，无需校验")
+        return
+    if res["failures"]:
+        err("可解密 %d / %d" % (res["ok"], res["total"]))
+        for where in res["failures"][:10]:
+            say("    无法解密：%s" % where)
+        if len(res["failures"]) > 10:
+            say("    …… 其余 %d 条" % (len(res["failures"]) - 10))
+        hint("密钥不匹配：确认 secret.key 与库一起搬迁，或用 REKIT_MASTER_PASSWORD 指定原口令")
+        return
+    ok("全部可解密 %d / %d" % (res["ok"], res["total"]))
+
+
+def cmd_snapshot(args):
+    """M6：迁移快照与备份包的列举、恢复。
+
+    「升级后想退回」是真实需求，但让用户手工 mv 文件太容易出事：
+    这里固定先给当前库留一份 before-restore，再覆盖。
+    """
+    import config
+    from core.storage import db, maintenance
+
+    if args.action == "list":
+        title("快照与备份")
+        info = config.data_root_info()
+        say("  数据根 %s（%s）" % (info["data_dir"], info["source"]))
+        snaps = maintenance.list_snapshots()
+        if snaps:
+            say("  迁移前快照（保留最近 %d 份）" % maintenance.KEEP_SNAPSHOTS)
+            for s in snaps:
+                say("    %-26s v%-3s %8.1f MB  %s"
+                    % (s["name"], s["version"], s["bytes"] / 1048576.0,
+                       time.strftime("%m-%d %H:%M", time.localtime(s["mtime"]))))
+        else:
+            say("  迁移前快照：无（还没经历过结构升级）")
+        backups = maintenance.list_backups()
+        if backups:
+            say("  备份包")
+            for b in backups[:7]:
+                say("    %-26s %s %8.1f MB  %s"
+                    % (b["name"], "自动" if b["auto"] else "手工", b["bytes"] / 1048576.0,
+                       time.strftime("%m-%d %H:%M", time.localtime(b["mtime"]))))
+        else:
+            say("  备份包：无（rekit backup 可生成）")
+        hint("恢复：rekit snapshot restore <文件名>（服务需先停）")
+        return
+
+    target = args.file or ""
+    if target in ("latest", ""):
+        snaps = maintenance.list_snapshots()
+        if not snaps:
+            err("没有可恢复的迁移前快照；用 rekit backup 的包走 unpack 恢复")
+            return
+        target = snaps[0]["path"]
+    elif not os.path.isabs(target):
+        cand = os.path.join(config.DATA_DIR, target)
+        target = cand if os.path.exists(cand) else target
+    if not os.path.exists(target):
+        err("找不到快照文件：%s" % target)
+        return
+    if server_alive():
+        err("服务正在运行：先 rekit server stop，恢复完再启动（运行中换库会写坏数据）")
+        return
+
+    title("恢复快照")
+    try:
+        res = db.restore_snapshot_file(target)
+    except Exception as e:
+        err(str(e))
+        return
+    ok("已恢复到 %s（库结构 v%s）" % (res["db_path"], res["version"]))
+    if res.get("before"):
+        say("  恢复前的库已留档：%s" % res["before"])
+    hint("启动服务确认数据：./rekit server start")
+
+
+def _data_checks(args):
+    """M5：数据与迁移体检（九项）。本地直读，不需要服务在跑。"""
+    import json
+    from core.migrate import doctor as doctor_mod
+
+    report = doctor_mod.run()
+    if getattr(args, "json", False):
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return report["exit_code"]
+
+    title("数据体检")
+    info = report["data_root"]
+    say("  数据根 %s（%s）" % (info["data_dir"], info["source"]))
+    say()
+    for c in report["checks"]:
+        if c["status"] == "ok":
+            ok("%s：%s" % (c["title"], c["detail"]))
+        elif c["status"] == "warn":
+            warn("%s：%s" % (c["title"], c["detail"]))
+        else:
+            err("%s：%s" % (c["title"], c["detail"]))
+        for item in c["items"][:5]:
+            say("      %s" % item)
+        if len(c["items"]) > 5:
+            say("      …… 其余 %d 项" % (len(c["items"]) - 5))
+    say()
+    say("  通过 %d / 警告 %d / 失败 %d" % (report["ok"], report["warn"], report["fail"]))
+    if report["fail"]:
+        hint("先处理失败项再搬；程序读格式：rekit doctor --json")
+    elif report["warn"]:
+        hint("警告项多半是搬迁漏文件或旧路径，可先 rekit relocate / assets prune")
+    else:
+        hint("一切正常：rekit pack 打包带走，rekit unpack 落地")
+    return report["exit_code"]
+
+
+def cmd_reindex(args):
+    """M9：重建文档索引、GPU 日聚合与头像标记。"""
+    from core.migrate import reindex as reindex_mod
+
+    title("重建派生数据")
+    try:
+        res = reindex_mod.run(fix_avatars=args.fix_avatars)
+    except Exception as e:
+        err(str(e))
+        return 1
+    for step in res["steps"]:
+        line = "%s：%s" % (step["title"], step["detail"])
+        if step["status"] == "ok":
+            ok(line)
+        elif step["status"] == "skip":
+            say("  - " + line)
+        elif step["status"] == "warn":
+            warn(line)
+        else:
+            err(line)
+    if res["failed"]:
+        hint("失败项多为 FTS5 不可用或表缺失；搜索会自动回退 LIKE，不影响使用")
+        return 1
+    hint("索引已是最新，无需重启服务")
+    return 0
+
+
+def cmd_assets(args):
+    """M8：产物清单核对与孤儿清理。"""
+    from core.migrate import assets as assets_mod
+
+    title("文件资产核对")
+    res = assets_mod.verify()
+    say("  本机 run %d 个，库内产物 %d 条（远端 %d 条不参与核对）"
+        % (res["local_runs"], res["artifacts"], res["remote_artifacts"]))
+
+    missing, orphans = res["missing"], res["orphans"]
+    if missing:
+        err("库有文件无：%d 项" % len(missing))
+        for m in missing[:10]:
+            say("    run #%-4s %s" % (m["run_id"], m["expected"]))
+        if len(missing) > 10:
+            say("    …… 其余 %d 项" % (len(missing) - 10))
+    else:
+        ok("库有文件无：0")
+
+    if orphans:
+        total = sum(o["bytes"] for o in orphans)
+        say("  文件有库无：%d 项，共 %.1f MB" % (len(orphans), total / 1048576.0))
+        for o in orphans[:5]:
+            say("    %s（%.1f KB）" % (o["path"], o["bytes"] / 1024.0))
+        if len(orphans) > 5:
+            say("    …… 其余 %d 项" % (len(orphans) - 5))
+    else:
+        ok("文件有库无：0")
+
+    if args.action == "prune":
+        if not args.orphans:
+            hint("prune 只清理「文件有库无」，需显式加 --orphans 确认")
+            return
+        if not orphans:
+            hint("没有可清理的孤儿文件")
+            return
+        r = assets_mod.prune_orphans(orphans, dry_run=args.dry_run)
+        if args.dry_run:
+            hint("--dry-run：将删除 %d 项、释放 %.1f MB；去掉 --dry-run 才真删"
+                 % (len(r["removed"]), r["bytes"] / 1048576.0))
+        else:
+            ok("已删除 %d 项，释放 %.1f MB" % (len(r["removed"]), r["bytes"] / 1048576.0))
+        return
+    if missing:
+        hint("搬迁漏文件可用 rekit pack 重打一份，别手工补")
+    if orphans:
+        hint("预览清理：rekit assets prune --orphans --dry-run")
+
+
 def cmd_backup(args):
     """E1：把 data/app.db + secret.key 打成一个可校验的 zip。"""
     from core.storage import backup as backup_mod
@@ -1455,9 +1977,18 @@ def build_parser():
     sp.add_argument("username", help="账号名")
     sp.set_defaults(fn=cmd_totp_reset)
 
-    sp = sub.add_parser("doctor", help="体检：依赖、服务、大模型、服务器")
+    sp = sub.add_parser("doctor", help="体检：数据与迁移 / 依赖 / 服务 / 大模型 / 服务器")
     sp.add_argument("--fix", action="store_true", help="自动安装缺失的 Python 依赖")
+    sp.add_argument("--data", action="store_true", help="只做数据与迁移体检（不需要服务在跑）")
+    sp.add_argument("--json", action="store_true", help="数据体检结果输出 JSON")
     sp.set_defaults(fn=cmd_doctor)
+
+    sp = sub.add_parser("envcheck", help="开跑前环境体检：依赖 / 磁盘 / 显存 / 数据路径")
+    sp.add_argument("id", type=int, help="实验 id")
+    sp.add_argument("--host", type=int, default=None, help="指定主机 id（默认按实验设置）")
+    sp.add_argument("--refresh", action="store_true", help="忽略 10 分钟缓存重新体检")
+    sp.add_argument("--json", action="store_true", help="输出 JSON")
+    sp.set_defaults(fn=cmd_envcheck)
 
     sp = sub.add_parser("worker", help="独立执行器：只跑 pending 队列（REKIT_ROLE=worker）")
     sp.add_argument("--poll", type=float, default=5.0, help="轮询间隔秒（默认 5）")
@@ -1558,6 +2089,73 @@ def build_parser():
     sl.add_argument("-f", "--follow", action="store_true")
     sl.set_defaults(fn=cmd_server)
 
+    sp = sub.add_parser("relocate", help="把库里的旧数据根路径改到新目录")
+    sp.add_argument("--from", dest="from_root", required=True,
+                    help="旧数据根，如 /Users/x/项目/data")
+    sp.add_argument("--to", dest="to_root", required=True,
+                    help="新数据根，如 /Volumes/SSD/rekit-data")
+    sp.add_argument("--dry-run", action="store_true", help="只列将改动的记录，不写库")
+    sp.set_defaults(fn=cmd_relocate)
+
+    sp = sub.add_parser("pack", help="把整个数据根打成搬迁包（库 + 密钥 + 文件）")
+    sp.add_argument("--out", help="输出目录（默认 <数据根>/backups）")
+    sp.add_argument("--no-secret", action="store_true", help="不打包 secret.key（恢复后凭据不可用）")
+    sp.add_argument("--no-workspace", action="store_true", help="不含 workspace/ 与 local-runs/（轻量包）")
+    sp.add_argument("--with-recordings", action="store_true", help="包含终端录像（默认排除）")
+    sp.add_argument("--only-user", dest="only_user", metavar="用户名|uid",
+                    help="只导出某个账号的数据（别人的实验/文件不进包）")
+    sp.add_argument("--encrypt", action="store_true", help="用口令加密成 .rekitpack.enc")
+    sp.add_argument("--passphrase", help="加密口令（默认读 REKIT_PACK_PASSWORD 或交互输入）")
+    sp.set_defaults(fn=cmd_pack)
+
+    sp = sub.add_parser("unpack", help="导入搬迁包")
+    sp.add_argument("file", help=".rekitpack 文件")
+    sp.add_argument("--into", help="落地目录（默认当前数据根；推荐先落地到空目录再切换）")
+    sp.add_argument("--force", action="store_true", help="目标非空时覆盖（会先备份现有库）")
+    sp.add_argument("--dry-run", action="store_true", help="只校验并列出内容，不写入")
+    sp.add_argument("--allow-no-secret", dest="allow_no_secret", action="store_true",
+                    help="包内无密钥也硬落地（凭据将全部不可用）")
+    sp.add_argument("--merge", action="store_true",
+                    help="并库到已有实例（按用户名归并，数据 id 重新分配）")
+    sp.add_argument("--user-rename", dest="user_rename", action="append", metavar="旧名:新名",
+                    help="同名不同密码时给源账号改名，可重复")
+    sp.add_argument("--user-skip", dest="user_skip", action="append", metavar="用户名",
+                    help="不导入某个账号，可重复")
+    sp.add_argument("--with-sessions", dest="with_sessions", action="store_true",
+                    help="同时迁移登录设备（默认不迁，换机后重新登录更安全）")
+    sp.add_argument("--passphrase", help="加密包口令（默认读 REKIT_PACK_PASSWORD 或交互输入）")
+    sp.add_argument("--no-set-default", dest="no_set_default", action="store_true",
+                    help="不把默认数据根切到新目录（临时试跑时用）")
+    sp.set_defaults(fn=cmd_unpack)
+
+    sp = sub.add_parser("key", help="主密钥轮换：rekit key rotate")
+    sp.add_argument("action", choices=["rotate"], help="rotate：换密钥并重加密")
+    sp.add_argument("--to", help="新主密钥（默认随机生成并打印一次）")
+    sp.add_argument("--data-dir", dest="data_dir", help="目标数据根（默认当前数据根）")
+    sp.add_argument("--dry-run", action="store_true", help="只统计，不改库、不改密钥")
+    sp.add_argument("--force", action="store_true", help="有解不开的凭据也继续（不推荐）")
+    sp.set_defaults(fn=cmd_key)
+
+    sp = sub.add_parser("secrets", help="校验凭据能否解密（M4）")
+    sp.add_argument("--data-dir", dest="data_dir", help="要校验的数据根（默认当前数据根）")
+    sp.set_defaults(fn=cmd_secrets)
+
+    sp = sub.add_parser("snapshot", help="迁移快照与备份：list / restore")
+    sp.add_argument("action", choices=["list", "restore"], help="list 列表，restore 恢复")
+    sp.add_argument("file", nargs="?", help="快照文件名或绝对路径；restore 省略则用最近一份")
+    sp.set_defaults(fn=cmd_snapshot)
+
+    sp = sub.add_parser("reindex", help="重建派生数据：搜索索引 / GPU 日聚合 / 头像（M9）")
+    sp.add_argument("--fix-avatars", dest="fix_avatars", action="store_true",
+                    help="头像文件丢失时清掉库里的标记，回落到默认头像")
+    sp.set_defaults(fn=cmd_reindex)
+
+    sp = sub.add_parser("assets", help="产物清单核对与孤儿清理（M8）")
+    sp.add_argument("action", choices=["verify", "prune"], help="verify 核对，prune 清理孤儿")
+    sp.add_argument("--orphans", action="store_true", help="prune 时确认只删「文件有库无」")
+    sp.add_argument("--dry-run", action="store_true", help="只统计不删除")
+    sp.set_defaults(fn=cmd_assets)
+
     sp = sub.add_parser("backup", help="备份数据库与密钥")
     sp.add_argument("--out", help="输出目录，默认 data/backups")
     sp.add_argument("--no-secret", action="store_true",
@@ -1609,8 +2207,8 @@ def main(argv=None):
         return 0
 
     try:
-        args.fn(args)
-        return 0
+        code = args.fn(args)
+        return int(code or 0)
     except CliError as e:
         say()
         err(str(e))
@@ -1619,6 +2217,15 @@ def main(argv=None):
         say("")
         hint("已中断")
         return 130
+    except Exception as e:
+        # M6：库比程序新时，任何触碰库的命令都要给出「换程序或恢复快照」，
+        # 而不是一句 sqlite3.OperationalError: no such column。
+        from core.storage import migrations as _migrations
+        if isinstance(e, _migrations.SchemaTooNew):
+            say()
+            err(str(e))
+            return 1
+        raise
 
 
 if __name__ == "__main__":

@@ -54,9 +54,60 @@
       支撑项目 owner 的 /api/projects/<pid>/audit。
 - v23：实验台账（第十三版 N1/N5）—— experiment_hypotheses 假设表；
       run_batches.steps_json/kind（步骤流水线）；run_queue.batch_id/step_index。
+- v24：从 idea 到代码的流程 —— experiments.download_source（HF / HF 镜像 / 魔搭）
+      与 remote_subdir（代码在服务器上的父目录）；experiment_drafts 创建草稿表。
+- v25：项目任务清单 —— project_tasks（实验 / 负责人 / 预计完成 / 实际完成）。
+- v26：实验能力扩展（第十八版）—— runs.source/external_id/external_json（外部导入）、
+      hosts.scheduler（Slurm）、regression_watches（回归看护）、metric_defs（指标字典）、
+      eval_tasks / eval_items / eval_assignments / eval_ratings（人工评估与盲评）。
+- v27：自适应参数搜索（第十九版 G1）—— run_batches.space_json/objective_json/
+      pruner_json/max_trials/seed/best_trial_id/stop_reason + hpo_trials 表。
+- v28：数据重叠与泄漏检查（第十九版 G2）—— dataset_files 文件级清单、
+      project_datasets.manifest_at/manifest_meta_json、projects.dataset_strict。
+- v29：文献卡片与引用闭环（第十九版 G3）—— refs 文献表 + experiment_refs 关联表。
+- v30：实验迭代器（第十九版 G4）—— iteration_plans 迭代计划 + iteration_rounds
+      逐轮建议 / 决定 / 审计。
+- v31：队列优先级与时间窗（第十九版 G6）—— run_queue.priority/not_before/
+      deadline/window_json，排序改按优先级。
 """
 
-CURRENT_VERSION = 23
+CURRENT_VERSION = 31
+
+
+class SchemaTooNew(RuntimeError):
+    """库结构版本高于当前程序：多半是升级后又回退了程序（坑 7）。
+
+    这是**唯一**必须拒绝启动的情况：高版本库里可能有当前代码不认识的列，
+    冒然执行 `CREATE TABLE IF NOT EXISTS` 之外的逻辑会把库写成半新半旧。
+    消息里直接给恢复路径，不让人去翻文档。
+    """
+
+    def __init__(self, db_version, code_version):
+        self.db_version = int(db_version)
+        self.code_version = int(code_version)
+        super().__init__(self._describe())
+
+    def _describe(self):
+        snaps, backups = [], []
+        try:
+            # 延迟导入：maintenance 依赖本模块，顶层互相 import 会成环
+            from core.storage import maintenance
+            snaps = maintenance.list_snapshots()
+            backups = maintenance.list_backups()
+        except Exception:
+            pass
+        lines = ["库结构 v%d 高于当前程序 v%d（可能升级后又回退了版本）。"
+                 % (self.db_version, self.code_version),
+                 "请用 v%d 的程序启动，或从升级前快照恢复：" % self.db_version]
+        if snaps:
+            lines.append("  最近的迁移前快照：%s" % snaps[0]["path"])
+            lines.append("  恢复：rekit snapshot restore %s" % snaps[0]["name"])
+        elif backups:
+            lines.append("  最近的备份包：%s" % backups[0]["path"])
+            lines.append("  恢复：rekit unpack %s --into <空目录>" % backups[0]["name"])
+        else:
+            lines.append("  没有可用的快照或备份：请换回能识别 v%d 的程序版本" % self.db_version)
+        return "\n".join(lines)
 
 
 def version_of(conn):

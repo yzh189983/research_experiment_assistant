@@ -16,13 +16,117 @@ import secrets
 from core import crypto
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(BASE_DIR, "data")
+
+
+def _peek_data_root():
+    """两阶段定根：config.json 自己也在 data/ 里，所以先按「环境变量 → 引导目录」
+    找到它，再读里面的 data_dir。
+
+    优先级：REKIT_DATA_DIR 环境变量 > 引导目录 data/config.json 的 data_dir > 默认 data/。
+    返回 (数据根绝对路径, 来源说明)；来源只用于启动日志与 doctor 展示。
+    """
+    env_root = (os.environ.get("REKIT_DATA_DIR") or "").strip()
+    if env_root:
+        return os.path.abspath(os.path.expanduser(env_root)), "环境变量 REKIT_DATA_DIR"
+    boot_root = os.path.join(BASE_DIR, "data")
+    cfg_path = os.path.join(boot_root, "config.json")
+    if os.path.exists(cfg_path):
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                configured = (json.load(f) or {}).get("data_dir")
+        except Exception:
+            configured = None
+        if configured:
+            return os.path.abspath(os.path.expanduser(str(configured))), "配置文件"
+    return os.path.abspath(boot_root), "默认目录"
+
+
+def set_data_dir(path):
+    """把数据根与全部派生路径一起切到 path（测试隔离、内部工具用）。
+
+    新增目录常量时**必须**同步这里：漏一个，测试就会写到真实 data/ 下。
+    """
+    global DATA_DIR, WORKSPACE_DIR, LOCAL_RUNS_DIR, DB_PATH, CONFIG_FILE
+    global USERS_DIR, AVATAR_DIR, DM_UPLOAD_DIR, CERTS_DIR
+    global RECORDINGS_DIR, BACKUP_DIR, SECRET_KEY_FILE
+    DATA_DIR = os.path.abspath(path)
+    WORKSPACE_DIR = os.path.join(DATA_DIR, "workspace")
+    LOCAL_RUNS_DIR = os.path.join(DATA_DIR, "local-runs")
+    DB_PATH = os.path.join(DATA_DIR, "app.db")
+    CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
+    USERS_DIR = os.path.join(DATA_DIR, "users")
+    AVATAR_DIR = os.path.join(DATA_DIR, "avatars")
+    DM_UPLOAD_DIR = os.path.join(DATA_DIR, "dm_uploads")
+    CERTS_DIR = os.path.join(DATA_DIR, "certs")
+    RECORDINGS_DIR = os.path.join(DATA_DIR, "recordings")
+    BACKUP_DIR = os.path.join(DATA_DIR, "backups")
+    SECRET_KEY_FILE = os.path.join(DATA_DIR, "secret.key")
+    return DATA_DIR
+
+
+DATA_DIR, DATA_ROOT_SOURCE = _peek_data_root()
 WORKSPACE_DIR = os.path.join(DATA_DIR, "workspace")   # 每个实验的本地代码目录
+LOCAL_RUNS_DIR = os.path.join(DATA_DIR, "local-runs") # 本机执行产生的实验产物
 DB_PATH = os.path.join(DATA_DIR, "app.db")
 CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 USERS_DIR = os.path.join(DATA_DIR, "users")           # 每用户一份配置覆盖
 AVATAR_DIR = os.path.join(DATA_DIR, "avatars")        # 用户头像（实际数据，随 data/ 被忽略）
+DM_UPLOAD_DIR = os.path.join(DATA_DIR, "dm_uploads")  # 私信附件
+CERTS_DIR = os.path.join(DATA_DIR, "certs")           # 自签证书
+RECORDINGS_DIR = os.path.join(DATA_DIR, "recordings") # 终端录像
+BACKUP_DIR = os.path.join(DATA_DIR, "backups")        # 备份包与搬迁包
 SECRET_KEY_FILE = os.path.join(DATA_DIR, "secret.key")
+
+
+def data_root_info():
+    """给 CLI / doctor / 设置页用：当前数据根与它的来源。"""
+    return {"data_dir": DATA_DIR, "source": DATA_ROOT_SOURCE, "base_dir": BASE_DIR}
+
+
+def to_storage_path(path):
+    """本地绝对路径 → 「相对数据根」的存储形式（用 / 分隔）。
+
+    只相对化落在数据根下的路径；远端主机路径（如 /root/rk/exp_1）不是本机文件，
+    原样返回——否则 SSH 任务的 remote_dir 会被改坏。空值原样返回。
+    """
+    if not path:
+        return path
+    raw = str(path)
+    norm = raw.replace("\\", "/")
+    root = DATA_DIR.replace("\\", "/").rstrip("/")
+    if norm == root:
+        return "."
+    if norm.startswith(root + "/"):
+        return norm[len(root) + 1:].strip("/")
+    return raw
+
+
+def resolve_path(value):
+    """存储形式 → 本机可用路径（to_storage_path 的逆运算）。
+
+    三类输入都认：
+      1. 相对路径（新写入的形态）        → 拼上当前数据根；
+      2. 已在数据根下的绝对路径          → 原样；
+      3. 旧机器留下的绝对路径            → 按已知目录标记截断后重拼（迁移后不跑 relocate 也能用）。
+    认不出来的（多半是远端主机路径）原样返回，由 doctor 列为提示，绝不猜。
+    """
+    if not value:
+        return value
+    raw = str(value)
+    norm = raw.replace("\\", "/")
+    if not os.path.isabs(norm):
+        return os.path.join(DATA_DIR, *[p for p in norm.split("/") if p])
+    root = DATA_DIR.replace("\\", "/").rstrip("/")
+    if norm == root or norm.startswith(root + "/"):
+        return os.path.normpath(raw)
+    # 旧机器留下的形如 /Users/x/项目/data/local-runs/... 的绝对路径：
+    # 从 /data/ 之后截断再拼回当前根，只接受本系统确实会写的那两个子目录。
+    for marker in ("/data/",):
+        if marker in norm:
+            tail = norm.split(marker, 1)[1]
+            if tail.startswith(("local-runs/", "workspace/")):
+                return os.path.join(DATA_DIR, *[p for p in tail.split("/") if p])
+    return raw
 
 DEFAULTS = {
     "llm": {
@@ -31,6 +135,7 @@ DEFAULTS = {
         "base_url": "https://open.bigmodel.cn/api/paas/v4",
         "api_key": "",
         "model": "glm-4-plus",
+        "enabled_models": [],       # 该地址下勾选「可用」的模型（设置页拉取 /models 后勾选）
         "temperature": 0.35,
         "timeout": 240,
         "fallback_models": [],      # 主模型失败时的备用模型列表
@@ -38,6 +143,9 @@ DEFAULTS = {
         "retry_base_sec": 1.0,      # 退避基数（1s, 2s, 4s…）
         "stream": False,            # 是否流式输出（前端逐字显示时开启）
         "circuit_break_after": 5,   # 连续失败 N 次熔断，避免烧 token
+        # 生成代码的单次输出上限：带思考链的推理模型（如 deepseek-v4 / reasoner 系列）
+        # 会把 token 大量花在 reasoning_content 上，8000 常常写不出一个字符的正式内容
+        "code_max_tokens": 32000,
     },
     "kaka": {
         # 卡卡智能体专用模型；留空的字段自动跟随主 LLM，方便单独换模型而不改全局
@@ -118,8 +226,29 @@ DEFAULTS = {
     "notify": {
         "enabled": False,           # 通知总开关
         "webhook_url": "",          # Webhook 地址（企业微信/钉钉/自定义）
-        "events": ["finished", "failed", "criteria_failed"],  # 触发事件
+        "events": ["finished", "failed", "criteria_failed", "regression"],  # 触发事件
         "quiet_hours": "",          # 免打扰时段，如 "22:00-08:00"
+    },
+    "cloud_docs": {
+        # 实验报告一键发布到在线文档（飞书 / 腾讯文档 / 企业微信 / 钉钉）。
+        # 凭据按用户隔离；secret 字段由本文件统一加密后写 data/users/<uid>/config.json。
+        "feishu": {"enabled": False, "app_id": "", "app_secret": "",
+                   "folder_token": "", "api_base": "https://open.feishu.cn/open-apis"},
+        "tencent": {"enabled": False, "client_id": "", "client_secret": "",
+                    "access_token": "", "refresh_token": "", "open_id": "",
+                    "folder_id": "", "api_base": "https://docs.qq.com"},
+        "wecom": {"enabled": False, "corp_id": "", "corp_secret": "", "doc_type": 3,
+                  "api_base": "https://qyapi.weixin.qq.com"},
+        "dingtalk": {"enabled": False, "app_key": "", "app_secret": "",
+                     "workspace_id": "", "operator_id": "", "doc_type": "doc",
+                     "data_type": "markdown", "api_base": "https://api.dingtalk.com"},
+    },
+    "reminders": {
+        # 定时邮件提醒：按用户设置的频率，把实验进展摘要发到邮箱。
+        "enabled": True,            # 后台巡检总开关
+        "poll_seconds": 30,         # 巡检间隔（秒）
+        "grace_minutes": 180,       # 到点后多少分钟内仍补发（错过就不打扰）
+        "max_items": 10,            # 每个用户最多保存几条提醒
     },
     "storage": {
         # 数据后端：sqlite（默认，data/app.db）| postgresql | mysql
@@ -143,6 +272,16 @@ DEFAULTS = {
         # E5：回收站保留天数，到期由后台线程物理清理。
         "keep_days": 30,
     },
+}
+
+
+# 云文档各平台的敏感字段（设置页回显时掩码、落盘时加密）。
+# 与 core/integration/cloud_docs.py 的凭据字段一一对应；新增平台时同步两处即可。
+CLOUD_DOC_SECRET_FIELDS = {
+    "feishu": ("app_secret",),
+    "tencent": ("access_token", "refresh_token", "client_secret"),
+    "wecom": ("corp_secret",),
+    "dingtalk": ("app_secret",),
 }
 
 
@@ -218,6 +357,7 @@ def ensure_dirs():
         # （某些沙箱/打包环境下 makedirs 即使 exist_ok 也会被拦截报错）
         if not os.path.isdir(d):
             os.makedirs(d, exist_ok=True)
+    _sync_data_root_pointer()
 
 
 def _read_json(path):
@@ -228,6 +368,29 @@ def _read_json(path):
         except Exception:
             pass
     return {}
+
+
+def _sync_data_root_pointer():
+    """切根后把 data_dir 回写进新根的 config.json。
+
+    不回写的后果：下次启动仍只认引导目录（代码旁的 data/config.json）里的 data_dir，
+    用户一旦把旧 data/ 删掉，根就回落到默认目录——现象是「第一次好的，重启后数据不见了」。
+    只回写、不删除任何键；值已一致时直接返回，避免无谓写盘。
+    """
+    if DATA_ROOT_SOURCE != "配置文件":
+        return
+    if not os.path.isdir(DATA_DIR):
+        return
+    path = os.path.join(DATA_DIR, "config.json")
+    current = _read_json(path)
+    if current.get("data_dir") == DATA_DIR:
+        return
+    current["data_dir"] = DATA_DIR
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(current, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
 
 
 def user_config_path(uid):
@@ -247,6 +410,15 @@ def _decode_secrets(cfg):
     mail_pwd = mail.get("password")
     if mail_pwd and str(mail_pwd).startswith(crypto.PREFIX):
         mail["password"] = crypto.decrypt(mail_pwd)
+    cloud = cfg.get("cloud_docs") or {}
+    for provider, fields in CLOUD_DOC_SECRET_FIELDS.items():
+        item = cloud.get(provider)
+        if not isinstance(item, dict):
+            continue
+        for field in fields:
+            value = item.get(field)
+            if value and str(value).startswith(crypto.PREFIX):
+                item[field] = crypto.decrypt(value)
     return cfg
 
 
@@ -268,6 +440,16 @@ def _encode_secrets(patch):
         pwd = mail["password"]
         if not str(pwd).startswith(crypto.PREFIX) and "*" not in str(pwd):
             mail["password"] = crypto.encrypt(str(pwd))
+    cloud = out.get("cloud_docs")
+    if isinstance(cloud, dict):
+        for provider, fields in CLOUD_DOC_SECRET_FIELDS.items():
+            item = cloud.get(provider)
+            if not isinstance(item, dict):
+                continue
+            for field in fields:
+                value = item.get(field)
+                if value and not str(value).startswith(crypto.PREFIX) and "*" not in str(value):
+                    item[field] = crypto.encrypt(str(value))
     return out
 
 
@@ -337,6 +519,20 @@ def migrate_config_secrets():
             mail["password"] = crypto.encrypt(str(mail["password"]))
             raw["mail"] = mail
             changed = True
+        cloud = raw.get("cloud_docs") or {}
+        for provider, fields in CLOUD_DOC_SECRET_FIELDS.items():
+            item = cloud.get(provider)
+            if not isinstance(item, dict):
+                continue
+            for field in fields:
+                value = item.get(field)
+                if not value or str(value).startswith(crypto.PREFIX) or set(str(value)) == {"*"}:
+                    continue
+                item[field] = crypto.encrypt(str(value))
+                cloud[provider] = item
+                changed = True
+        if cloud:
+            raw["cloud_docs"] = cloud
         if changed:
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(raw, f, ensure_ascii=False, indent=2)

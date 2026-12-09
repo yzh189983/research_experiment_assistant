@@ -1,30 +1,122 @@
-const authSel = document.getElementById('f-auth');
+const $ = id => document.getElementById(id);
+const authSel = $('f-auth');
 authSel.onchange = () => {
   const isKey = authSel.value === 'key';
-  document.getElementById('wrap-key').style.display = isKey ? '' : 'none';
-  document.getElementById('wrap-pass').style.display = isKey ? 'none' : '';
-  document.getElementById('f-pass').placeholder = isKey ? '私钥口令（无则留空）' : '只存在本地数据库';
+  $('wrap-key').style.display = isKey ? '' : 'none';
+  $('wrap-pass').style.display = isKey ? 'none' : '';
+  $('f-pass').placeholder = isKey ? '私钥口令（无则留空）' : '留空表示不修改';
 };
 
-document.getElementById('btn-add').onclick = async () => {
+const schedulerSel = $('f-scheduler');
+if (schedulerSel) schedulerSel.onchange = () => {
+  $('wrap-slurm').style.display = schedulerSel.value === 'slurm' ? '' : 'none';
+};
+
+const btnAdd = $('btn-add');
+const btnEditCancel = $('btn-edit-cancel');
+const formTitle = $('host-form-title');
+const fHint = $('f-hint');
+const fId = $('f-id');
+
+function resetHostForm() {
+  fId.value = '';
+  formTitle.textContent = '添加服务器';
+  btnAdd.textContent = '添加服务器';
+  btnEditCancel.hidden = true;
+  fHint.textContent = '添加后点「测试连接」确认能通';
+  $('f-name').value = '';
+  $('f-host').value = '';
+  $('f-port').value = '22';
+  $('f-user').value = '';
+  $('f-pass').value = '';
+  $('f-key').value = '';
+  $('f-py').value = 'python3';
+  $('f-workdir').value = '~/research-runs';
+  $('f-gpu').value = '0';
+  $('f-price').value = '0';
+  if (schedulerSel) schedulerSel.value = 'none';
+  $('f-partition').value = '';
+  $('f-time').value = '24:00:00';
+  $('f-gres').value = '';
+  $('f-extra').value = '';
+  if (schedulerSel) schedulerSel.onchange();
+  authSel.value = 'password';
+  authSel.onchange();
+}
+
+btnEditCancel.onclick = resetHostForm;
+
+/* R6：把行内已有的配置预填回表单，保存走更新接口；密码 / 私钥留空表示不修改 */
+function editHost(id) {
+  const card = document.querySelector('.host-card[data-id="' + id + '"]');
+  if (!card) return;
+  const d = card.dataset;
+  fId.value = String(id);
+  $('f-name').value = d.name || '';
+  $('f-host').value = d.host || '';
+  $('f-port').value = d.port || '22';
+  $('f-user').value = d.user || '';
+  $('f-pass').value = '';
+  $('f-key').value = '';
+  authSel.value = d.auth === 'key' ? 'key' : 'password';
+  authSel.onchange();
+  $('f-py').value = d.py || 'python3';
+  $('f-workdir').value = d.workdir || '~/research-runs';
+  $('f-gpu').value = String(d.gpu || 0);
+  $('f-price').value = String(d.price || 0);
+  if (schedulerSel) schedulerSel.value = d.scheduler === 'slurm' ? 'slurm' : 'none';
+  let slurm = {};
+  try { slurm = JSON.parse(d.slurm || '{}') || {}; } catch (e) { slurm = {}; }
+  $('f-partition').value = slurm.partition || '';
+  $('f-time').value = slurm.time || '24:00:00';
+  $('f-gres').value = slurm.gres || '';
+  $('f-extra').value = slurm.extra || '';
+  if (schedulerSel) schedulerSel.onchange();
+  formTitle.textContent = '编辑服务器';
+  btnAdd.textContent = '保存修改';
+  btnEditCancel.hidden = false;
+  fHint.textContent = '密码 / 私钥路径留空表示不修改；保存后建议点「测试连接」';
+  const form = btnAdd.closest('.card');
+  if (form) form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  $('f-name').focus();
+}
+
+btnAdd.onclick = async () => {
+  const editing = fId.value;
   const d = {
-    name: document.getElementById('f-name').value.trim(),
-    host: document.getElementById('f-host').value.trim(),
-    port: Number(document.getElementById('f-port').value || 22),
-    username: document.getElementById('f-user').value.trim(),
+    name: $('f-name').value.trim(),
+    host: $('f-host').value.trim(),
+    port: Number($('f-port').value || 22),
+    username: $('f-user').value.trim(),
     auth_type: authSel.value,
-    password: document.getElementById('f-pass').value,
-    key_path: document.getElementById('f-key').value.trim(),
-    python_bin: document.getElementById('f-py').value.trim() || 'python3',
-    workdir: document.getElementById('f-workdir').value.trim() || '~/research-runs',
-    gpu: Number(document.getElementById('f-gpu').value),
-    gpu_price_per_hour: Number(document.getElementById('f-price').value || 0),
+    password: $('f-pass').value,
+    key_path: $('f-key').value.trim(),
+    python_bin: $('f-py').value.trim() || 'python3',
+    workdir: $('f-workdir').value.trim() || '~/research-runs',
+    gpu: Number($('f-gpu').value),
+    gpu_price_per_hour: Number($('f-price').value || 0),
+    scheduler: schedulerSel ? schedulerSel.value : 'none',
+    slurm: {
+      partition: $('f-partition').value.trim(),
+      time: $('f-time').value.trim() || '24:00:00',
+      gres: $('f-gres').value.trim(),
+      extra: $('f-extra').value.trim(),
+    },
   };
+  btnAdd.disabled = true;
   try {
-    await api('/api/hosts', { method: 'POST', body: d });
-    toast('已添加');
+    if (editing) {
+      await api('/api/hosts/' + editing, { method: 'POST', body: d });
+      toast('已保存，建议点「测试连接」确认新配置');
+    } else {
+      await api('/api/hosts', { method: 'POST', body: d });
+      toast('已添加，建议点「测试连接」确认能通');
+    }
     reloadPreservingScroll();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    btnAdd.disabled = false;
+    toast(e.message, true);
+  }
 };
 
 async function testHost(id) {

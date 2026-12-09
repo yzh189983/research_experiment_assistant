@@ -138,7 +138,14 @@ def api_friends_list():
     return jsonify({"friends": social_friends.list_friends(uid),
                     "pending": social_friends.pending_in(uid),
                     "sent": social_friends.pending_out(uid),
-                    "suggested": social_friends.suggested(uid)})
+                    "suggested": social_friends.suggested(uid),
+                    "projects": db.list_project_groups(uid)})
+
+
+@bp.get("/api/friends/projects")
+def api_friend_project_groups():
+    """好友页「项目群」：当前用户所在项目 + 每个项目最近一条讨论。"""
+    return jsonify({"items": db.list_project_groups(int(g._auth_user["id"]))})
 
 
 @bp.get("/api/friends/search")
@@ -509,15 +516,33 @@ def api_calendar_friend(uid):
 
 @bp.get("/api/notifications")
 def api_notifications():
-    """铃铛下拉：未读数 + 最近若干条。"""
+    """铃铛下拉 / 全部通知页共用：未读数 + 分页列表。
+
+    R4：新增 `offset` / `kind` / `experiment_id`，返回 `total`（当前筛选下的总数），
+    默认行为与旧版一致（最近 20 条、数组结构不变）。
+    """
     uid = g._auth_user["id"]
     try:
         limit = max(1, min(50, int(request.args.get("limit") or 20)))
     except (TypeError, ValueError):
         limit = 20
-    rows = db.list_notifications(uid=uid, limit=limit,
-                                 unread_only=request.args.get("unread") == "1")
-    return jsonify({"unread": db.unread_notification_count(uid=uid), "items": rows})
+    try:
+        offset = max(0, int(request.args.get("offset") or 0))
+    except (TypeError, ValueError):
+        offset = 0
+    unread_only = request.args.get("unread") == "1"
+    kind = (request.args.get("kind") or "").strip()
+    try:
+        experiment_id = int(request.args.get("experiment_id") or 0) or None
+    except (TypeError, ValueError):
+        experiment_id = None
+    rows = db.list_notifications(uid=uid, limit=limit, offset=offset,
+                                 unread_only=unread_only, kind=kind,
+                                 experiment_id=experiment_id)
+    return jsonify({"unread": db.unread_notification_count(uid=uid), "items": rows,
+                    "total": db.count_notifications(uid=uid, unread_only=unread_only,
+                                                    kind=kind, experiment_id=experiment_id),
+                    "offset": offset})
 
 
 @bp.get("/api/notifications/count")

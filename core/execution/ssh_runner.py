@@ -290,6 +290,7 @@ PY=".venv/bin/python"
 echo "$$" > .run.pid
 date +%s > .run.start
 export SEED=__SEED__
+__DL_ENV__
 __PARAMS__
 echo "[run] $(date '+%F %T') 启动 $PY __ENTRY__ seed=$SEED"
 "$PY" -u __ENTRY__
@@ -299,6 +300,28 @@ echo "$code" > .run.exit
 rm -f .run.pid
 exit $code
 """
+
+
+def _resolve_remote_home(client, path, is_local=False):
+    """把 ``~/x`` 展开成远端真实家目录。
+
+    paramiko 的 SFTP 不认 ``~``；而主机默认 workdir 就是 ``~/research-runs``。
+    不展开的话会真的在当前目录下建一个名为 ``~`` 的文件夹。本机执行直接
+    os.path.expanduser，远端执行时问一次 `$HOME`。
+    """
+    path = str(path or "")
+    if not (path == "~" or path.startswith("~/")):
+        return path
+    if is_local:
+        return os.path.expanduser(path)
+    try:
+        rc, out, _ = run(client, 'printf %s "$HOME"', login_shell=False)
+        home = (out or "").strip()
+        if rc == 0 and home.startswith("/"):
+            return home + ("" if path == "~" else path[1:])
+    except Exception:
+        pass
+    return path
 
 
 def launch_cmd(script, log_file):
@@ -318,6 +341,28 @@ def _param_env_name(key):
     """参数名 → 环境变量名：lr → REKIT_PARAM_LR，batch-size → REKIT_PARAM_BATCH_SIZE。"""
     name = "".join(ch if ch.isalnum() else "_" for ch in str(key)).strip("_").upper()
     return "REKIT_PARAM_" + (name or "X")
+
+
+# 下载来源 → 运行环境变量。生成代码会按这个来源选择 huggingface_hub / 魔搭，
+# 但即便代码自己没判断，这些变量也能让 huggingface_hub 走镜像。
+DOWNLOAD_SOURCES = ("", "hf", "hf-mirror", "modelscope")
+
+
+def download_env_block(source):
+    """把实验选择的下载来源变成 run.sh 里的 export 行（空来源保持原样）。"""
+    src = str(source or "").strip().lower()
+    if src not in DOWNLOAD_SOURCES:
+        src = ""
+    lines = []
+    if src:
+        lines.append("export REKIT_DOWNLOAD_SOURCE=%s" % shlex.quote(src))
+    if src == "hf-mirror":
+        lines.append("export HF_ENDPOINT=https://hf-mirror.com")
+        lines.append("export HUGGINGFACE_HUB_ENDPOINT=https://hf-mirror.com")
+    elif src == "modelscope":
+        # 魔搭 SDK 自己认 modelscope.cn；这个变量给生成代码做显式分支
+        lines.append("export MODELSCOPE_ENDPOINT=https://www.modelscope.cn")
+    return "\n".join(lines)
 
 
 def _param_env_block(params):
@@ -356,8 +401,10 @@ def deploy_and_launch(run_id, host_id, experiment_id, code, seed=None, params=No
         bus_log(experiment_id, msg, run_id)
         db.add_event(experiment_id, run_id, msg, kind="stage", level=level)
 
-    base = (host.get("workdir") or "~/research-runs").rstrip("/")
-    remote_dir = f"{base}/exp{experiment_id}_r{run_id}"
+    # 实验可以指定代码在服务器上的父目录；不指定就沿用主机 workdir。
+    from core.execution import remote_paths
+    effective_exp = exp or {"id": experiment_id}
+    remote_dir = remote_paths.run_dir(host, effective_exp, run_id)
     local_dir = workspace.exp_dir(experiment_id)
     db.update_run(run_id, status="uploading", remote_dir=remote_dir, local_dir=local_dir)
     bus_status(experiment_id, "uploading", run_id)
@@ -372,6 +419,10 @@ def deploy_and_launch(run_id, host_id, experiment_id, code, seed=None, params=No
         client = backend_mod.connect_fresh(host)
         emit("本机就绪" if backend_mod.is_local(host) else "SSH 连接成功")
 
+        # ~ 只在本机/家目录展开后才有意义，SFTP 不认；展开后把真实路径回写 run
+        remote_dir = _resolve_remote_home(client, remote_dir,
+                                          is_local=backend_mod.is_local(host))
+        db.update_run(run_id, remote_dir=remote_dir)
         rc, _, err = run(client, f"mkdir -p {shlex.quote(remote_dir)}")
         if rc != 0:
             raise SSHError(f"创建运行目录失败：{err}")
@@ -394,6 +445,7 @@ def deploy_and_launch(run_id, host_id, experiment_id, code, seed=None, params=No
         setup_sh = SETUP_SH.replace("__PYBASE__", pybase)
         run_sh = (RUN_SH.replace("__PYBASE__", pybase)
                   .replace("__ENTRY__", entry)
+                  .replace("__DL_ENV__", download_env_block((exp or {}).get("download_source")))
                   .replace("__PARAMS__", _param_env_block(params))
                   .replace("__SEED__", str(seed if seed is not None else 42)))
         with sftp.open(posixpath.join(remote_dir, "setup.sh"), "w") as f:
@@ -469,14 +521,29 @@ def deploy_and_launch(run_id, host_id, experiment_id, code, seed=None, params=No
         except Exception:
             pass
         bus_status(experiment_id, "running", run_id)
-        emit("启动实验进程")
-        run(client, f"cd {shlex.quote(remote_dir)} && rm -f run.log .run.exit .run.pid && "
-                    + launch_cmd("run.sh", "run.log"))
-        time.sleep(1.2)
-        rc, out, _ = run(client, f"cd {shlex.quote(remote_dir)} && cat .run.pid 2>/dev/null || echo")
-        pid = out.strip()
-        db.update_run(run_id, pid=pid)
-        emit(f"实验已启动，PID={pid or '未知'}，日志：{remote_dir}/run.log")
+        from core.execution import slurm as slurm_mod
+        if slurm_mod.is_slurm(host):
+            emit("提交到 Slurm 集群队列")
+            try:
+                job_id = slurm_mod.submit(client, host, remote_dir, run_id,
+                                          experiment_id, entry=entry)
+            except Exception as exc:
+                raise SSHError(f"Slurm 提交失败：{exc}")
+            db.update_run(run_id, pid=str(job_id),
+                          external_json=json.dumps({
+                              "scheduler": "slurm", "job_id": str(job_id),
+                              "submitted_at": time.time()}, ensure_ascii=False))
+            emit(f"已提交 Slurm 作业 {job_id}，日志：{remote_dir}/run.log（集群侧输出）")
+            emit("Slurm 后端不提供逐秒 GPU 采样：计算节点不可直连时降级为不支持", "warn")
+        else:
+            emit("启动实验进程")
+            run(client, f"cd {shlex.quote(remote_dir)} && rm -f run.log .run.exit .run.pid && "
+                        + launch_cmd("run.sh", "run.log"))
+            time.sleep(1.2)
+            rc, out, _ = run(client, f"cd {shlex.quote(remote_dir)} && cat .run.pid 2>/dev/null || echo")
+            pid = out.strip()
+            db.update_run(run_id, pid=pid)
+            emit(f"实验已启动，PID={pid or '未知'}，日志：{remote_dir}/run.log")
         db.update_experiment(experiment_id, status="running")
 
         client.close()
@@ -640,8 +707,14 @@ def _maybe_metric(exp_id, run_id, line):
                 fs = None
             if fs is not None and not math.isfinite(fs):
                 fs = None
-            db.add_metric(run_id, str(name), fv, fs)
-            bus_metric(exp_id, str(name), fv, fs, run_id)
+            # E4：只把「显式登记过的别名」换成规范名，未登记的原样落库
+            try:
+                from core.analysis import metric_defs as _metric_defs
+                metric_name = _metric_defs.canonicalize_for_experiment(exp_id, str(name))
+            except Exception:
+                metric_name = str(name)
+            db.add_metric(run_id, metric_name, fv, fs)
+            bus_metric(exp_id, metric_name, fv, fs, run_id)
         else:
             _note_parse_warn(run_id, f"缺少 name/value：{body[:120]}")
         return
@@ -656,8 +729,14 @@ def _maybe_metric(exp_id, run_id, line):
                 _note_parse_warn(run_id, f"兜底解析到非有限值：{nm}={val}")
                 continue
             try:
-                db.add_metric(run_id, nm.lower(), f, None)
-                bus_metric(exp_id, nm.lower(), f, None, run_id)
+                try:
+                    from core.analysis import metric_defs as _metric_defs
+                    metric_name = _metric_defs.canonicalize_for_experiment(
+                        exp_id, nm.lower())
+                except Exception:
+                    metric_name = nm.lower()
+                db.add_metric(run_id, metric_name, f, None)
+                bus_metric(exp_id, metric_name, f, None, run_id)
             except Exception:
                 pass
 

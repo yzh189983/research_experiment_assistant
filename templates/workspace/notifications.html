@@ -1,0 +1,96 @@
+{% extends "layouts/base.html" %}
+{% block title %}全部通知 · 科研实验助手{% endblock %}
+{% block body %}
+<div class="page-narrow">
+  <div class="page-head">
+    <div>
+      <div class="eyebrow">Notifications · 通知中心</div>
+      <h1>全部通知</h1>
+      <p class="page-sub">通知保留 90 天。铃铛面板只显示最近 12 条，这里可以回查旧通知。</p>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      {% if unread %}
+      <button class="btn sm" type="button" id="notify-page-read-all">全部已读（{{ unread }}）</button>
+      {% endif %}
+      <a class="btn ghost sm" href="/">回实验台</a>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="sec-head">
+      <div class="sec-title">筛选</div>
+      <span class="eyebrow">{{ total }} 条</span>
+    </div>
+    <div class="card-pad" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <a class="btn sm {{ 'bright' if not unread_only else 'ghost' }}"
+         href="/notifications{% if kind %}?kind={{ kind|urlencode }}{% endif %}">全部</a>
+      <a class="btn sm {{ 'bright' if unread_only else 'ghost' }}"
+         href="/notifications?unread=1{% if kind %}&kind={{ kind|urlencode }}{% endif %}">未读</a>
+      {% for k in kinds %}
+      <a class="btn sm {{ 'bright' if kind == k else 'ghost' }}"
+         href="/notifications?kind={{ k|urlencode }}{% if unread_only %}&unread=1{% endif %}">{{ k }}</a>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="card">
+    {% if rows %}
+    <div class="notify-page-list">
+      {% for n in rows %}
+      <a class="notify-page-item {{ '' if n.read_at else 'unread' }}"
+         data-nid="{{ n.id }}" href="{{ n.link or '#' }}">
+        <span class="notify-dot" aria-hidden="true"></span>
+        <span class="notify-main">
+          <b>{{ n.title }}</b>
+          {% if n.body %}<small>{{ n.body }}</small>{% endif %}
+          <em>{{ n.ts|timestamp }}{% if not n.read_at %} · 未读{% endif %}</em>
+        </span>
+        <span class="badge idle">{{ n.kind or 'system' }}</span>
+      </a>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty">没有符合条件的通知。</div>
+    {% endif %}
+  </div>
+
+  {% if pages > 1 %}
+  {% set base = '/notifications?' ~ ('unread=1&' if unread_only else '') ~ ('kind=' ~ kind|urlencode ~ '&' if kind else '') %}
+  <div style="display:flex;gap:8px;justify-content:center;margin:16px 0">
+    {% if page > 1 %}<a class="btn sm ghost" href="{{ base }}page={{ page - 1 }}">← 上一页</a>{% endif %}
+    <span class="tiny faint" style="align-self:center">第 {{ page }} / {{ pages }} 页</span>
+    {% if page < pages %}<a class="btn sm ghost" href="{{ base }}page={{ page + 1 }}">下一页 →</a>{% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  'use strict';
+  var wrap = document.querySelector('.notify-page-list');
+  if (wrap) {
+    wrap.addEventListener('click', function (e) {
+      var a = e.target.closest('.notify-page-item');
+      if (!a) return;
+      var id = +a.dataset.nid;
+      if (!id) return;
+      api('/api/notifications/read', { method: 'POST', body: { ids: [id] } })
+        .catch(function () { /* 标记失败不挡跳转 */ });
+    });
+  }
+  var readAll = document.getElementById('notify-page-read-all');
+  if (readAll) {
+    readAll.onclick = function () {
+      readAll.disabled = true;
+      api('/api/notifications/read', { method: 'POST', body: {} })
+        .then(function () { location.reload(); })
+        .catch(function (err) {
+          readAll.disabled = false;
+          if (typeof toast === 'function') toast((err && err.message) || '标记已读失败', true);
+        });
+    };
+  }
+})();
+</script>
+{% endblock %}

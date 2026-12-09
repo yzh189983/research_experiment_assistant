@@ -17,6 +17,8 @@ import config
 from core import ai_eval, auth, db, kaka, llm, mail, report
 from core import stats as stats_mod
 from core import workspace
+from core.integration import cloud_docs
+from core.execution import remote_paths
 from core.experiment_templates import BUILTIN_TEMPLATES
 from core.social import (calendar_share, dm as social_dm, friends as social_friends,
                          resource_share as social_resources,
@@ -56,7 +58,7 @@ def docs_page(name):
 @bp.route("/login", methods=["GET", "POST"])
 def login_page():
     if current_user_ok():
-        return redirect(url_for("pages.home_page"))
+        return redirect(url_for("pages.index"))
     error, mode = "", (request.form.get("mode") or "login")
     if request.method == "POST":
         nxt = request.args.get("next") or request.form.get("next") or ""
@@ -109,7 +111,7 @@ def login_page():
 def login_2fa():
     """E9 两步验证第二步：密码已通过，这里只校验 6 位动态码。"""
     if current_user_ok():
-        return redirect(url_for("pages.home_page"))
+        return redirect(url_for("pages.index"))
     pending = session.get("pending_2fa")
     if not pending:
         return redirect(url_for("pages.login_page"))
@@ -126,7 +128,7 @@ def login_2fa():
             error = f"尝试次数过多，请 {locked} 秒后再试"
         elif auth.totp_verify(auth.totp_secret_of(user), code):
             _auth_clear_fail(fail_key)
-            nxt = session.pop("pending_2fa_next", "") or "/home"
+            nxt = session.pop("pending_2fa_next", "") or "/"
             remember = bool(session.pop("pending_2fa_remember", False))
             session.pop("pending_2fa", None)
             auth.login_user(user["id"], remember=remember)
@@ -147,7 +149,7 @@ def logout_page():
 @bp.route("/register", methods=["GET", "POST"])
 def register_page():
     if current_user_ok():
-        return redirect(url_for("pages.home_page"))
+        return redirect(url_for("pages.index"))
     if not _registration_enabled():
         return redirect(url_for("pages.login_page"))
     error = ""
@@ -221,68 +223,95 @@ def reset_password_page(token):
 @bp.route("/home")
 @auth.login_required
 def home_page():
+    """IA1：工作台并入 `/`，但介绍页按要求保留（用户 2026-12-08 反馈）。"""
     _set_active("home")
     return render_template("workspace/home.html")
+
+
+# IA6 / IA7：日历与知识库是「实验」的两种视图，独立 URL 与 `/?view=` 共用同一批模板。
+_EXP_VIEWS = ("list", "calendar", "knowledge")
+
+
+def _calendar_context(month_arg):
+    """日历视图的服务端首屏数据：当月计划 + 实验下拉候选。"""
+    start, end, month = _month_range(month_arg)
+    exps = [{"id": e["id"], "title": e["title"], "project_id": e["project_id"],
+             "status": e["status"]}
+            for e in db.list_experiments(limit=300)]
+    boot = {"month": month, "start": start, "end": end,
+            "today": date.today().isoformat(),
+            "items": db.list_exp_plans(start, end),
+            "stats": db.exp_plan_stats(start, end),
+            "experiments": exps,
+            "statuses": db.PLAN_STATUSES}
+    return {"cal_boot": boot}
+
+
+def _exp_list_filters(args):
+    """R1：首页实验列表的筛选参数，页面首屏与「加载更多」共用同一口径。"""
+    return {
+        "search": (args.get("q") or "").strip(),
+        "status": (args.get("status") or "").strip(),
+        "project_id": args.get("project_id", type=int),
+        # 复选框「归档」勾上 = 连归档一起看；默认只看未归档
+        "archived": None if args.get("archived") == "1" else False,
+        "include_archived_projects": False,
+    }
 
 
 @bp.route("/")
 @auth.login_required
 def index():
     _set_active("exp")
-    all_exps = db.list_experiments()
-    busy = sum(1 for e in all_exps if e["status"] in
-               ("running", "setup", "uploading", "pending"))
-    done = sum(1 for e in all_exps if e["status"] in ("finished", "done"))
-    stats = {"exp": len(all_exps), "busy": busy, "done": done,
-             "hosts": len(db.list_hosts())}
+    view = (request.args.get("view") or "list").strip().lower()
+    if view not in _EXP_VIEWS:
+        view = "list"
+    # R1：筛选与统计都走 SQL，首屏只取 20 条、只读列表需要的列
+    filters = _exp_list_filters(request.args)
+    filtered = any((filters["search"], filters["status"], filters["project_id"],
+                    request.args.get("archived") == "1"))
+    summary = db.experiment_home_summary(**filters)
+    hero = summary if not filtered else db.experiment_home_summary()
+    hosts = db.list_hosts()
+    stats = {"exp": hero["total"], "busy": hero["busy"], "done": hero["done"],
+             "hosts": len(hosts)}
     recent = db.recent_runs(8)
-    failed = [r for r in recent if r["status"] in ("failed", "lost", "stopped")]
-    # T34：首屏只渲染前 20 条，其余由前端「加载更多」拉取，避免 DOM 随实验数线性增长
+    failed_count = db.count_recent_failed_runs(days=7)
     page_size = 20
-    exps = all_exps[:page_size]
-    group_counts = {}
-    for e in all_exps:
-        key = e["project_id"] or 0
-        group_counts[key] = group_counts.get(key, 0) + 1
-    return render_template("workspace/index.html", experiments=exps,
-                           exp_total=len(all_exps),
-                           exp_has_more=len(all_exps) > page_size,
+    exps = db.list_experiments(limit=page_size, offset=0, **filters)
+    ctx = _calendar_context(request.args.get("month")) if view == "calendar" else {}
+    return render_template("workspace/index.html", view=view,
+                           experiments=exps,
+                           exp_total=summary["total"],
+                           exp_all_total=hero["total"],
+                           exp_has_more=summary["total"] > len(exps),
                            exp_page_size=page_size,
-                           exp_group_counts=group_counts,
-                           hosts=db.list_hosts(), stats=stats,
-                           recent_runs=recent, failed_runs=failed,
+                           exp_group_counts=summary["groups"],
+                           hosts=hosts, stats=stats,
+                           recent_runs=recent, failed_count=failed_count,
                            timeline=db.global_timeline(30),
                            templates=EXPERIMENT_TEMPLATES,
                            projects=db.list_projects(),
-                           llm_ok=llm.is_configured())
+                           llm_ok=llm.is_configured(),
+                           **ctx)
 
 
 @bp.route("/calendar")
 @auth.login_required
 def calendar_page():
-    """F24：月视图实验日历，服务端只渲染当月首屏，切月/编辑由前端走 API。"""
-    _set_active("calendar")
-    start, end, month = _month_range(request.args.get("month"))
-    exps = [{"id": e["id"], "title": e["title"], "project_id": e["project_id"],
-             "status": e["status"]}
-            for e in db.list_experiments(limit=300)]
-    return render_template("workspace/calendar.html",
-                           month=month, start=start, end=end,
-                           today=date.today().isoformat(),
-                           plans=db.list_exp_plans(start, end),
-                           stats=db.exp_plan_stats(start, end),
+    """F24 / IA6：月视图实验日历，服务端只渲染当月首屏，切月/编辑由前端走 API。"""
+    _set_active("exp")
+    return render_template("workspace/calendar.html", view="calendar",
                            projects=db.list_projects(),
-                           experiments=exps,
-                           plan_statuses=db.PLAN_STATUSES)
+                           **_calendar_context(request.args.get("month")))
 
 
 @bp.route("/knowledge")
 @auth.login_required
 def knowledge_page():
-    """F16 + F19：跨项目结论检索与失败知识库。"""
-    _set_active("knowledge")
-    return render_template("workspace/knowledge.html",
-                           active="knowledge",
+    """F16 + F19 / IA7：跨项目结论检索与失败知识库。"""
+    _set_active("exp")
+    return render_template("workspace/knowledge.html", view="knowledge",
                            projects=db.list_projects())
 
 
@@ -291,16 +320,65 @@ def knowledge_page():
 def projects_page():
     _set_active("projects")
     show_archived = request.args.get("archived") == "1"
+    # R2：member_count / exp_count 由 list_projects 一次聚合取回，不再逐项目拉明细
     projects = db.list_projects(include_archived=show_archived)
-    enriched = []
-    for p in projects:
-        d = dict(p)
-        d["members"] = db.list_project_members(p["id"])
-        d["experiments"] = db.list_experiments(project_id=p["id"],
-                                                include_archived_projects=True)
-        enriched.append(d)
-    return render_template("workspace/projects.html", projects=enriched,
+    return render_template("workspace/projects.html", projects=projects,
                            show_archived=show_archived, all_users=db.list_users())
+
+
+@bp.get("/notifications")
+@auth.login_required
+def notifications_page():
+    """R4：全部通知页。铃铛面板只留最近 12 条，这里可回查、按类型/未读筛选。"""
+    _set_active("notifications")
+    uid = g._auth_user["id"]
+    unread_only = request.args.get("unread") == "1"
+    kind = (request.args.get("kind") or "").strip()
+    per = 20
+    page = max(1, request.args.get("page", 1, type=int))
+    total = db.count_notifications(uid, unread_only=unread_only, kind=kind)
+    rows = db.list_notifications(uid, limit=per, offset=(page - 1) * per,
+                                 unread_only=unread_only, kind=kind)
+    return render_template("workspace/notifications.html", rows=rows, total=total,
+                           page=page, pages=max(1, (total + per - 1) // per), per=per,
+                           unread=db.unread_notification_count(uid),
+                           unread_only=unread_only, kind=kind,
+                           kinds=db.notification_kinds(uid))
+
+
+@bp.get("/search")
+@auth.login_required
+def search_page():
+    """R5：全局搜索的全部结果页，按类型筛选、每类最多 20 条一页。"""
+    _set_active("search")
+    uid = g._auth_user["id"]
+    keyword = (request.args.get("q") or "").strip()
+    typ = (request.args.get("type") or "").strip()
+    if typ not in ("experiment", "project", "conclusion", "run"):
+        typ = ""
+    per = 20
+    offset = max(0, request.args.get("offset", 0, type=int))
+    empty = {"experiments": [], "projects": [], "conclusions": [], "runs": []}
+    data = db.search_all(uid=uid, keyword=keyword, limit=per, offset=offset) if keyword else empty
+    totals = db.search_counts(uid=uid, keyword=keyword) if keyword else {}
+    recent = db.list_experiments(uid=uid, limit=8) if not keyword else []
+    has_more = any(v > offset + per for v in totals.values()) if totals else False
+    return render_template("workspace/search.html", q=keyword, typ=typ, offset=offset,
+                           per=per, data=data, totals=totals, recent=recent,
+                           has_more=has_more, empty=empty)
+
+
+@bp.get("/runs")
+@auth.login_required
+def runs_page():
+    """R9：「全部运行」页：最近运行的完整列表，补上首页卡片缺失的入口。"""
+    _set_active("runs")
+    per = 30
+    page = max(1, request.args.get("page", 1, type=int))
+    total = db.count_recent_runs()
+    rows = db.recent_runs(per, offset=(page - 1) * per)
+    return render_template("workspace/runs.html", rows=rows, total=total, page=page,
+                           per=per, pages=max(1, (total + per - 1) // per))
 
 
 @bp.route("/project/<int:pid>")
@@ -323,7 +401,11 @@ def project_detail_page(pid):
         lineage=db.project_lineage(pid),
         conclusions=db.list_conclusions(pid, limit=50),
         templates=db.list_project_templates(pid),
-        reconcile=db.gpu_reconcile(pid, days=14))
+        tasks=db.list_project_tasks(pid),
+        open_tasks=db.count_open_project_tasks(pid),
+        reconcile=db.gpu_reconcile(pid, days=14),
+        # G2：生成数据文件清单时可选的执行机（项目成员名下的主机）
+        dataset_hosts=db.list_project_hosts(pid))
 
 
 @bp.route("/invite/<token>")
@@ -356,6 +438,26 @@ def _hypothesis_panel(eid, uid=None):
                 "status_text": {}, "suggest_text": {}, "error": str(e)}
 
 
+def _metric_meta_panel(exp):
+    """E4：实验涉及的指标口径；异常时降级为空字典，不影响整页渲染。"""
+    try:
+        from core.analysis import metric_defs
+        rows = db.q("""SELECT DISTINCT m.name FROM metrics m
+                       JOIN runs r ON r.id=m.run_id WHERE r.experiment_id=?""",
+                    (int(exp["id"]),))
+        names = [r["name"] for r in rows]
+        try:
+            plan = json.loads(exp.get("plan_json") or "{}")
+            names += [m.get("name") for m in (plan.get("metrics") or [])
+                      if isinstance(m, dict) and m.get("name")]
+        except Exception:
+            pass
+        return metric_defs.meta(exp.get("project_id") or 0, names,
+                                experiment_id=int(exp["id"]))
+    except Exception:
+        return {}
+
+
 @bp.route("/exp/<int:eid>")
 @auth.login_required
 def exp_page(eid):
@@ -366,6 +468,8 @@ def exp_page(eid):
     perm = db.experiment_permissions(exp)
     project = db.get_project(exp.get("project_id") or 0)
     latest = db.latest_run(eid)
+    # R8：最新 run 的 log_tail 也不内联进首屏，前端按需走 /api/runs/<id>/tail
+    latest_boot = {k: v for k, v in (dict(latest) if latest else {}).items() if k != "log_tail"}
     boot = {
         "permissions": perm,
         "project": {"id": project["id"], "name": project["name"]} if project else None,
@@ -376,12 +480,16 @@ def exp_page(eid):
         "plan": json.loads(exp["plan_json"]) if exp.get("plan_json") else None,
         "code": json.loads(exp["code_json"]) if exp.get("code_json") else None,
         "files": workspace.list_files(eid),
-        "latest_run": latest,
+        "latest_run": latest_boot or None,
         "diagnosis": json.loads(latest.get("diagnosis_json") or "{}") if latest else {},
         "review": json.loads(latest.get("review_json") or "{}") if latest else {},
         "stats": stats_mod.experiment_stats(eid),
+        # E4：指标字典（单位 / 方向 / 小数位），图表与下拉显示同一套口径
+        "metric_meta": _metric_meta_panel(exp),
         "summary": json.loads(latest["summary_json"]) if (latest and latest.get("summary_json")) else None,
-        "runs": db.list_runs(eid),
+        # R8：首屏只带 run 的摘要列（metrics / git / 参数 / 数据版本），
+        # log_tail / summary_json / diagnosis_json / review_json 等大字段按需再取。
+        "runs": db.list_runs(eid, slim=True),
         # F1：可绑定的数据版本 + 本次 run 绑定的版本（前端据此提示「与上次不同」）
         "datasets": db.list_project_datasets(exp.get("project_id") or 0),
         "run_datasets": json.loads(latest.get("dataset_json") or "[]") if latest else [],
@@ -396,9 +504,10 @@ def exp_page(eid):
         "criteria": json.loads(exp.get("criteria_json") or "{}"),
         "criteria_locked": bool(exp.get("criteria_locked")),
         "criteria_history": json.loads(exp.get("criteria_history_json") or "[]"),
-        "audits": db.list_audits(eid, 100),
-        "ai_outputs": db.list_ai_outputs(experiment_id=eid, uid=g._auth_user["id"], limit=80),
+        # R8：审计与 AI 输出不再内联进首屏，打开面板时走接口懒加载
         "usage": db.usage_summary(eid),
+        # 代码在服务器上的落点 + 下载来源：创建后展示，可修改
+        "placement": remote_paths.placement(exp, latest),
         "server_now": db.now(),
     }
     observe_token = auth.make_observe_token(g._auth_user["id"], eid)
@@ -406,6 +515,35 @@ def exp_page(eid):
                            llm_ok=llm.is_configured(), boot=boot,
                            perm=perm, project=project,
                            observe_token=observe_token)
+
+
+@bp.route("/eval/<int:tid>")
+@auth.login_required
+def eval_task_page(tid):
+    """E3：盲评评分页。评者只看到分给自己的题；盲化时看不到 run / 臂。"""
+    _set_active("exp")
+    from core.social import humaneval
+    task = db.get_eval_task(tid)
+    if not task:
+        return redirect(url_for("pages.index"))
+    payload = humaneval.task_payload(tid)
+    mine = db.list_my_eval_assignments(tid, g._auth_user["id"])
+    if task.get("blind") and int(task.get("user_id") or 0) != int(g._auth_user["id"]):
+        for a in mine:
+            a.pop("run_id", None)
+            a.pop("arm", None)
+    boot = {
+        "tid": tid,
+        "task": {k: task.get(k) for k in ("id", "title", "blind", "status",
+                                          "experiment_id", "user_id")},
+        "rubric": (payload or {}).get("rubric") or task.get("rubric") or [],
+        "items": (payload or {}).get("items") or [],
+        "mine": mine,
+        "is_creator": bool(task.get("is_creator")),
+        "experiment_title": task.get("experiment_title") or "",
+    }
+    return render_template("experiment/eval_rate.html", task=task, boot=boot,
+                           tid=tid)
 
 
 @bp.get("/report/<int:eid>")
@@ -508,18 +646,17 @@ def hosts_page():
 @bp.route("/terminal")
 @auth.login_required
 def terminal_index():
-    _set_active("terminal")
-    return render_template("servers/terminal_index.html", hosts=db.list_hosts(),
-                           active_host=None)
+    """IA2：终端并入服务器页（每台远程主机一行入口），旧 URL 只做跳转。"""
+    return redirect(url_for("pages.hosts_page"), code=302)
 
 
 @bp.route("/terminal/<int:hid>")
 @auth.login_required
 def terminal_page(hid):
-    _set_active("terminal")
+    _set_active("hosts")
     host = db.get_host(hid)
     if not host:
-        return redirect(url_for("pages.terminal_index"))
+        return redirect(url_for("pages.hosts_page"))
     if db.is_local_host(host):
         # 本机执行暂不提供交互式终端（本地 pty 还没做），别让用户对着报错猜
         return redirect(url_for("pages.hosts_page", notice="本机暂不支持网页终端，交互式终端请连接一台服务器主机"))
@@ -533,10 +670,10 @@ def terminal_page(hid):
 @bp.route("/terminal/<int:hid>/observe")
 @auth.login_required
 def terminal_observe_page(hid):
-    _set_active("terminal")
+    _set_active("hosts")
     host = db.get_host(hid)
     if not host:
-        return redirect(url_for("pages.terminal_index"))
+        return redirect(url_for("pages.hosts_page"))
     if db.is_local_host(host):
         return redirect(url_for("pages.hosts_page", notice="本机暂不支持网页终端，交互式终端请连接一台服务器主机"))
     safe = {k: host.get(k) for k in ("id", "name", "host", "port", "username",
@@ -558,6 +695,7 @@ def settings_page():
     storage_cfg = cfg.get("storage") or {}
     mail_cfg = cfg.get("mail") or {}
     return render_template("account/settings.html", cfg=cfg,
+                           data_root_info=config.data_root_info(),
                            api_key_masked=config.mask_secret(cfg["llm"]["api_key"]),
                            has_key=bool(cfg["llm"]["api_key"]),
                            storage_cfg=storage_cfg,
@@ -568,10 +706,12 @@ def settings_page():
                            gh_configs=gh_configs,
                            notify_cfg=cfg.get("notify") or {},
                            notify_sub=db.get_notify_subscription(uid=uid),
+                           cloud_docs=cloud_docs.status(uid=uid),
+                           reminders=db.get_reminders(uid),
+                           reminder_projects=db.list_projects(uid=uid),
+                           mail_ready=mail.is_enabled(),
                            ai_eval_runs=ai_eval.latest(uid=uid, limit=5),
                            ai_tool_audit_count=len(db.list_ai_tool_audit(uid=uid, limit=50)),
-                           kaka_cfg=cfg.get("kaka") or {},
-                           kaka_effective=kaka._llm_cfg(),
                            kaka_ready=kaka._llm_ready(),
                            users=db.list_users() if g._auth_user["role"] == "admin" else [])
 
@@ -634,6 +774,7 @@ def friends_page():
         "with": int(request.args.get("with") or 0),
         "experiments": [{"id": e["id"], "title": e["title"], "status": e["status"]}
                         for e in db.list_experiments(limit=60)],
+        "projects": db.list_project_groups(uid),
         "hide_nav": bool(profile.get("hide_friends")),
     }
     return render_template("workspace/friends.html", boot=boot, active="friends",

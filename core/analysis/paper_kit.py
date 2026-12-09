@@ -7,6 +7,7 @@
 1. 每个数字都能指回某个 run / 某个 metric_id；
 2. 读者拿这包东西能自己重跑，而不是只看到结论。
 """
+import hashlib
 import io
 import json
 import zipfile
@@ -256,14 +257,28 @@ def checklist_items(r):
 
 
 def _safe_name(name):
-    """指标名 → 文件名：斜杠、空格、冒号都不适合出现在 zip 里。"""
-    out = "".join(c if (c.isalnum() or c in "-_.") else "_" for c in str(name))
-    return out.strip("_") or "metric"
+    """指标名 → 文件名：斜杠、空格、冒号都不适合出现在 zip / \\includegraphics 里。
+
+    只留 ASCII：中文指标名直接进文件名，在 XeLaTeX + Overleaf 上容易找不到文件，
+    中文只保留在图的标题（caption）里。
+    """
+    raw = str(name)
+    out = "".join(c if (c.isascii() and (c.isalnum() or c in "-_.")) else "_"
+                  for c in raw)
+    out = out.strip("_") or "metric"
+    if out != raw:
+        # 原名含中文/空格等被替换过：加短哈希，避免「准确率/召回率」都变成 metric。
+        out = "%s_%s" % (out, hashlib.md5(raw.encode("utf-8")).hexdigest()[:6])
+    return out
 
 
 def _figures(eid, r):
-    """每个指标一张 SVG + 一张 PDF（期刊多半要 PDF，网页预览要 SVG）。"""
+    """每个指标一张 SVG + 一张 PDF（期刊多半要 PDF，网页预览要 SVG）。
+
+    返回 (文件字典, 错误说明, 供 main.tex \\includegraphics 引用的 PDF 列表)。
+    """
     out = {}
+    tex_figures = []
     excluded = {int(e.get("run_id")) for e in (r.get("excluded_runs") or [])
                 if e.get("run_id") is not None}
     kept = [x["id"] for x in (r.get("runs") or [])
@@ -271,7 +286,7 @@ def _figures(eid, r):
     data = series.build(eid)
     names = [m.get("name") for m in (data.get("metrics") or []) if m.get("name")]
     if not names:
-        return {}, "未生成图源：该实验还没有指标数据\n"
+        return {}, "未生成图源：该实验还没有指标数据\n", []
     error = ""
     for name in names:
         try:
@@ -283,13 +298,15 @@ def _figures(eid, r):
             try:
                 pdf, _ = figure.render(one, fmt="pdf", title=name)
                 out["figures/fig_%s.pdf" % _safe_name(name)] = pdf
+                tex_figures.append({"path": "figures/fig_%s.pdf" % _safe_name(name),
+                                    "title": name})
             except Exception:
                 pass        # 没装 PDF 后端也不该让整包失败
         except Exception as e:
             error = "部分图源生成失败：%s\n" % e
     if not out:
-        return {}, error or "未生成图源（需要 matplotlib，或该实验还没有指标数据）\n"
-    return out, error
+        return {}, error or "未生成图源（需要 matplotlib，或该实验还没有指标数据）\n", []
+    return out, error, tex_figures
 
 
 def _readme(r):
@@ -305,17 +322,31 @@ def _readme(r):
         "",
         "| 路径 | 内容 | 怎么用 |",
         "| --- | --- | --- |",
-        "| `main.tex` | 汇总稿 | 直接 \\input 或粘贴到论文骨架 |",
+        "| `main.tex` | 汇总稿（含图表） | Overleaf 直接编译，或把段落粘进论文骨架 |",
         "| `sections/abstract.tex` | 摘要 | 结论与判定的一句话版本 |",
         "| `sections/01_intro.tex` | 问题与创新点 | 改写引言用 |",
         "| `sections/02_methods.tex` | 方法 | 含判据 JSON 原文 |",
         "| `sections/03_results.tex` | 结果 | 引用 `tables/tab_main.tex` |",
         "| `sections/04_limitations.tex` | 可复现性与局限 | 可比性声明就在这里 |",
         "| `tables/tab_main.tex` | 主结果表 | n / 均值 / 标准差 / 95% CI |",
-        "| `figures/fig_<指标>.svg/pdf` | 指标曲线 | 矢量图，改数据后重新导出 |",
+        "| `figures/fig_<指标>.pdf` | 指标曲线（矢量图） | 已被 `main.tex` 用 `\\includegraphics` 引用 |",
+        "| `figures/fig_<指标>.svg` | 同一张图的网页版 | 二次编辑用，LaTeX 不直接引用 |",
         "| `claims.json` | 主张 + 证据锚点 | delta、核验层级、审计记录号 |",
         "| `repro/` | 复现脚本与环境 | 见下方「怎么复现」 |",
         "| `checklist.md` | 投稿前自查清单 | 勾完再投 |",
+        "",
+        "## 在 Overleaf 里怎么用",
+        "",
+        "1. Overleaf 首页 → **New Project → Upload Project**，直接选这个 zip，"
+        "**不要只上传 main.tex**（图在 `figures/`、表在 `tables/`，缺了会报找不到文件）；",
+        "2. 编译器用 Overleaf 默认的 **pdfLaTeX** 就行，不用改设置：`main.tex` 在 pdfLaTeX "
+        "下用 `CJKutf8` + 宋体（TeX Live 自带），在 XeLaTeX 下自动改用 `ctex`；",
+        "3. 点 **Recompile**。若报字体错误，确认编译器是 pdfLaTeX 或 XeLaTeX（不要用 "
+        "LaTeX 老引擎），并检查整个 zip 都上传了。",
+        "",
+        "> 包里的 `figures/*.pdf` 不是编译好的论文，而是矢量图源；论文由 `main.tex` 编译得到。"
+        "如果在 Overleaf 文件树里直接点 PDF 看不到内容，属正常：它们是给"
+        " `\\includegraphics` 用的素材。",
         "",
         "## 数字口径（引用前务必确认）",
         "",
@@ -344,9 +375,15 @@ def _readme(r):
 
 
 def build(eid):
-    """返回 {文件名: bytes}，由调用方打包。"""
+    """返回 {文件名: bytes}，由调用方打包。
+
+    main.tex 是 Overleaf 可直接编译的入口：首行指定 XeLaTeX，中文走 ctex，
+    图用 \includegraphics 引用包内的 figures/fig_*.pdf。
+    """
     r = report.build(eid)
-    files = {"main.tex": report_tex.latex(r).encode("utf-8"),
+    figs, fig_note, tex_figures = _figures(eid, r)
+    files = {"main.tex": report_tex.latex(r, figures=tex_figures,
+                                          main_table=True).encode("utf-8"),
              "tables/tab_main.tex": _tex_main_table(r).encode("utf-8"),
              "claims.json": json.dumps(_claims(r), ensure_ascii=False,
                                        indent=2).encode("utf-8"),
@@ -355,7 +392,12 @@ def build(eid):
     for name, text in _sections(r).items():
         files[name] = text.encode("utf-8")
     files.update({n: str(c).encode("utf-8") for n, c in _repro(r).items()})
-    figs, fig_note = _figures(eid, r)
+    if r.get("refs"):
+        try:
+            from core.analysis import refs as refs_mod
+            files["refs.bib"] = refs_mod.to_bibtex(r["refs"]).encode("utf-8")
+        except Exception:
+            pass
     if figs:
         files.update(figs)
     elif fig_note:

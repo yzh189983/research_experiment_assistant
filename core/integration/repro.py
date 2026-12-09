@@ -18,6 +18,7 @@ import os
 import subprocess
 import zipfile
 
+import config
 from core import workspace
 from core.integration import gitlineage
 
@@ -95,7 +96,7 @@ def _host_of(run):
 def _launch_script(run, exp, host=None):
     """生成与远端 run.sh 等价的启动脚本：.venv 优先、SEED 环境变量、真正的入口文件。"""
     host = host or _host_of(run)
-    remote = run.get("remote_dir") or ""
+    remote = config.resolve_path(run.get("remote_dir") or "")
     seed = _seed_of(run)
     entry = _entry_of(exp)
     pybase = host.get("python_bin") or "python3"

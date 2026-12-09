@@ -80,7 +80,8 @@ class TestHealthzBeat(OpsBase):
         for key in ("role", "leases", "queue", "schema_version", "disk_free_gb", "worker"):
             self.assertIn(key, body)
         self.assertLessEqual(body["worker"]["beat_age_sec"], 5)
-        self.assertIn(body["schema_version"]["code"], (22, 23))
+        from core.storage import migrations
+        self.assertEqual(body["schema_version"]["code"], migrations.CURRENT_VERSION)
 
     def test_expect_worker_without_beat_is_503(self):
         with mock.patch.dict(os.environ, {"REKIT_EXPECT_WORKER": "1"}):

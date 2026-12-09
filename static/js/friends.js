@@ -17,12 +17,19 @@
     pending: boot.pending || [],
     suggested: boot.suggested || [],
     exps: boot.experiments || [],
+    projects: boot.projects || [],
+    mode: 'dm',            // dm | project
+    project: 0,
+    projLastId: 0,
+    groupRole: '',
     lastId: 0,
     minimized: false,
     soloChat: false,
     skillFilter: '',
     staleBasis: {}
   };
+  var PROJECT_ROLE_TEXT = { owner: 'owner', editor: 'editor', viewer: 'viewer' };
+  var PROJECT_CAN_WRITE = function (role) { return role === 'owner' || role === 'editor'; };
 
   var MIN_KEY = 'rekit.fz.minPeer';
 
@@ -67,6 +74,13 @@
     return null;
   }
 
+  function findProject(pid) {
+    for (var i = 0; i < state.projects.length; i++) {
+      if (Number(state.projects[i].id) === Number(pid)) return state.projects[i];
+    }
+    return null;
+  }
+
   /* ---------------- 左侧列表 ---------------- */
 
   function renderList() {
@@ -75,9 +89,42 @@
     var filter = ($('fz-find').value || '').trim().toLowerCase();
     if (state.tab === 'chat') box.innerHTML = renderConvs(filter);
     else if (state.tab === 'friends') box.innerHTML = renderFriends(filter);
+    else if (state.tab === 'projects') box.innerHTML = renderProjects(filter);
     else box.innerHTML = renderNew(filter);
     var dot = $('fz-dot');
     if (dot) dot.hidden = state.pending.length === 0;
+  }
+
+  function renderProjects(filter) {
+    var items = state.projects.filter(function (p) {
+      if (!filter) return true;
+      return String(p.name || '').toLowerCase().indexOf(filter) >= 0;
+    });
+    if (!items.length) {
+      return '<div class="fz-blank">还没有项目群<br><span class="tiny faint">加入项目后，每个项目的讨论都会出现在这里</span></div>';
+    }
+    var html = '<div class="fz-group">项目群（' + state.projects.length + '）</div>';
+    html += items.map(function (p) {
+      var active = state.mode === 'project' && Number(state.project) === Number(p.id);
+      var preview = '';
+      if (p.preview) {
+        var who = p.last_kind === 'kaka' ? '卡卡：' : (p.last_username ? p.last_username + '：' : '');
+        preview = esc(who + p.preview);
+      } else {
+        preview = '<span class="faint">还没有讨论</span>';
+      }
+      return '' +
+        '<button type="button" class="fz-item ' + (active ? 'on' : '') + '" data-project="' + Number(p.id) + '">' +
+          '<span class="fz-avatar proj">项</span>' +
+          '<span class="fz-item-main">' +
+            '<span class="fz-item-top"><b>' + esc(p.name) + '</b>' +
+            '<span class="fz-item-time">' + (p.last_at ? fmtTime(p.last_at) : '') + '</span></span>' +
+            '<span class="fz-item-sub">' + preview + '</span>' +
+          '</span>' +
+          '<span class="fz-item-role">' + esc(PROJECT_ROLE_TEXT[p.role] || p.role || '') + '</span>' +
+        '</button>';
+    }).join('');
+    return html;
   }
 
   function renderConvs(filter) {
@@ -176,6 +223,8 @@
   async function openPeer(uid) {
     uid = Number(uid);
     if (!uid) return;
+    state.mode = 'dm';
+    state.project = 0;
     var f = findFriend(uid);
     state.peer = uid;
     state.peerName = f ? f.username : ((findConv(uid) || {}).peer || {}).username || '';
@@ -188,6 +237,15 @@
     var c = findConv(uid);
     $('fz-peer-sub').textContent = c && c.last ? '最近联系 ' + fmtTime(c.last.created_at) : '还没有聊过';
     $('fz-menu').hidden = true;
+    var tools = $('fz-tools');
+    if (tools) tools.hidden = false;
+    var more = $('fz-more');
+    if (more) more.hidden = false;
+    $('fz-input').disabled = false;
+    $('fz-send').disabled = false;
+    $('fz-input').placeholder = '说点什么…';
+    var ro = $('fz-group-readonly');
+    if (ro) ro.remove();
     await loadMessages(uid);
     await markRead(uid);
     renderList();
@@ -227,6 +285,133 @@
   function scrollBottom() {
     var s = $('fz-stream');
     if (s) s.scrollTop = s.scrollHeight;
+  }
+
+  /* ---------------- 项目群：在好友页直接看 / 发项目讨论 ---------------- */
+
+  function setGroupReadonly(role) {
+    var ro = $('fz-group-readonly');
+    var canWrite = PROJECT_CAN_WRITE(role);
+    $('fz-input').disabled = !canWrite;
+    $('fz-send').disabled = !canWrite;
+    $('fz-input').placeholder = canWrite
+      ? '在项目群里说点什么…（@卡卡 可提问）'
+      : '你是 viewer，可以阅读项目讨论，但不能发言。';
+    if (!canWrite && !ro) {
+      ro = document.createElement('div');
+      ro.id = 'fz-group-readonly';
+      ro.className = 'fz-proj-readonly';
+      ro.textContent = '只读：viewer 可以看群聊，不能发言。';
+      var composer = document.querySelector('.fz-composer');
+      if (composer) composer.insertBefore(ro, composer.firstChild);
+    } else if (canWrite && ro) {
+      ro.remove();
+    }
+  }
+
+  async function openProject(pid) {
+    pid = Number(pid);
+    if (!pid) return;
+    var p = findProject(pid);
+    state.mode = 'project';
+    state.project = pid;
+    state.peer = 0;
+    state.projLastId = 0;
+    state.groupRole = (p && p.role) || '';
+    $('fz-empty').hidden = true;
+    $('fz-chat').hidden = false;
+    $('fz-peer-name').textContent = (p && p.name) || ('项目 #' + pid);
+    $('fz-peer-avatar').textContent = '项';
+    $('fz-peer-sub').textContent = '项目群 · ' + ((p && p.member_count) || 0) + ' 位成员 · ' +
+      (PROJECT_ROLE_TEXT[state.groupRole] || state.groupRole || '');
+    $('fz-menu').hidden = true;
+    var more = $('fz-more');
+    if (more) more.hidden = true;
+    var tools = $('fz-tools');
+    if (tools) tools.hidden = true;
+    setGroupReadonly(state.groupRole);
+    await loadProjectMessages();
+    renderList();
+  }
+
+  async function loadProjectMessages(keep) {
+    if (state.mode !== 'project' || !state.project) return;
+    var data;
+    try {
+      data = await api('/api/projects/' + state.project + '/messages?limit=100', { fresh: true });
+    } catch (e) {
+      $('fz-stream').innerHTML = '<div class="fz-blank">' + esc(e.message || '群聊加载失败') + '</div>';
+      return;
+    }
+    var items = (data && data.items) || [];
+    var stream = $('fz-stream');
+    if (!keep) { stream.innerHTML = ''; state.projLastId = 0; }
+    items.forEach(function (m) {
+      if (Number(m.id) <= state.projLastId) return;
+      state.projLastId = Number(m.id);
+      stream.appendChild(renderGroupMsg(m));
+    });
+    if (!items.length && !keep) {
+      stream.innerHTML = '<div class="fz-blank">这个项目群还没有讨论<br><span class="tiny faint">成员在项目页「讨论」里发言、卡卡播报进展，都会出现在这里</span></div>';
+    }
+    scrollBottom();
+  }
+
+  function renderGroupMsg(m) {
+    var mine = Number(m.user_id) === Number((boot.me || {}).id) && m.kind !== 'kaka';
+    var wrap = document.createElement('div');
+    wrap.className = 'fz-msg ' + (m.kind === 'kaka' ? 'kaka' : (mine ? 'mine' : 'theirs'));
+    var av = document.createElement('span');
+    av.className = 'fz-avatar sm';
+    av.textContent = m.kind === 'kaka' ? '卡' : initial(m.username || '?');
+    var body = document.createElement('div');
+    body.className = 'fz-group-body';
+    var meta = document.createElement('div');
+    meta.className = 'fz-group-meta';
+    meta.textContent = (m.kind === 'kaka' ? '卡卡 · 播报' : (m.username || '成员')) +
+      ' · ' + fmtTime(m.created_at);
+    var bubble = document.createElement('div');
+    bubble.className = 'fz-bubble fz-group-text';
+    bubble.textContent = m.content || '';
+    body.appendChild(meta);
+    body.appendChild(bubble);
+    wrap.appendChild(av);
+    wrap.appendChild(body);
+    return wrap;
+  }
+
+  async function sendProject(content) {
+    if (state.mode !== 'project' || !state.project) return;
+    if (!PROJECT_CAN_WRITE(state.groupRole)) { toast('viewer 不能发言', true); return; }
+    var btn = $('fz-send');
+    btn.disabled = true;
+    try {
+      if (String(content).indexOf('@卡卡') === 0) {
+        await api('/api/projects/' + state.project + '/kaka/ask', {
+          method: 'POST', body: { question: String(content).slice(3).trim() }
+        });
+        toast('卡卡已回复，可在群聊中查看');
+      } else {
+        await api('/api/projects/' + state.project + '/messages', {
+          method: 'POST', body: { content: content }
+        });
+      }
+      await loadProjectMessages();
+    } catch (e) {
+      toast(e.message || '发送失败', true);
+    } finally {
+      if (PROJECT_CAN_WRITE(state.groupRole)) btn.disabled = false;
+    }
+  }
+
+  async function refreshProjectGroups() {
+    try {
+      var data = await api('/api/friends/projects', { fresh: true });
+      state.projects = (data && data.items) || [];
+      var p = findProject(state.project);
+      if (p) state.groupRole = p.role || state.groupRole;
+      if (state.tab === 'projects') renderList();
+    } catch (e) {}
   }
 
   function renderMsg(m) {
@@ -538,8 +723,14 @@
     state.minimized = true;
     $('fz').classList.add('fz-hidden');
     $('fz-mini').hidden = false;
-    $('fz-mini-name').textContent = state.peerAlias || state.peerName || '聊天';
-    $('fz-mini-avatar').textContent = initial(state.peerAlias || state.peerName);
+    if (state.mode === 'project') {
+      var p = findProject(state.project);
+      $('fz-mini-name').textContent = (p && p.name) || '项目群';
+      $('fz-mini-avatar').textContent = '项';
+    } else {
+      $('fz-mini-name').textContent = state.peerAlias || state.peerName || '聊天';
+      $('fz-mini-avatar').textContent = initial(state.peerAlias || state.peerName);
+    }
     updateMiniBadge();
     hist(uid || state.peer);
   }
@@ -797,6 +988,8 @@
       }
       var help = ev.target.closest('[data-help]');
       if (help) { ev.stopPropagation(); askForHelp(Number(help.dataset.help)); return; }
+      var group = ev.target.closest('[data-project]');
+      if (group) { openProject(Number(group.dataset.project)); return; }
       var item = ev.target.closest('[data-peer]');
       if (item) openPeer(item.dataset.peer);
     });
@@ -826,6 +1019,8 @@
         document.querySelectorAll('.fz-tabs button').forEach(function (b) { b.classList.remove('on'); });
         btn.classList.add('on');
         state.tab = btn.dataset.tab;
+        $('fz-find').placeholder = state.tab === 'projects' ? '搜项目群' : '找人 / 搜好友';
+        if (state.tab === 'projects' && !state.minimized) refreshProjectGroups();
         renderList();
       });
     });
@@ -844,6 +1039,7 @@
       var v = (t.value || '').trim();
       if (!v) return;
       t.value = '';
+      if (state.mode === 'project') { sendProject(v); return; }
       send('text', v);
     });
 
@@ -928,6 +1124,7 @@
     $('fz-min').addEventListener('click', function () { minimize(state.peer); });
     $('fz-mini').addEventListener('click', function () {
       restore();
+      if (state.mode === 'project' && state.project) { openProject(state.project); return; }
       var uid = Number(localStorage.getItem(MIN_KEY) || 0);
       if (uid) openPeer(uid);
     });
@@ -1036,7 +1233,9 @@
         await api('/api/social/settings', { method: 'PUT', body: { hide_friends: this.checked } });
         var link = document.querySelector('.nav-friends');
         if (link) link.style.display = this.checked ? 'none' : '';
-        toast(this.checked ? '导航入口已隐藏，仍可直接访问 /friends' : '导航入口已恢复');
+        var podBtn = document.getElementById('pod-friends');
+        if (podBtn) podBtn.style.display = this.checked ? 'none' : '';
+        toast(this.checked ? '入口已隐藏，仍可直接访问 /friends' : '入口已恢复');
       } catch (e) {
         this.checked = !this.checked;
         toast(e.message || '保存失败', true);
@@ -1076,8 +1275,10 @@
       state.friends = data.friends || [];
       state.pending = data.pending || [];
       state.suggested = data.suggested || [];
+      if (data.projects) state.projects = data.projects;
     }
     await refreshConvs();
+    await refreshProjectGroups();
     renderList();
     syncMeCount();
   }
@@ -1093,6 +1294,11 @@
 
   function poll() {
     if (document.hidden || state.minimized) return;
+    if (state.mode === 'project') {
+      refreshProjectGroups();
+      loadProjectMessages(true);
+      return;
+    }
     api('/api/dm/conversations', { fresh: true }).then(function (data) {
       state.conv = (data && data.items) || [];
       renderList();

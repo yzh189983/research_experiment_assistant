@@ -5,11 +5,13 @@
 """
 import json
 import time
+from datetime import datetime
 
 from flask import Blueprint, g, jsonify, request
 
 from core import auth, db, kaka
 from core.execution import policy
+from core.integration import data_manifest
 from core.social import dm as social_dm, friends as social_friends
 from web.deps import (_csv_response, _fail, _share_params, _share_public,
                       own_project_or_404)
@@ -39,9 +41,13 @@ def api_project_meta(pid):
     """N7：跨实验合并（meta）—— k≥2 个实验、同一指标、固定效应加权；只读。"""
     own_project_or_404(pid, "read")
     d = request.get_json(force=True) or {}
-    from core.analysis import meta
-    out = meta.merge(pid, str(d.get("metric") or ""), d.get("groups") or {},
-                     direction=str(d.get("direction") or "higher"),
+    from core.analysis import meta, metric_defs
+    metric = str(d.get("metric") or "")
+    direction = str(d.get("direction") or "")
+    if not direction and metric:
+        direction = metric_defs.direction(pid, metric, default="higher")
+    out = meta.merge(pid, metric, d.get("groups") or {},
+                     direction=direction or "higher",
                      uid=g._auth_user["id"])
     status = int(out.pop("status", 200))
     return jsonify(out), status
@@ -462,6 +468,148 @@ def api_project_message_add(pid):
     return jsonify({"ok": True, "id": mid})
 
 
+# ---------------- 项目任务清单：实验 / 负责人 / 预计与完成时间 ----------------
+
+def _task_ts(value, field="时间"):
+    """任务时间统一收成 epoch 秒：前端传数字，接口也接受 ISO 字符串。"""
+    if value in (None, ""):
+        return 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip()
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        raise ValueError(f"{field}格式不正确")
+
+
+def _task_experiment(pid, eid):
+    """任务关联的实验必须属于本项目，避免把别的项目实验挂进来。"""
+    exp = db.get_experiment(int(eid or 0))
+    if not exp or int(exp.get("project_id") or 0) != int(pid):
+        return None
+    return exp
+
+
+def _task_assignee(pid, uid):
+    """负责人必须是项目成员，保证「谁做」有权限看得到项目。"""
+    return db.q1("SELECT user_id FROM project_members WHERE project_id=? AND user_id=?",
+                 (int(pid), int(uid or 0)))
+
+
+@bp.get("/api/projects/<int:pid>/tasks")
+def api_project_tasks(pid):
+    own_project_or_404(pid)
+    return jsonify({"items": db.list_project_tasks(pid),
+                    "role": db.get_project_role(pid, uid=g._auth_user["id"]),
+                    "open": db.count_open_project_tasks(pid)})
+
+
+@bp.post("/api/projects/<int:pid>/tasks")
+def api_project_task_add(pid):
+    own_project_or_404(pid, "write")
+    d = request.get_json(force=True) or {}
+    eid = int(d.get("experiment_id") or 0)
+    assignee = int(d.get("assignee_id") or 0)
+    if not _task_experiment(pid, eid):
+        return jsonify({"error": "请选择本项目里的实验"}), 400
+    if not _task_assignee(pid, assignee):
+        return jsonify({"error": "负责人必须是项目成员"}), 400
+    try:
+        due = _task_ts(d.get("due_at"), "预计完成时间")
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    tid = db.add_project_task(pid, eid, assignee, due_at=due,
+                              title=str(d.get("title") or "").strip()[:120],
+                              uid=g._auth_user["id"])
+    db.add_audit(0, "project", "创建任务",
+                 {"task_id": int(tid), "experiment_id": eid, "assignee_id": assignee,
+                  "due_at": due}, uid=g._auth_user["id"], project_id=pid)
+    return jsonify({"ok": True, "id": tid,
+                    "items": db.list_project_tasks(pid)})
+
+
+@bp.put("/api/projects/<int:pid>/tasks/<int:tid>")
+def api_project_task_update(pid, tid):
+    own_project_or_404(pid)
+    task = db.get_project_task(tid, pid)
+    if not task:
+        return jsonify({"error": "任务不存在"}), 404
+    uid = int(g._auth_user["id"])
+    can_write = db.role_allows(db.get_project_role(pid, uid), "write")
+    is_assignee = int(task.get("assignee_id") or 0) == uid
+    if not can_write and not is_assignee:
+        return jsonify({"error": "只有项目编辑者或负责人可以更新任务"}), 403
+    d = request.get_json(force=True) or {}
+    updates = {}
+    try:
+        actual = None
+        if "completed_at" in d:
+            actual = _task_ts(d.get("completed_at"), "实际完成时间")
+        if "status" in d:
+            status = str(d.get("status") or "").strip().lower()
+            if status not in db.TASK_STATUSES:
+                return jsonify({"error": "任务状态只能是 todo / doing / done"}), 400
+            updates["status"] = status
+            # 标记完成时自动落「实际完成时间」；重新打开则清空，避免假完成
+            if status == "done":
+                updates["completed_at"] = (actual or float(task.get("completed_at") or 0)
+                                           or db.now())
+            else:
+                updates["completed_at"] = actual if actual is not None else 0.0
+        elif actual is not None:
+            # 只改「实际完成时间」时，填了时间就等于完成；清空时间不改状态
+            if actual > 0:
+                updates["completed_at"] = actual
+                if task.get("status") != "done":
+                    updates["status"] = "done"
+            elif task.get("status") != "done":
+                updates["completed_at"] = 0.0
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if can_write:
+        try:
+            if "due_at" in d:
+                updates["due_at"] = _task_ts(d.get("due_at"), "预计完成时间")
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        if "assignee_id" in d:
+            assignee = int(d.get("assignee_id") or 0)
+            if not _task_assignee(pid, assignee):
+                return jsonify({"error": "负责人必须是项目成员"}), 400
+            updates["assignee_id"] = assignee
+        if "experiment_id" in d:
+            eid = int(d.get("experiment_id") or 0)
+            if not _task_experiment(pid, eid):
+                return jsonify({"error": "请选择本项目里的实验"}), 400
+            updates["experiment_id"] = eid
+        if "title" in d:
+            updates["title"] = str(d.get("title") or "").strip()[:120]
+    elif any(k in d for k in ("assignee_id", "experiment_id", "due_at", "title")):
+        return jsonify({"error": "负责人只能更新任务状态与实际完成时间"}), 403
+    db.update_project_task(tid, pid, **updates)
+    if updates:
+        db.add_audit(0, "project", "更新任务",
+                     {"task_id": int(tid), "fields": sorted(updates)},
+                     uid=uid, project_id=pid)
+    return jsonify({"ok": True, "items": db.list_project_tasks(pid)})
+
+
+@bp.delete("/api/projects/<int:pid>/tasks/<int:tid>")
+def api_project_task_delete(pid, tid):
+    own_project_or_404(pid, "write")
+    if not db.get_project_task(tid, pid):
+        return jsonify({"error": "任务不存在"}), 404
+    db.delete_project_task(tid, pid)
+    db.add_audit(0, "project", "删除任务", {"task_id": int(tid)},
+                 uid=g._auth_user["id"], project_id=pid)
+    return jsonify({"ok": True, "items": db.list_project_tasks(pid)})
+
+
 @bp.get("/api/projects/<int:pid>/datasets")
 def api_project_datasets(pid):
     own_project_or_404(pid)
@@ -552,6 +700,158 @@ def api_project_dataset_delete(pid, did):
     db.delete_project_dataset(did, pid, uid=g._auth_user["id"])
     return jsonify({"ok": True})
 
+
+# ---- 第十九版 G2：数据清单 / 重叠 / 泄漏 ----
+
+def _dataset_host(pid, host_id, uid):
+    """解析这次清单扫描用哪台执行机；只允许项目成员名下的主机。"""
+    owner = int((db.get_project(pid) or {}).get("owner_id") or 0)
+    rows = db.q("""SELECT id, user_id FROM hosts
+                   WHERE user_id=? OR user_id IN
+                     (SELECT user_id FROM project_members WHERE project_id=?)""",
+                (owner, int(pid)))
+    allowed = {int(r["id"]): int(r["user_id"]) for r in rows}
+    hid = int(host_id or 0)
+    if hid:
+        if hid not in allowed:
+            return None, None
+        return hid, db.get_host(hid, uid=allowed[hid], include_secrets=True)
+    hid = db.ensure_local_host(uid)
+    return hid, db.get_host(hid, uid=uid, include_secrets=True)
+
+
+def _dataset_or_404(pid, did):
+    row = db.q1("SELECT * FROM project_datasets WHERE id=? AND project_id=?",
+                (int(did), int(pid)))
+    if not row:
+        return None
+    return dict(row)
+
+
+@bp.post("/api/projects/<int:pid>/datasets/<int:did>/manifest")
+def api_project_dataset_manifest(pid, did):
+    """在数据副本所在机器上扫描文件清单；空目录 / URL 数据明确说明未检查。"""
+    own_project_or_404(pid, "write")
+    ds = _dataset_or_404(pid, did)
+    if not ds:
+        return jsonify({"error": "数据集不存在"}), 404
+    d = request.get_json(silent=True) or {}
+    hid, host = _dataset_host(pid, d.get("host_id"), g._auth_user["id"])
+    if not host:
+        return jsonify({"error": "找不到可用的执行机"}), 400
+    result = data_manifest.generate(ds, host)
+    if not result.get("ok"):
+        return jsonify({"error": result.get("error") or "生成清单失败"}), 400
+    n = data_manifest.save_manifest(ds, result["files"], result["meta"])
+    info = db.dataset_manifest_info(did)
+    leak = data_manifest.leak(did)
+    db.add_audit(0, "dataset", "生成数据文件清单",
+                 {"dataset_id": int(did), "host_id": int(hid or 0), "files": n},
+                 uid=g._auth_user["id"], project_id=pid)
+    return jsonify({"ok": True, "files": n, "info": info,
+                    "leak": {"cross_split_ratio": leak["cross_split_ratio"],
+                             "cross_split_groups": leak["cross_split_groups"][:50],
+                             "split_counts": leak["split_counts"],
+                             "sampled": leak["sampled"]}})
+
+
+@bp.get("/api/projects/<int:pid>/datasets/<int:did>/leak")
+def api_project_dataset_leak(pid, did):
+    own_project_or_404(pid)
+    if not _dataset_or_404(pid, did):
+        return jsonify({"error": "数据集不存在"}), 404
+    return jsonify(data_manifest.leak(did))
+
+
+@bp.get("/api/projects/<int:pid>/datasets/overlap")
+def api_project_dataset_overlap(pid):
+    own_project_or_404(pid)
+    try:
+        a = int(request.args.get("a") or 0)
+        b = int(request.args.get("b") or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "a / b 需为数据集 id"}), 400
+    if not a or not b or a == b:
+        return jsonify({"error": "请选择两个不同的数据版本"}), 400
+    if not _dataset_or_404(pid, a) or not _dataset_or_404(pid, b):
+        return jsonify({"error": "数据集不存在"}), 404
+    return jsonify(data_manifest.overlap(pid, a, b))
+
+
+@bp.put("/api/projects/<int:pid>/datasets/check-settings")
+def api_project_dataset_check_settings(pid):
+    """项目级：严格模式下跨 split 重复从提醒升级为阻塞。"""
+    own_project_or_404(pid, "write")
+    d = request.get_json(force=True) or {}
+    strict = bool(d.get("strict"))
+    db.set_dataset_strict(pid, strict)
+    db.add_audit(0, "dataset", "数据检查严格模式",
+                 {"strict": strict}, uid=g._auth_user["id"], project_id=pid)
+    return jsonify({"ok": True, "strict": strict})
+
+
+
+
+# ---- 第十九版 G5：项目级阶段报告 ----
+
+def _report_range(args):
+    def parse(value, end=False):
+        text = str(value or "").strip()
+        if not text:
+            return 0.0
+        try:
+            return float(text)
+        except (TypeError, ValueError):
+            pass
+        try:
+            dt = datetime.strptime(text, "%Y-%m-%d")
+            ts = time.mktime(dt.timetuple())
+            return ts + (86399 if end else 0)
+        except ValueError:
+            return 0.0
+    return parse(args.get("from"), False), parse(args.get("to"), True)
+
+
+def _project_report_data(pid):
+    from core.analysis import project_report
+    ids = [x for x in (request.args.get("experiments") or "").split(",") if x.strip()]
+    start, end = _report_range(request.args)
+    return project_report.build(pid, experiment_ids=ids, start=start, end=end,
+                                limit=int(request.args.get("limit") or 50))
+
+
+@bp.get("/api/projects/<int:pid>/report.md")
+def api_project_report_md(pid):
+    own_project_or_404(pid, "read")
+    from core.analysis import project_report
+    body = project_report.markdown(_project_report_data(pid))
+    from flask import Response
+    return Response(body, mimetype="text/markdown; charset=utf-8", headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''project%s-report.md" % pid})
+
+
+@bp.get("/api/projects/<int:pid>/report.html")
+def api_project_report_html(pid):
+    own_project_or_404(pid, "read")
+    from core.analysis import project_report
+    from flask import Response
+    body = project_report.html(_project_report_data(pid))
+    return Response(body, mimetype="text/html; charset=utf-8")
+
+
+@bp.get("/api/projects/<int:pid>/report.docx")
+def api_project_report_docx(pid):
+    own_project_or_404(pid, "read")
+    from core.analysis import project_report
+    from flask import Response
+    try:
+        body = project_report.docx_bytes(_project_report_data(pid))
+    except ImportError:
+        return jsonify({"error": "服务器未安装 python-docx，无法导出 Word；"
+                                 "请用 HTML 打印或导出 Markdown"}), 501
+    return Response(body, mimetype="application/vnd.openxmlformats-officedocument."
+                                    "wordprocessingml.document", headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''project%s-report.docx" % pid})
 
 @bp.get("/api/projects/<int:pid>/gpu/resources")
 def api_project_gpu_resources(pid):

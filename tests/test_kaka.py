@@ -110,15 +110,30 @@ class TestKaka(unittest.TestCase):
             self.assertEqual(c["api_key"], "main-key")
             self.assertTrue(kaka._llm_ready())
 
-    def test_model_config_can_be_disabled(self):
+    def test_legacy_kaka_switch_is_ignored(self):
         fake = {
             "llm": {"base_url": "x", "api_key": "k", "model": "m"},
             "kaka": {"enabled": False, "model": "kaka-model", "base_url": "",
                      "api_key": "", "temperature": 0.2, "max_tokens": 1200},
         }
         with mock.patch.object(config, "load_config", return_value=fake):
-            self.assertFalse(kaka._llm_ready())
-            self.assertEqual(kaka._llm_cfg()["model"], "kaka-model")
+            # 设置页已没有开关，旧的「关闭」不能把卡卡永久锁在规则模式
+            self.assertTrue(kaka._llm_ready())
+            # 卡卡不再有独立模型：残留的 kaka-model 不生效，始终跟随大模型
+            self.assertEqual(kaka._llm_cfg()["model"], "m")
+
+    def test_chat_passes_selected_model(self):
+        seen = {}
+
+        def fake_chat(messages, system=None, json_mode=False, model=None):
+            seen["model"] = model
+            return "好的"
+
+        with mock.patch.object(kaka, "_llm_ready", return_value=True), \
+             mock.patch.object(kaka, "_llm_chat", side_effect=fake_chat):
+            r = kaka.chat(self.uid, "用哪个模型？", scope="global", model="glm-4-flash")
+        self.assertEqual(seen["model"], "glm-4-flash")
+        self.assertEqual(r["model"], "glm-4-flash")
 
     def test_ask_prefers_model_when_available(self):
         with mock.patch.object(kaka, "_llm_ready", return_value=True), \
@@ -220,7 +235,7 @@ class TestKaka(unittest.TestCase):
     def test_chat_keeps_history_and_context(self):
         seen = []
 
-        def fake_chat(messages, system=None, json_mode=False):
+        def fake_chat(messages, system=None, json_mode=False, model=None):
             seen.append([m["content"] for m in messages])
             return f"第 {len(seen)} 次回答"
 

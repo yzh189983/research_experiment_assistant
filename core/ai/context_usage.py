@@ -40,13 +40,17 @@ def estimate_tokens(text):
 
 
 def context_window(model=None):
-    """窗口上限：用户配置优先，其次按模型名推断，默认 128K。"""
+    """窗口上限：用户配置优先，其次按模型名推断，默认 128K。
+
+    对话里可以切模型，所以优先看当前这一轮传入的 model 名；
+    显式配置读 llm 段（旧版 kaka.context_window 仍兼容）。
+    """
     cfg = config.load_config()
     k = cfg.get("kaka") or {}
-    explicit = int(k.get("context_window") or 0)
+    explicit = int((cfg.get("llm") or {}).get("context_window") or k.get("context_window") or 0)
     if explicit >= 1000:
         return explicit
-    name = str(model or k.get("model") or (cfg.get("llm") or {}).get("model") or "").lower()
+    name = str(model or (cfg.get("llm") or {}).get("model") or k.get("model") or "").lower()
     for tag, size in (("200k", 200000), ("128k", 128000), ("64k", 64000),
                       ("32k", 32000), ("16k", 16000), ("8k", 8000)):
         if tag in name:
