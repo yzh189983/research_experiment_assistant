@@ -5,6 +5,11 @@
 
 风格：neurips / acl / cvpr 三套 documentclass；指标与判据表用 booktabs 三线表，
 数据版本与代码快照进表格，审计轨迹进附录 verbatim。
+
+中文按引擎分流：Overleaf 默认的 pdfLaTeX 走 CJKutf8 + 宋体（gbsn，TeX Live 自带，
+不依赖字体宏包），XeLaTeX/LuaLaTeX 走 ctex。首行的 `% !TEX program = xelatex`
+只对 TeXstudio/VS Code 这类编辑器有意义，Overleaf 不认 magic comment，所以
+不能只靠它切引擎。
 """
 from __future__ import annotations
 
@@ -19,17 +24,17 @@ from core.analysis.report import db_time, process_summary
 _TEX_STYLES = {
     "neurips": {
         "label": "NeurIPS",
-        "header": ["% 目标模板：NeurIPS（把下行换成官方 \\usepackage{neurips_2024} 即可投稿）",
+        "header": ["% 目标模板：NeurIPS（换官方模板时保留下面的中文支持块）",
                    "\\documentclass[10pt]{article}"],
     },
     "acl": {
         "label": "ACL",
-        "header": ["% 目标模板：ACL（换成官方 \\usepackage{acl} + aclpub 即可投稿）",
+        "header": ["% 目标模板：ACL（换成官方 acl + aclpub 时保留中文支持块）",
                    "\\documentclass[11pt]{article}"],
     },
     "cvpr": {
         "label": "CVPR",
-        "header": ["% 目标模板：CVPR（换成官方 \\usepackage{cvpr} 即可投稿）",
+        "header": ["% 目标模板：CVPR（换成官方 cvpr 时保留中文支持块）",
                    "\\documentclass[10pt,twocolumn]{article}"],
     },
 }
@@ -38,11 +43,29 @@ _TEX_ESC = {
     "\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$", "#": r"\#",
     "_": r"\_", "{": r"\{", "}": r"\}", "~": r"\textasciitilde{}",
     "^": r"\textasciicircum{}",
+    # 中文正文里常混进的比较符号：Latin Modern 没有对应字形，不转成数学模式
+    # 会在 XeLaTeX 里丢字（编译能过，PDF 上却是空白）。
+    "≥": r"$\geq$", "≤": r"$\leq$", "≈": r"$\approx$", "≠": r"$\neq$",
+    "±": r"$\pm$", "×": r"$\times$", "−": r"$-$", "→": r"$\rightarrow$",
+    "←": r"$\leftarrow$", "∞": r"$\infty$",
+    # 其余常见非 ASCII 字符：pdfLaTeX + CJKutf8 只给 CJK 区字符配了字体，
+    # 这些符号不转义会报 “Unicode character ... not set up”。
+    "—": "---", "–": "--", "…": r"\dots{}", "°": r"$^{\circ}$", "·": r"$\cdot$",
+    "α": r"$\alpha$", "β": r"$\beta$", "γ": r"$\gamma$", "δ": r"$\delta$",
+    "ε": r"$\epsilon$", "θ": r"$\theta$", "λ": r"$\lambda$", "μ": r"$\mu$",
+    "σ": r"$\sigma$", "τ": r"$\tau$", "φ": r"$\phi$", "ω": r"$\omega$",
+    "Δ": r"$\Delta$", "Σ": r"$\Sigma$", "Ω": r"$\Omega$",
 }
 
 
 def tex_escape(text):
     return "".join(_TEX_ESC.get(ch, ch) for ch in str(text if text is not None else ""))
+
+
+def _tex_label(text):
+    """标签只留安全字符：中文标题不能直接进 \\label。"""
+    return "".join(c if c.isascii() and (c.isalnum() or c in "-_") else "_"
+                   for c in str(text)) or "fig"
 
 
 def _tex_table(headers, rows, caption=""):
@@ -71,17 +94,51 @@ def styles():
     return [{"id": k, "label": v["label"]} for k, v in _TEX_STYLES.items()]
 
 
-def latex(r, style="neurips"):
-    """把 report.build() 的结果渲染成完整 .tex 源码。"""
+def _tex_cite(items):
+    """G3：正文里用 \\cite 标出来源文献（只标 relation=source 的）。"""
+    keys = []
+    try:
+        from core.analysis import refs as refs_mod
+        keys = [refs_mod.bibtex_key(x) for x in (items or [])
+                if str(x.get("relation") or "source") == "source"]
+    except Exception:
+        keys = []
+    return ("\\noindent\\textbf{来源文献：}\\cite{%s}" % ",".join(keys)) if keys else ""
+
+
+def _tex_bibliography(items):
+    try:
+        from core.analysis import refs as refs_mod
+        return refs_mod.tex_section(items or [])
+    except Exception:
+        return [], []
+
+
+def latex(r, style="neurips", figures=None, main_table=False):
+    """把 report.build() 的结果渲染成完整 .tex 源码。
+
+    figures: [{"path": "figures/fig_acc.pdf", "title": "acc"}, …]，给了就插一节
+    「图表」并用 \\includegraphics 引用；论文素材包靠这个让图在 Overleaf 里直接可见。
+
+    中文必须按引擎分流：Overleaf 默认 pdfLaTeX，ctex 的 fandol 字体在 pdfTeX
+    下不可用（会报 ``CTeX fontset `fandol' is unavailable``），所以 pdfTeX 分支
+    改用 CJKutf8 + gbsn（TeX Live 自带 arphic 字体）；XeLaTeX 才用 ctex。
+    """
     st = _TEX_STYLES.get((style or "neurips").lower(), _TEX_STYLES["neurips"])
     s = r.get("summary") or {}
     p = r.get("plan") or {}
     v = r.get("verification") or {}
     crit = r.get("criteria") or {}
 
-    out = list(st["header"]) + [
-        "\\usepackage[utf8]{inputenc}",
-        "\\usepackage[T1]{fontenc}",
+    out = ["% !TEX program = xelatex"] + list(st["header"]) + [
+        "\\usepackage{iftex}",
+        # pdfLaTeX（Overleaf 默认）：CJKutf8 + gbsn，字体随 TeX Live 的 arphic 包，
+        # 不需要系统字体；XeLaTeX/LuaLaTeX 才用 ctex（fandol 只支持这两种引擎）。
+        "\\ifPDFTeX",
+        "  \\usepackage{CJKutf8}",
+        "\\else",
+        "  \\usepackage[UTF8]{ctex}",
+        "\\fi",
         "\\usepackage[margin=1in]{geometry}",
         "\\usepackage{booktabs}",
         "\\usepackage{graphicx}",
@@ -94,6 +151,7 @@ def latex(r, style="neurips"):
             r.get("id"), tex_escape(db_time(time.time()))),
         "\\date{}",
         "\\begin{document}",
+        "\\ifPDFTeX\\begin{CJK*}{UTF8}{gbsn}\\fi",
         "\\maketitle",
         "",
         "\\begin{abstract}",
@@ -103,6 +161,7 @@ def latex(r, style="neurips"):
         "",
         "\\section{创新点}",
         tex_escape((r.get("innovation") or "—").strip()),
+        _tex_cite(r.get("refs") or []),
         "",
         "\\section{实验方案}",
         "\\textbf{核心命题：}%s\\\\" % tex_escape(p.get("core_claim") or p.get("title") or "—"),
@@ -172,6 +231,24 @@ def latex(r, style="neurips"):
         if s.get("paper_paragraph"):
             out += ["\\section{论文结果段落}", tex_escape(s["paper_paragraph"]), ""]
 
+    # 图源：素材包里 fig_*.pdf 是矢量原图，正文用 \includegraphics 引用；
+    # 不引用的话 Overleaf 只能看到一堆打不开的二进制文件。
+    figs = [f for f in (figures or []) if f.get("path")]
+    if figs:
+        out += ["\\section{图表}", ""]
+        for f in figs:
+            title = f.get("title") or f.get("path")
+            out += ["\\begin{figure}[htbp]",
+                    "  \\centering",
+                    "  \\includegraphics[width=0.92\\linewidth]{%s}" % f["path"],
+                    "  \\caption{%s}" % tex_escape(title),
+                    "  \\label{fig:%s}" % _tex_label(title),
+                    "\\end{figure}", ""]
+
+    # 论文素材包的 main.tex 顺带把主表也 \input 进来，表与图都在同一份可编译稿里。
+    if main_table:
+        out += ["\\section{主结果表}", "\\input{tables/tab_main.tex}", ""]
+
     out += ["\\section{数据与代码版本}",
             "代码快照 commit：%s\\\\" % tex_escape(r.get("code_sha") or "未记录")]
     ds = [d for d in (r.get("datasets") or []) if isinstance(d, dict)]
@@ -194,8 +271,15 @@ def latex(r, style="neurips"):
         out.append("GPU 用量：%s GPU·小时，预估成本 %s 元。" % (
             tex_escape(c.get("gpu_hours", 0)), tex_escape(c.get("total", 0))))
 
-    out += ["\\appendix", "\\section{实验过程审计}", "\\begin{verbatim}",
-            process_summary(r.get("audits"))[:12000], "\\end{verbatim}", "",
+    keys, bib = _tex_bibliography(r.get("refs") or [])
+    if keys:
+        out += ["\\section{参考文献}", "\\nocite{%s}" % ",".join(keys)] + bib
+    audit = process_summary(r.get("audits"))[:12000]
+    out += ["\\appendix", "\\section{实验过程审计}", "{\\small\\sloppy",
+            "\\begin{quote}"]
+    out += [tex_escape(line) + "\\\\" for line in audit.splitlines()]
+    out += ["\\end{quote}}", "",
+            "\\ifPDFTeX\\end{CJK*}\\fi",
             "\\end{document}", ""]
     return "\n".join(out)
 

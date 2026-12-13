@@ -100,14 +100,18 @@ def _j(text, default):
 
 
 def _llm_cfg():
-    """卡卡模型配置：单独配了就用单独的，没配的字段跟随主 LLM。"""
+    """卡卡与「大模型」共用一套模型配置：地址、Key、模型都跟随主 LLM。
+
+    只保留温度 / 输出上限这类「回答风格」参数。想换模型在对话窗口里选，
+    不再维护第二套模型名与 Key —— 两套配置只会互相覆盖，出问题很难查。
+    """
     all_cfg = config.load_config()
     k = all_cfg.get("kaka") or {}
     base = all_cfg.get("llm") or {}
     return {
-        "base_url": k.get("base_url") or base.get("base_url") or "",
-        "api_key": k.get("api_key") or base.get("api_key") or "",
-        "model": k.get("model") or base.get("model") or "",
+        "base_url": base.get("base_url") or "",
+        "api_key": base.get("api_key") or "",
+        "model": base.get("model") or "",
         "temperature": float(k.get("temperature") or 0.2),
         "max_tokens": int(k.get("max_tokens") or 1200),
         "context_window": int(k.get("context_window") or 0),
@@ -117,19 +121,29 @@ def _llm_cfg():
 
 
 def _llm_ready():
-    k = config.load_config().get("kaka") or {}
-    if not k.get("enabled", True):
-        return False
+    """有可用模型就用模型，否则退回规则模式。
+
+    卡卡不再有独立的「启用大模型驱动」开关（设置页已合并到大模型），
+    旧的 kaka.enabled 配置一并忽略 —— 否则关过一次的用户再也打不开。
+    """
     c = _llm_cfg()
+    if not c.get("model"):
+        return False
     # 本地 / 内网服务通常不校验 Key，不能只看 api_key
-    return bool(c.get("api_key") or (c.get("model") and presets.is_local_endpoint(c.get("base_url"))))
+    return bool(c.get("api_key") or presets.is_local_endpoint(c.get("base_url")))
 
 
-def _llm_chat(messages, system=None, json_mode=False):
-    """调用卡卡专用模型；未配置、熔断或出错时返回 None，交给规则兜底。"""
+def _llm_chat(messages, system=None, json_mode=False, model=None):
+    """调用卡卡模型；未配置、熔断或出错时返回 None，交给规则兜底。
+
+    model：本轮对话临时指定的模型（用户在对话窗口里选的），留空用主模型。
+    """
     if not _llm_ready():
         return None
     cfg = _llm_cfg()
+    want = str(model or "").strip()
+    if want:
+        cfg["model"] = want
     try:
         kw = {"cfg_override": cfg, "temperature": cfg["temperature"],
               "max_tokens": cfg["max_tokens"]}
@@ -485,7 +499,7 @@ def _audit_compress(eid, comp, uid=None):
 
 
 def chat(uid, question, scope="global", conversation_id=None, skill_keys=None,
-         extra_context=None):
+         extra_context=None, model=None):
     """多轮对话：带最近历史向模型提问，回答与问题都落库；失败退回规则。
     58：话题路由选会话（可指定 conversation_id）；55：注入本次选择的技能；
     57：记录上下文快照；56：采集经验。
@@ -568,16 +582,16 @@ def chat(uid, question, scope="global", conversation_id=None, skill_keys=None,
     messages = [{"role": h["role"], "content": h["content"]} for h in used_history]
     messages.append({"role": "user", "content": f"当前上下文：\n{context}\n\n问题：{question}"})
 
-    answer, source, tier, model = "", "rule", "unverified", ""
+    want_model = str(model or "").strip()
+    answer, source, tier, model = "", "rule", "unverified", want_model
     usage_info = None
     if _llm_ready():
-        raw = _llm_chat(messages, system=system)
+        raw = _llm_chat(messages, system=system, model=want_model)
         if raw:
             answer = raw.strip()[:1200]
             source = "llm"
-            # 卡卡模型没单独配 model 时会回落到主模型，此时按实际模型名展示，
-            # 否则前端标签只能显示笼统的「LLM」。
-            model = _llm_cfg().get("model") or ""
+            # 本轮指定了模型就显示它，否则显示主模型，前端标签才不会笼统地写「LLM」。
+            model = str(model or "").strip() or _llm_cfg().get("model") or ""
             if not model:
                 _used = llm.last_usage()
                 model = str((_used or {}).get("model") or "") if isinstance(_used, dict) else ""

@@ -5,6 +5,7 @@
 """
 import posixpath
 
+import config
 from core import db
 
 MAX_DEPTH = 3                     # 最多往下走 3 层（输出目录常见结构）
@@ -83,7 +84,8 @@ def _abs_path(artifact):
     if rel.startswith("/"):
         return rel
     run = db.q1("SELECT remote_dir FROM runs WHERE id=?", (int(artifact.get("run_id") or 0),))
-    base = (run or {}).get("remote_dir") or ""
+    # 库里存的是相对数据根的形式（或远端绝对路径），用前先还原成本机可用路径
+    base = config.resolve_path((run or {}).get("remote_dir") or "")
     return posixpath.join(base, rel) if base else rel
 
 

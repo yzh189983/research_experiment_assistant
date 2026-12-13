@@ -2,6 +2,50 @@
 const EXP_ID = window.__EXP__.id;
 const HOSTS = window.__HOSTS__ || [];
 let EXP = window.__EXP__;
+
+/* R5：记录最近访问的实验，⌘K 空态与搜索页「最近访问」共用 */
+(function recordRecentVisit() {
+  try {
+    const KEY = 'rekit-recent-visits';
+    const rows = JSON.parse(localStorage.getItem(KEY) || '[]') || [];
+    const item = { id: EXP.id, title: EXP.title, href: '/exp/' + EXP.id };
+    const next = [item].concat(rows.filter(x => x && x.id !== EXP.id)).slice(0, 5);
+    localStorage.setItem(KEY, JSON.stringify(next));
+  } catch (e) { /* 隐私模式不记录 */ }
+})();
+
+/* R8：审计 / AI 输出不再随首屏 JSON 下发，打开对应面板时再取，加载失败可重试 */
+async function loadAudits(force) {
+  if ((EXP.__audits_loaded && !force) || EXP.__auditsLoading) return;
+  EXP.__auditsLoading = true;
+  try {
+    EXP.audits = (await api(`/api/experiments/${EXP_ID}/audits`, { noCache: true })) || [];
+    EXP.__audits_loaded = true;
+    safeRender(renderAudits);
+    safeRender(updatePreviews);
+  } catch (e) {
+    const body = $('audit-body');
+    if (body) body.innerHTML = '<div class="empty">审计记录加载失败。收起再展开面板可重试。</div>';
+  } finally {
+    EXP.__auditsLoading = false;
+  }
+}
+
+async function loadAITrust(force) {
+  if ((EXP.__ai_loaded && !force) || EXP.__aiLoading) return;
+  EXP.__aiLoading = true;
+  try {
+    EXP.ai_outputs = (await api(`/api/experiments/${EXP_ID}/ai-outputs`, { noCache: true })) || [];
+    EXP.__ai_loaded = true;
+    safeRender(renderAITrust);
+    safeRender(updatePreviews);
+  } catch (e) {
+    const box = $('ai-trust-body');
+    if (box) box.innerHTML = '<div class="empty">AI 输出加载失败。收起再展开面板可重试。</div>';
+  } finally {
+    EXP.__aiLoading = false;
+  }
+}
 let LLM_OK = window.__LLM_OK__;
 const PERM = window.__PERM__ || {
   can_write: true, can_run: true, can_delete: true, can_share: true, can_manage: true
@@ -61,6 +105,7 @@ const S = {
   overlayX: 'step',     // U2：横轴 step | wall
   overlayDiff: false,   // U2：只看差异明显的曲线
   lastPrecheck: null,   // U3：最近一次提交前预检结果，用于提交后回看
+  lastCodeError: '',    // 上一次生成代码失败的原因：代码写不出来时，方案里多半缺指标/基线/实现细节
 };
 
 const $ = id => document.getElementById(id);
@@ -91,6 +136,10 @@ function renderAITrust() {
   const box = $('ai-trust-body');
   const list = EXP.ai_outputs || [];
   if (!box) return;
+  if (!EXP.__ai_loaded && !Array.isArray(EXP.ai_outputs)) {
+    box.innerHTML = '<div class="empty">AI 输出按需加载，展开本面板后显示。</div>';
+    return;
+  }
   if (!list.length) {
     box.innerHTML = '<div class="empty">还没有 AI 输出记录。生成方案、代码、总结或诊断后会自动登记。</div>';
     return;
@@ -200,8 +249,10 @@ function updatePreviews() {
   const planText = cleanText(($('plan-body') || {}).textContent, 160);
   setPreview('preview-plan', '实验方案', planText || '还没有生成实验方案',
     planText ? null : { kind: 'plan', label: '生成方案' });
+  const codeLoc = (EXP.placement || {}).remote_dir || (EXP.placement || {}).planned_dir || '';
   setPreview('preview-code', '实验代码', S.files.length
     ? `${S.files.length} 个文件 · 入口 ${S.curFile || (S.files[0] && S.files[0].path) || 'main.py'}`
+      + (codeLoc ? ` · 服务器目录 ${codeLoc}` : '')
     : '还没有生成实验代码', S.files.length ? null : { kind: 'code', label: '生成代码' });
   setPreview('preview-summary', '实验结论', cleanText(($('summary-body') || {}).textContent, 160) || '还没有生成实验结论');
   const hypCounts = (EXP.hypotheses || {}).counts || {};
@@ -209,10 +260,13 @@ function updatePreviews() {
     ? `${hypCounts.total} 条 · 支持 ${hypCounts.supported || 0} · 待判定 ${hypCounts.pending || 0}`
     : '还没有假设');
   setPreview('preview-criteria', '预注册判据', cleanText(($('criteria-body') || {}).textContent, 160) || '还没有设置判据');
-  setPreview('preview-audit', '过程审计', cleanText(($('audit-count') || {}).textContent, 40) || '0 条记录');
-  setPreview('preview-trust', 'AI 可信', (EXP.ai_outputs || []).length
-    ? `${(EXP.ai_outputs || []).length} 条输出 · ${(EXP.ai_outputs || []).filter(x => x.tier === 'verified').length} 条实测支持 · ${(EXP.ai_outputs || []).filter(x => x.tier === 'unverified').length} 条待验证`
-    : '还没有 AI 输出记录');
+  setPreview('preview-audit', '过程审计', EXP.__audits_loaded
+    ? (cleanText(($('audit-count') || {}).textContent, 40) || '0 条记录') : '打开面板查看');
+  setPreview('preview-trust', 'AI 可信', EXP.__ai_loaded
+    ? ((EXP.ai_outputs || []).length
+      ? `${(EXP.ai_outputs || []).length} 条输出 · ${(EXP.ai_outputs || []).filter(x => x.tier === 'verified').length} 条实测支持 · ${(EXP.ai_outputs || []).filter(x => x.tier === 'unverified').length} 条待验证`
+      : '还没有 AI 输出记录')
+    : '打开面板查看');
   setPreview('preview-usage', '成本复现', cleanText(($('usage-body') || {}).textContent, 160) || '还没有用量数据');
 }
 
@@ -242,7 +296,11 @@ function setWorkOpen(name, open) {
   btn.textContent = open ? '收起 ↑' : '查看 →';
   btn.setAttribute('aria-expanded', open ? 'true' : 'false');
   writeCardState(name, open);
-  if (open) updatePreviews();
+  if (open) {
+    if (name === 'audit') loadAudits();
+    if (name === 'trust') loadAITrust();
+    updatePreviews();
+  }
 }
 
 function toggleWork(name) {
@@ -321,7 +379,9 @@ const PANEL_TITLES = {
   trust: 'AI 可信与证据',
   criteria: '预注册判据',
   audit: '过程审计',
-  usage: '成本与复现'
+  usage: '成本与复现',
+  // G4：迭代计划也走同一个弹窗；漏登记会让「10 迭代计划」按钮点了没反应
+  iteration: '迭代计划'
 };
 let panelTrigger = null;
 
@@ -399,7 +459,25 @@ function renderPlan() {
   const impl = p.implementation || {};
   const vars = p.variables || {};
 
-  box.innerHTML = `
+  // 代码生成失败时，方案卡顶部直接给「按报错补全方案」的入口。
+  // 截断类报错（模型把预算花在思考上）要的是精简方案，不是补细节，文案得分开。
+  const truncated = isTruncationError(S.lastCodeError);
+  const alertBox = S.lastCodeError ? `
+    <div class="plan-alert" role="alert">
+      <div class="plan-alert-head">
+        <b>上次生成代码失败</b>
+        <span class="tiny">${truncated
+          ? '模型把输出预算花在思考上了，方案需要更精简'
+          : '多半是方案里的指标 / 基线 / 实现细节不够具体'}</span>
+      </div>
+      <div class="plan-alert-msg">${esc(S.lastCodeError)}</div>
+      <div class="plan-alert-ops">
+        <button class="btn sm" id="btn-fix-plan">${truncated ? '精简方案后重试' : '按这个报错补全方案'}</button>
+        <button class="btn ghost sm" id="btn-fix-plan-dismiss">先不管</button>
+      </div>
+    </div>` : '';
+
+  box.innerHTML = alertBox + `
     <div class="plan-block">
       <div class="plan-label">核心命题</div>
       <div class="claim">${esc(p.core_claim || p.title)}</div>
@@ -453,6 +531,31 @@ function renderPlan() {
       doPlan(v);
     };
   }
+
+  const fixPlan = box.querySelector('#btn-fix-plan');
+  if (fixPlan) fixPlan.onclick = () => doPlan(fixPlanFeedback(), S.lastCodeError);
+  const dismissFix = box.querySelector('#btn-fix-plan-dismiss');
+  if (dismissFix) dismissFix.onclick = () => { S.lastCodeError = ''; renderPlan(); };
+}
+
+/* 输出撞上限 / 思考吃光预算：这时候该砍规模，补细节只会让方案更长 */
+function isTruncationError(msg) {
+  return /输出预算|截断|长度上限|思考|reasoning/i.test(String(msg || ''));
+}
+
+/* 「按报错补全方案」附带给模型的要求：报错是截断就砍规模，否则补细节 */
+function fixPlanFeedback() {
+  if (isTruncationError(S.lastCodeError)) {
+    return '上一次生成代码时模型输出被截断了（不是方案不够详细，而是方案太大写不完）。'
+      + '请在保持研究命题与主结论不变的前提下精简方案：'
+      + '① 消融与基线合并成一条配置循环能跑完的 2-3 个变体，其余降级为「可选/说明」；'
+      + '② 去掉图表、报告、多文件拆分这类非必要产出，只保留单脚本能算的核心指标；'
+      + '③ 指标控制在 5 个以内，每个都写清楚一行代码怎么算出来。';
+  }
+  return '上一次生成代码失败了。请按那次报错补全方案，重点补三件事：'
+    + '① 至少 2 个能程序化计算、并逐行上报的指标（给英文名和计算方式）；'
+    + '② baseline 与消融具体怎么做（不是只写名字）；'
+    + '③ 能直接写成代码的实现步骤（用什么框架、数据怎么加载、训练/评估多少轮、每步产出什么数字）。';
 }
 
 /* ---------------- 渲染：代码 ---------------- */
@@ -560,12 +663,16 @@ function renderSummary() {
     $('num-sum').className = 'sec-num';
     $('btn-summarize').style.display = 'none';
     $('btn-export').style.display = 'none';
+    $('btn-export-cloud').style.display = 'none';
+    $('cloud-doc-provider').style.display = 'none';
     $('btn-save-conclusion').style.display = 'none';
     return;
   }
   if (s.error) {
     box.innerHTML = `<div class="empty" style="color:var(--err)">总结失败：${esc(s.error)}</div>`;
     $('btn-save-conclusion').style.display = 'none';
+    $('btn-export-cloud').style.display = 'none';
+    $('cloud-doc-provider').style.display = 'none';
     return;
   }
   $('num-sum').className = 'sec-num done';
@@ -575,6 +682,8 @@ function renderSummary() {
     $('btn-review').style.display = '';
   }
   $('btn-export').style.display = '';
+  $('btn-export-cloud').style.display = '';
+  $('cloud-doc-provider').style.display = '';
   $('btn-save-conclusion').style.display = (PERM.can_write && EXP.project && EXP.project.id) ? '' : 'none';
   renderReview();
   $('btn-export-docx').style.display = '';
@@ -1026,6 +1135,11 @@ async function saveCriteria(lock) {
 function renderAudits() {
   const body = $('audit-body');
   if (!body) return;
+  if (!EXP.__audits_loaded && !Array.isArray(EXP.audits)) {
+    $('audit-count').textContent = '按需加载';
+    body.innerHTML = '<div class="empty">审计轨迹按需加载，展开本面板后显示。</div>';
+    return;
+  }
   const audits = EXP.audits || [];
   $('audit-count').textContent = `${audits.length} 条记录`;
   if (!audits.length) {
@@ -1204,7 +1318,7 @@ async function downloadPaperKit(btn) {
     a.download = `paper-kit-${EXP_ID}.zip`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-    toast('素材包已下载：tex + 主表 + 图源 + 复现脚本 + 清单');
+    toast('素材包已下载：tex + 主表 + 图源 + 复现脚本 + 清单；上传 Overleaf 可直接编译');
     loadPaperKitChecklist();
   } catch (e) {
     toast(e.message, true);
@@ -1346,7 +1460,7 @@ function renderGuard() {
       <button class="btn sm btn-primary-action" id="guard-save">保存护栏</button>
     </div>
     <label class="tiny" style="display:flex;gap:6px;align-items:center;margin-top:8px">
-      <input type="checkbox" id="guard-auto" ${g.auto_heal ? 'checked' : ''}> 触发后自动处置（换更大显存卡 / 原地重试）
+      <input type="checkbox" id="guard-auto" ${g.auto_heal ? 'checked' : ''}> 触发后自动处置（换卡 / 重试；代码类报错 AI 修复后重跑）
     </label>` : `<div class="tiny faint" style="margin-top:6px">自动处置：${g.auto_heal ? '已开启' : '关闭'}</div>`}
   </div>`;
   if (!editable) return;
@@ -1635,7 +1749,51 @@ function renderDiagnosis(run) {
       <div style="font-size:13.5px"><b>可能原因：</b>${esc(dg.cause)}</div>
       <div class="tiny faint mono" style="margin:6px 0">第 ${dg.evidence?.line_no || '?'} 行：${esc(dg.evidence?.line || '')}</div>
       <div class="profile-label">建议动作</div><ul class="tiny" style="margin:4px 0 0 18px;padding:0">${fixes}</ul>
+      ${PERM.can_write ? `<div class="profile-label" style="margin-top:12px">让 AI 按这次报错改代码</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+        <button class="btn sm" id="btn-ai-repair"${LLM_OK ? '' : ' disabled title="先到设置里配置大模型"'}>AI 修复并重跑</button>
+        <button class="btn ghost sm" id="btn-ai-repair-only"${LLM_OK ? '' : ' disabled title="先到设置里配置大模型"'}>只修复代码</button>
+        ${(EXP.guard || {}).auto_heal ? '' : '<button class="btn ghost sm" id="btn-enable-auto-repair">以后失败自动修复并重跑</button>'}
+      </div>
+      <div class="tiny faint" style="margin-top:6px">${LLM_OK ? '修复会写入审计，原代码可用血缘回溯；自动处置同一实验 10 分钟内最多一次。' : 'AI 修复需要先配置大模型：去「设置 → 模型」填 API Key 后刷新本页。'}</div>` : ''}
     </div>`;
+  const repairBtn = $('btn-ai-repair');
+  if (repairBtn) repairBtn.onclick = () => doRepair(true);
+  const repairOnlyBtn = $('btn-ai-repair-only');
+  if (repairOnlyBtn) repairOnlyBtn.onclick = () => doRepair(false);
+  const autoRepairBtn = $('btn-enable-auto-repair');
+  if (autoRepairBtn) autoRepairBtn.onclick = async () => {
+    try {
+      const r = await api(`/api/experiments/${EXP_ID}/guard`, {
+        method: 'POST',
+        body: { rules: (EXP.guard || {}).rules || [], auto_heal: true }
+      });
+      EXP.guard = r.guard;
+      renderDiagnosis(S.run);
+      toast('已开启：以后失败会按诊断自动处置，代码类报错由 AI 修复后重跑');
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+async function doRepair(rerun) {
+  const run = S.run || {};
+  if (!run.id) return toast('找不到失败的运行记录', true);
+  const ok = await confirmDanger({
+    title: rerun ? 'AI 修复并重跑' : 'AI 修复代码',
+    level: 'warn', confirmText: rerun ? '修复并重跑' : '只修复',
+    message: 'AI 会读取这次失败的日志与诊断，修改实验代码' + (rerun ? '，然后自动重新运行。' : '，不会自动重跑。'),
+    consequences: [
+      '修改会写入审计，可用代码血缘回溯到旧快照',
+      '重跑会使用当前服务器与数据版本'
+    ]
+  });
+  if (!ok) return;
+  try {
+    await api(`/api/experiments/${EXP_ID}/repair`, {
+      method: 'POST', body: { run_id: run.id, rerun: !!rerun }
+    });
+    toast('AI 正在按报错修复代码…');
+  } catch (e) { toast(e.message, true); }
 }
 
 function renderReview() {
@@ -1658,20 +1816,37 @@ function renderReview() {
   </div>`;
 }
 
+let lineageLimit = 20;
+let lineageOnlyFailed = false;
+
 function renderLineage() {
   // Git 快照表单独占一个容器：血缘图 / 批量 / 产物面板都在同一个 #lineage-panel 下，
   // 不能再整块 innerHTML 覆盖，否则重绘会把它们抹掉。
   const box = $('lineage-git');
   if (!box) return;
-  const runs = EXP.runs || [];
-  if (!runs.length) {
+  const all = EXP.runs || [];
+  if (!all.length) {
     box.innerHTML = `<div class="lineage-empty">还没有代码快照。每次「运行实验」前都会自动提交当前工作区并锁定 commit。</div>`;
     return;
   }
+  // R8：默认只渲染 20 条；#run-<id> 深链若指向更靠后的 run，先把它包含进来再定位
+  const failedStates = ['failed', 'lost', 'stopped'];
+  const shown = lineageOnlyFailed ? all.filter(r => failedStates.includes(r.status)) : all;
+  const mHash = /^#run-(\d+)$/.exec(location.hash || '');
+  let limit = lineageLimit;
+  if (mHash) {
+    const idx = shown.findIndex(r => String(r.id) === mHash[1]);
+    if (idx >= limit) limit = idx + 1;
+  }
+  const runs = shown.slice(0, limit);
   box.innerHTML = `
     <div class="lineage-head">
       <b>Git 快照谱系</b>
       <span class="tiny faint">每次运行前的代码都会锁定为独立 commit</span>
+      <label class="tiny faint" style="margin-left:auto;display:flex;align-items:center;gap:4px">
+        <input type="checkbox" id="lineage-failed-only" style="width:auto" ${lineageOnlyFailed ? 'checked' : ''}> 只看失败
+      </label>
+      <span class="tiny faint">${runs.length} / ${shown.length}</span>
     </div>
     <table class="lineage-table">
       <thead><tr><th>Run</th><th>时间</th><th>状态</th><th>Commit</th><th>操作</th></tr></thead>
@@ -1680,20 +1855,24 @@ function renderLineage() {
           <tr id="run-${r.id}">
             <td class="mono">#${r.id}</td>
             <td class="tiny faint">${r.started_at ? esc(fmtTime(r.started_at)) : '—'}</td>
-            <td>${statusBadge(r.status)}</td>
-            <td class="mono tiny">${r.git_sha ? esc(r.git_sha.slice(0, 8)) : '<span class="faint">未锁定</span>'}
+            <td>${statusBadge(r.status)}${r.source === 'imported' ? ' <span class="badge idle" title="外部导入，只读">外部导入</span>' : ''}${r.tag === '回归' ? ' <span class="badge run">回归</span>' : ''}</td>
+            <td class="mono tiny">${r.source === 'imported' ? '<span class="faint">外部导入</span>' : (r.git_sha ? esc(r.git_sha.slice(0, 8)) : '<span class="faint">未锁定</span>')}
               ${r.remote_url ? `<br><a class="tiny" href="${esc(r.remote_url)}" target="_blank" rel="noopener" style="color:var(--accent)">已推送 ↗</a>` : ''}
             </td>
             <td>
-              ${r.git_sha ? `<button class="btn ghost sm" data-act="diff" data-id="${r.id}">Diff</button>
+              ${r.source === 'imported' ? '<span class="tiny faint" style="margin-right:6px">只读记录，不能启动 / 续跑</span>' : ''}
+              ${r.git_sha && r.source !== 'imported' ? `<button class="btn ghost sm" data-act="diff" data-id="${r.id}">Diff</button>
                               <button class="btn ghost sm" data-act="restore" data-id="${r.id}">恢复</button>
                               <button class="btn ghost sm" data-act="fork" data-id="${r.id}">Fork</button>
-                              <button class="btn ghost sm" data-act="push" data-id="${r.id}" title="推送该快照到你的 GitHub 仓库">推送 GitHub</button>` : '<span class="tiny faint">旧运行无快照</span>'}
+                              <button class="btn ghost sm" data-act="push" data-id="${r.id}" title="推送该快照到你的 GitHub 仓库">推送 GitHub</button>` : ''}
               <button class="btn ghost sm" data-act="attr" data-id="${r.id}" title="和上一次运行比，数据 / 代码 / 超参哪里变了">归因</button>
             </td>
           </tr>`).join('')}
       </tbody>
     </table>
+    ${shown.length > runs.length
+      ? `<div style="text-align:center;margin:8px 0"><button class="btn ghost sm" data-act="lineage-more">加载更多（还有 ${shown.length - runs.length} 条）</button></div>`
+      : (shown.length && !runs.length ? '<div class="lineage-empty">没有失败状态的 run。</div>' : '')}
     <div id="diff-view"></div>`;
   box.querySelectorAll('button[data-act]').forEach(btn => {
     btn.onclick = () => {
@@ -1705,6 +1884,17 @@ function renderLineage() {
       if (btn.dataset.act === 'push') doPushGitHub(rid);
     };
   });
+  box.querySelectorAll('button[data-act="lineage-more"]').forEach(btn => {
+    btn.onclick = () => { lineageLimit += 20; renderLineage(); };
+  });
+  const failedOnly = $('lineage-failed-only');
+  if (failedOnly) {
+    failedOnly.onchange = () => {
+      lineageOnlyFailed = failedOnly.checked;
+      lineageLimit = 20;
+      renderLineage();
+    };
+  }
   focusHashRun();
 }
 
@@ -2096,7 +2286,8 @@ function drawCharts() {
       el.innerHTML = `<div class="chart-title"><span>${esc(n)}</span><b></b></div><canvas></canvas>`;
       box.appendChild(el);
     }
-    el.querySelector('b').textContent = fmtNum(last);
+    const meta4 = ((EXP || {}).metric_meta || {})[n] || {};
+    el.querySelector('b').textContent = fmtNum(last) + (meta4.unit || '');
     drawLines(el.querySelector('canvas'), [{
       label: '实时',
       color: palette[i % palette.length],
@@ -2356,6 +2547,126 @@ function renderGpu(gpus) {
   }).join('');
 }
 
+/* ---------------- 运行落点：代码放在服务器哪个目录 ---------------- */
+const DL_LABELS = {
+  '': '自动（按代码默认）',
+  hf: 'HuggingFace',
+  'hf-mirror': 'HF 镜像（hf-mirror.com）',
+  modelscope: '魔搭 ModelScope'
+};
+
+function renderPlacement() {
+  const box = $('placement-body');
+  if (!box) return;
+  const p = EXP.placement || {};
+  const dir = p.remote_dir || '';
+  const planned = p.planned_dir || '';
+  const remoteSub = p.remote_subdir || '';
+  const src = p.download_source || '';
+  const canWrite = PERM.can_write;
+  const opts = Object.keys(DL_LABELS).map(v =>
+    `<option value="${esc(v)}" ${src === v ? 'selected' : ''}>${esc(DL_LABELS[v])}</option>`).join('');
+  const hostLine = p.host_id
+    ? `${esc(p.host_name || '主机 #' + p.host_id)}${p.host_kind === 'local' ? ' <span class="tiny faint">（本机）</span>' : ''}`
+    : '<span class="tiny faint">创建时未指定，运行时再选</span>';
+  box.innerHTML = `
+    <div class="placement-grid">
+      <div class="placement-cell">
+        <span class="tiny faint">执行机器</span>
+        <div>${hostLine}</div>
+      </div>
+      <div class="placement-cell">
+        <span class="tiny faint">最近一次实际目录</span>
+        <div class="mono tiny">${dir
+          ? `<code>${esc(dir)}</code> <button type="button" class="btn ghost sm" data-copy="${esc(dir)}">复制</button>`
+          : '<span class="tiny faint">还没运行过；运行后这里显示真实路径</span>'}</div>
+      </div>
+      <div class="placement-cell">
+        <span class="tiny faint">下次运行会放在</span>
+        <div class="mono tiny">${planned ? `<code>${esc(planned)}</code>` : '<span class="tiny faint">—</span>'}</div>
+      </div>
+      <div class="placement-cell">
+        <span class="tiny faint">数据 / 模型下载</span>
+        <div>${esc(DL_LABELS[src] || src || DL_LABELS[''])}</div>
+      </div>
+    </div>
+    ${p.error ? `<div class="tiny warn-text" style="margin-top:8px">目录设置有问题：${esc(p.error)}</div>` : ''}
+    ${canWrite ? `<div class="placement-edit">
+      <input type="text" id="placement-subdir" value="${esc(remoteSub)}" readonly
+             placeholder="默认：主机工作目录" title="${esc(remoteSub)}" aria-label="代码在服务器上的父目录">
+      <button type="button" class="btn sm" id="btn-pick-placement">选择文件夹</button>
+      <button type="button" class="btn ghost sm" id="btn-clear-placement">用默认</button>
+      <label class="tiny faint" style="display:inline-flex;align-items:center;gap:6px">下载来源
+        <select id="placement-dl">${opts}</select>
+      </label>
+      <button type="button" class="btn sm" id="btn-save-placement">保存位置</button>
+    </div>` : ''}`;
+  const saveBtn = box.querySelector('#btn-save-placement');
+  if (saveBtn) saveBtn.onclick = savePlacement;
+  const pickBtn = box.querySelector('#btn-pick-placement');
+  const clearBtn = box.querySelector('#btn-clear-placement');
+  const subInput = box.querySelector('#placement-subdir');
+  if (pickBtn && subInput) {
+    pickBtn.onclick = async () => {
+      const host = currentRunHost();
+      const hid = Number((host && host.id) || p.host_id || 0);
+      const isLocal = host ? (host.kind || 'ssh') === 'local' : p.host_kind === 'local';
+      if (!hid && !isLocal) {
+        return toast('先在页面上方选择运行服务器（点「跑在本机 / 跑在 xxx」徽标）', true);
+      }
+      const path = await openFolderPicker({
+        hostId: hid,
+        local: isLocal,
+        startPath: subInput.value.trim(),
+        title: '选择代码在服务器上的父文件夹',
+        previewSuffix: `exp${EXP_ID}_r<运行号>`
+      });
+      if (path) { subInput.value = path; subInput.title = path; }
+    };
+    subInput.onclick = () => pickBtn.click();
+  }
+  if (clearBtn && subInput) {
+    clearBtn.onclick = () => { subInput.value = ''; subInput.title = ''; };
+  }
+  box.querySelectorAll('[data-copy]').forEach(btn => {
+    btn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(btn.dataset.copy);
+        toast('目录已复制');
+      } catch (e) {
+        toast('复制失败，请手动选择目录文本', true);
+      }
+    };
+  });
+}
+
+async function savePlacement() {
+  const sub = $('placement-subdir');
+  const dl = $('placement-dl');
+  const btn = $('btn-save-placement');
+  if (!sub || !btn) return;
+  btn.disabled = true; btn.textContent = '保存中…';
+  const prevSrc = (EXP.placement || {}).download_source || '';
+  try {
+    const r = await api(`/api/experiments/${EXP_ID}/placement`, {
+      method: 'POST',
+      body: { remote_subdir: sub.value.trim(), download_source: dl ? dl.value : '' }
+    });
+    EXP.placement = r.placement || EXP.placement;
+    renderPlacement();
+    updatePreviews();
+    const srcChanged = ((r.placement || {}).download_source || '') !== prevSrc;
+    const hasCode = !!(EXP.code && (EXP.code.files || []).length);
+    toast({ message: srcChanged && hasCode
+      ? '已保存：下载来源变了，建议点「重新生成代码」让脚本改用新来源'
+      : '已保存：下次运行按新位置上传', type: 'success' });
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false; btn.textContent = '保存位置';
+  }
+}
+
 /* ---------------- 数据刷新 ---------------- */
 async function reload() {
   const d = await api(`/api/experiments/${EXP_ID}`);
@@ -2377,6 +2688,7 @@ async function reload() {
   safeRender(renderAudits);
   safeRender(renderUsage);
   safeRender(renderDatasetBind);
+  safeRender(renderPlacement);
   safeRender(renderRepro);
   safeRender(renderGuard);
   safeRender(renderStatsCompare);
@@ -2384,11 +2696,27 @@ async function reload() {
   safeRender(renderKaka);
   safeRender(() => setStatus(d.status));
   safeRender(updatePreviews);
+  safeRender(loadLastCodeError);                // 刷新后仍能「按上次报错补全方案」
   $('btn-replan').disabled = false;
   $('btn-recode').disabled = false;
   $('btn-plan').disabled = false;
   $('btn-code').disabled = false;
   $('crit-cancel') && ($('criteria-editor').style.display = 'none');
+}
+
+/* 上次生成代码失败的原因：只在「还没有代码」时问一次后端，
+   拿回来画到方案卡顶部，页面刷新后也能继续按报错补方案。 */
+let codeErrorFetched = false;
+async function loadLastCodeError() {
+  if (codeErrorFetched || S.lastCodeError) return;
+  codeErrorFetched = true;
+  if (((EXP.code || {}).files || []).length) return;   // 已经有代码，不必提示
+  try {
+    const r = await api(`/api/experiments/${EXP_ID}/last-error?kind=code`, { fresh: true });
+    if (r && r.error) { S.lastCodeError = r.error; renderPlan(); }
+  } catch (e) {
+    // 辅助信息，取不到不打扰
+  }
 }
 
 async function loadMetrics() {
@@ -2526,6 +2854,8 @@ function handle(d) {
       break;
     case 'note':
       pushLog('· ' + d.message, d.level === 'error' ? 'err' : d.level === 'warn' ? 'warn' : 'sys');
+      // 生成方案 / 代码时把后台真实阶段写进进度条，不让用户对着猜出来的阶段干等
+      if (S.jobKind) updateJobNote(d.message);
       if (d.level === 'error') toast(d.message, true);
       break;
     case 'metric':
@@ -2578,17 +2908,33 @@ async function loadRunInfo(runId) {
 /* 长任务过程反馈：阶段进度 + 已耗时，完成后自动收起 */
 let jobTimer = null;
 let jobButtons = [];
+
+/* 后台任务真实阶段：SSE note 一到达就替换掉按时间猜的占位文案 */
+function updateJobNote(message) {
+  const note = document.getElementById('job-note');
+  const fill = document.getElementById('job-fill');
+  if (!note || !message) return;
+  S.jobRealNote = true;
+  S.jobNotes = (S.jobNotes || 0) + 1;
+  note.textContent = message;
+  if (fill) fill.style.width = Math.min(92, 12 + S.jobNotes * 6) + '%';
+}
 function startJob(kind) {
   const box = document.getElementById('job-progress');
   if (!box) return;
   if (box.style.display !== 'none' && box.dataset.kind === kind) return;
   box.dataset.kind = kind;
   box.style.display = '';
-  const titles = { plan: '正在生成实验方案', code: '正在生成实验代码', run: '正在部署并启动实验' };
+  S.jobKind = kind;
+  S.jobRealNote = false;
+  S.jobNotes = 0;
+  const titles = { plan: '正在生成实验方案', code: '正在生成实验代码', repair: '正在按报错修复代码', run: '正在部署并启动实验' };
   const stages = kind === 'run'
     ? ['正在准备运行环境…', '正在上传代码与依赖…', '正在启动远程进程…', '等待首批日志…']
-    : ['正在读取实验上下文…', '模型正在生成内容…', '正在整理并校验结果…'];
-  const busyIds = { plan: ['btn-plan', 'btn-replan'], code: ['btn-code', 'btn-recode'], run: ['btn-run'] };
+    : kind === 'repair'
+      ? ['正在读取失败日志与诊断…', 'AI 正在定位并改写代码…', '正在校验并准备重跑…']
+      : ['正在读取实验上下文…', '模型正在生成内容…', '正在整理并校验结果…'];
+  const busyIds = { plan: ['btn-plan', 'btn-replan'], code: ['btn-code', 'btn-recode'], repair: ['btn-ai-repair', 'btn-ai-repair-only'], run: ['btn-run'] };
   jobButtons = (busyIds[kind] || []).map(id => document.getElementById(id)).filter(Boolean);
   jobButtons.forEach(btn => btn.setAttribute('aria-busy', 'true'));
   const title = document.getElementById('job-title');
@@ -2603,16 +2949,22 @@ function startJob(kind) {
   if (fill) fill.style.width = '12%';
   const t0 = Date.now();
   if (jobTimer) clearInterval(jobTimer);
+
   jobTimer = setInterval(() => {
     const sec = (Date.now() - t0) / 1000;
     if (elapsed) elapsed.textContent = fmtDuration(sec);
-    const next = Math.min(stages.length - 1, Math.floor(sec / 8));
-    if (next !== stage) { stage = next; if (note) note.textContent = stages[stage]; }
-    if (fill) fill.style.width = Math.min(86, 12 + Math.floor(sec / 1.5)) + '%';
+    // 有真实阶段后只让计时器推进进度条，不再改文案
+    if (!S.jobRealNote) {
+      const next = Math.min(stages.length - 1, Math.floor(sec / 8));
+      if (next !== stage) { stage = next; if (note) note.textContent = stages[stage]; }
+      if (fill) fill.style.width = Math.min(86, 12 + Math.floor(sec / 1.5)) + '%';
+    }
   }, 1000);
 }
 function finishJob() {
   if (jobTimer) { clearInterval(jobTimer); jobTimer = null; }
+  S.jobKind = '';
+  S.jobRealNote = false;
   jobButtons.forEach(btn => btn.removeAttribute('aria-busy'));
   jobButtons = [];
   const box = document.getElementById('job-progress');
@@ -2623,35 +2975,55 @@ function finishJob() {
 function onJob(d) {
   const map = { plan: ['btn-plan', '生成方案', 'btn-replan', '重新生成方案'],
                 code: ['btn-code', '生成代码', 'btn-recode', '重新生成代码'],
+                repair: ['btn-ai-repair', 'AI 修复并重跑', 'btn-ai-repair-only', '只修复代码'],
                 run: ['btn-run', '运行实验'] };
   const m = map[d.kind];
   if (!m) return;
+  const b0 = $(m[0]);
+  const b2 = m[2] ? $(m[2]) : null;
   if (d.state === 'started') {
-    $(m[0]).disabled = true;
-    $(m[0]).textContent = d.kind === 'plan' ? '生成中…' : d.kind === 'code' ? '编写中…' : '部署中…';
-    if (m[2]) $(m[2]).disabled = true;
+    if (b0) {
+      b0.disabled = true;
+      b0.textContent = d.kind === 'plan' ? '生成中…' : d.kind === 'code' ? '编写中…'
+        : d.kind === 'repair' ? '修复中…' : '部署中…';
+    }
+    if (b2) b2.disabled = true;
     startJob(d.kind);
   } else if (d.state === 'done') {
-    $(m[0]).disabled = false; $(m[0]).textContent = m[1];
-    if (m[2]) { $(m[2]).disabled = false; $(m[2]).textContent = m[3]; }
+    if (b0) { b0.disabled = false; b0.textContent = m[1]; }
+    if (b2) { b2.disabled = false; b2.textContent = m[3]; }
     finishJob();
+    // 代码终于写出来了：之前的失败提示可以收掉；方案重做成功同理
+    if (d.kind === 'code' || d.kind === 'plan' || d.kind === 'repair') S.lastCodeError = '';
     reload();
-    if (d.kind !== 'run') toast({ message: d.kind === 'plan' ? '方案已生成' : '代码已生成', type: 'success' });
+    if (d.kind === 'repair') toast({ message: 'AI 已修复代码', type: 'success' });
+    else if (d.kind !== 'run') toast({ message: d.kind === 'plan' ? '方案已生成' : '代码已生成', type: 'success' });
   } else if (d.state === 'error') {
-    $(m[0]).disabled = false; $(m[0]).textContent = m[1];
-    if (m[2]) { $(m[2]).disabled = false; $(m[2]).textContent = m[3]; }
+    if (b0) { b0.disabled = false; b0.textContent = m[1]; }
+    if (b2) { b2.disabled = false; b2.textContent = m[3]; }
     finishJob();
-    toast(d.error || '任务失败', true);
+    // 代码写不出来时留着报错原文，方案卡里就能一键「按报错补全方案」；
+    // 方案区默认是折叠的，顺手展开并滚过去，别让用户找不到那个按钮
+    if (d.kind === 'code') {
+      S.lastCodeError = d.error || '';
+      setWorkOpen('plan', true);
+      const card = document.getElementById('sec-plan');
+      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      toast('代码没生成出来，已打开实验方案——可以按报错补全后再试', true);
+    } else {
+      toast(d.error || '任务失败', true);
+    }
     reload();
   }
 }
 
 /* ---------------- 动作 ---------------- */
-async function doPlan(feedback) {
+async function doPlan(feedback, codeError) {
   $('btn-plan').disabled = true;
   startJob('plan');
   try {
-    await api(`/api/experiments/${EXP_ID}/plan`, { method: 'POST', body: { feedback: feedback || '' } });
+    await api(`/api/experiments/${EXP_ID}/plan`,
+      { method: 'POST', body: { feedback: feedback || '', code_error: codeError || '' } });
   } catch (e) { finishJob(); toast(e.message, true); $('btn-plan').disabled = false; }
 }
 
@@ -2758,6 +3130,8 @@ async function loadRunQueue() {
   const rows = items.map(it => {
     const meta = QUEUE_STATES[it.state] || { label: it.state, cls: '' };
     const pos = it.state === 'queued' ? ` · 第 ${it.position} 位` : '';
+    const prio = Number(it.priority || 0);
+    const prioText = prio > 0 ? '高优先级' : (prio < 0 ? '低优先级' : '');
     const why = it.state === 'blocked_budget'
       ? `<div class="tiny faint">${esc(it.error || '本月预算已用尽，等待恢复')}</div>` : '';
     const cancel = it.state === 'queued'
@@ -2765,12 +3139,13 @@ async function loadRunQueue() {
     return `<div class="run-queue-item">
       <span class="badge ${meta.cls}">${meta.label}</span>
       <span class="mono tiny">#${it.experiment_id}</span> ${esc(it.exp_title || '')}
-      <span class="tiny faint">${esc(it.username || '')}${it.host_name ? ' · ' + esc(it.host_name) : ''}${pos}</span>
+      <span class="tiny faint">${esc(it.username || '')}${it.host_name ? ' · ' + esc(it.host_name) : ''}${pos}${prioText ? ' · ' + prioText : ''}</span>
+      ${it.state === 'queued' && it.wait_reason ? `<div class="tiny faint">${esc(it.wait_reason)}</div>` : ''}
       ${why}${cancel}</div>`;
   }).join('');
   // 空队列也不隐藏：预算条需要有个地方被看见
   box.style.display = '';
-  box.innerHTML = `<div class="tiny faint" style="margin-bottom:4px">并发上限 ${d.max_active || 0} · 当前运行 ${d.active || 0}</div>
+  box.innerHTML = `<div class="tiny faint" style="margin-bottom:4px">并发上限 ${d.max_active || 0} · 当前运行 ${d.active || 0}${d.max_per_project ? ' · 单项目上限 ' + d.max_per_project : ''}</div>
     ${rows || '<div class="tiny faint" style="padding:4px 2px">暂无排队任务</div>'}
     ${queueBudgetHtml(budget, canManage)}`;
   const rb = $('queue-resume');
@@ -2924,7 +3299,10 @@ async function doRun(forcePrecheck) {
     const r = await api(`/api/experiments/${EXP_ID}/run`, {
       method: 'POST',
       body: { host_id: hid, dataset_ids: selectedDatasetIds(), queue: wantQueue,
-              resume_ckpt: resumeCkpt }
+              resume_ckpt: resumeCkpt,
+              priority: Number(($('run-priority') || {}).value || 0),
+              window: (($('run-window-start') || {}).value
+                       ? { start: $('run-window-start').value } : null) }
     });
     if (r.queued) {
       // F22：并发满了，已进队列 —— 恢复按钮，等后台有空位自动起跑
@@ -3002,6 +3380,25 @@ function exportReport() {
 function exportDocx() {
   if (!EXP.summary) return toast('还没有结论可导出', true);
   window.location.href = `/api/experiments/${EXP_ID}/report.docx`;
+}
+
+async function exportCloudDoc() {
+  if (!EXP.summary) return toast('还没有结论可导出', true);
+  const provider = $('cloud-doc-provider').value;
+  const btn = $('btn-export-cloud');
+  const old = btn.textContent;
+  btn.disabled = true; btn.textContent = '导出中…';
+  try {
+    const r = await api(`/api/experiments/${EXP_ID}/export/cloud`, {
+      method: 'POST', body: { provider }
+    });
+    toast('已导出到' + r.label);
+    if (r.url) window.open(r.url, '_blank', 'noopener');
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false; btn.textContent = old;
+  }
 }
 
 async function swapInnovation() {
@@ -3132,6 +3529,7 @@ function init() {
   safeRender(renderAudits);
   safeRender(renderUsage);
   safeRender(renderDatasetBind);
+  safeRender(renderPlacement);
   safeRender(renderRepro);
   safeRender(renderGuard);
   safeRender(renderStatsCompare);
@@ -3145,8 +3543,13 @@ function init() {
   safeRender(updatePreviews);
   safeRender(bindOverlay);
 
-  if (S.run && S.run.log_tail) {
-    S.run.log_tail.split('\n').filter(Boolean).forEach(l => pushLog(l));
+  // R8：日志尾不再随首屏 JSON 下发，进入页面后按需拉一次（失败就等 SSE 增量）
+  if (S.run && S.run.id) {
+    api(`/api/runs/${S.run.id}/tail`, { noCache: true })
+      .then(d => {
+        if (d && d.log_tail) d.log_tail.split('\n').filter(Boolean).forEach(l => pushLog(l));
+      })
+      .catch(() => { /* 日志取不到不影响其他面板 */ });
   }
   loadMetrics().catch(e => console.warn('[metrics] 加载失败', e && e.message));
   // T33：后台标签页不占服务端流，回到前台再连
@@ -3231,6 +3634,7 @@ function init() {
   };
   $('btn-export').onclick = exportReport;
   $('btn-export-docx').onclick = exportDocx;
+  $('btn-export-cloud').onclick = exportCloudDoc;
   const toggleInnov = $('btn-toggle-innov');
   if (toggleInnov) toggleInnov.onclick = () => {
     const b = $('innov-body');
@@ -3360,7 +3764,12 @@ async function doBatchRun(forcePrecheck) {
   btn.disabled = true;
   try {
     const r = await api(`/api/experiments/${EXP_ID}/batches`, {
-      method: 'POST', body: { host_id: hid, matrix }
+      method: 'POST', body: {
+        host_id: hid, matrix,
+        priority: Number(($('batch-priority') || {}).value || 0),
+        window: (($('batch-window-start') || {}).value
+                 ? { start: $('batch-window-start').value } : null),
+      }
     });
     if (r.error) toast(r.error, true);
     else { toast(`已提交 ${r.total} 组参数，串行执行`); notePrecheckOutcome(); loadBatches(); }
@@ -3401,7 +3810,33 @@ function pipelineItemHtml(b) {
       <span class="batch-title">流水线 #${b.id}</span>
       <span class="tiny faint">${steps.length} 步 · ${batchStateText(b.started)}</span>
       <span class="tiny faint batch-summary">${esc(chain)}</span>
-      ${canCancel ? `<button class="btn ghost sm" data-cancel-bid="${b.id}">取消流水线</button>` : ''}
+      ${canCancel ? `<button class="btn ghost sm" data-cancel-bid="${b.id}" data-kind="pipeline">取消流水线</button>` : ''}
+    </div>
+    <div class="batch-detail" id="batch-detail-${b.id}" style="display:none"></div>
+  </div>`;
+}
+
+const HPO_STATES = {
+  pending: { label: '待运行', cls: '' },
+  running: { label: '运行中', cls: 'run' },
+  finished: { label: '完成', cls: 'ok' },
+  pruned: { label: '已剪枝', cls: 'warn' },
+  failed: { label: '失败', cls: 'warn' },
+  cancelled: { label: '已取消', cls: '' },
+};
+
+function hpoItemHtml(b) {
+  let obj = {};
+  try { obj = JSON.parse(b.objective_json || '{}'); } catch (e) { obj = {}; }
+  const canCancel = b.started !== 2 && b.started !== 3;
+  const best = b.best_trial_id ? ` · 最优 trial #${b.best_trial_id}` : '';
+  const dir = obj.direction === 'lower' ? '越低越好' : '越高越好';
+  return `<div class="batch-item">
+    <div class="batch-head" data-bid="${b.id}">
+      <span class="batch-title">HPO #${b.id}</span>
+      <span class="tiny faint">最多 ${b.total} 个 trial · ${batchStateText(b.started)}${best}</span>
+      <span class="tiny faint batch-summary">${esc(obj.metric || '目标指标')} ${esc(dir)}</span>
+      ${canCancel ? `<button class="btn ghost sm" data-cancel-bid="${b.id}" data-kind="hpo">取消 HPO</button>` : ''}
     </div>
     <div class="batch-detail" id="batch-detail-${b.id}" style="display:none"></div>
   </div>`;
@@ -3416,6 +3851,7 @@ async function loadBatches() {
   if (!items.length) { box.innerHTML = '<div class="tiny faint">还没有批量任务</div>'; return; }
   box.innerHTML = items.map(b => {
     if ((b.kind || 'matrix') === 'pipeline') return pipelineItemHtml(b);
+    if ((b.kind || 'matrix') === 'hpo') return hpoItemHtml(b);
     const keys = Object.keys(b.matrix || {});
     const summary = keys.map(k => `${k}: ${[].concat(b.matrix[k]).join(' / ')}`).join('；');
     const state = batchStateText(b.started);
@@ -3437,16 +3873,24 @@ async function loadBatches() {
   box.querySelectorAll('[data-cancel-bid]').forEach(btn => {
     btn.onclick = ev => {
       ev.stopPropagation();
-      cancelPipeline(Number(btn.dataset.cancelBid));
+      cancelBatch(Number(btn.dataset.cancelBid), btn.dataset.kind || 'pipeline');
     };
   });
 }
 
-async function cancelPipeline(bid) {
-  if (!window.confirm('取消整条流水线？未开始的步骤会标为已取消，当前正在跑的这一步不打断。')) return;
+async function cancelBatch(bid, kind) {
+  const isHpo = kind === 'hpo';
+  const msg = isHpo
+    ? '取消 HPO 批次？未开始的 trial 会标为已取消，当前正在跑的 trial 不打断。'
+    : (kind === 'matrix'
+      ? '取消参数矩阵批次？还没开始的组合不再执行，当前正在跑的不打断。'
+      : '取消整条流水线？未开始的步骤会标为已取消，当前正在跑的这一步不打断。');
+  if (!window.confirm(msg)) return;
   try {
     const r = await api(`/api/experiments/${EXP_ID}/batches/${bid}/cancel`, { method: 'POST' });
-    toast(`已取消，${r.cancelled || 0} 个未开始步骤不再执行`);
+    if (r.error) { toast(r.error, true); return; }
+    toast(isHpo ? `已取消，${r.cancelled || 0} 个未开始 trial 不再执行`
+                : `已取消，${r.cancelled || 0} 个未开始步骤不再执行`);
     loadBatches();
   } catch (e) { toast(e.message, true); }
 }
@@ -3480,6 +3924,7 @@ async function toggleBatchDetail(bid) {
   try {
     const d = await api(`/api/experiments/${EXP_ID}/batches/${bid}`);
     if (d.error) { box.innerHTML = `<div class="tiny faint">${esc(d.error)}</div>`; return; }
+    if (d.trials) { renderHpoDetail(box, bid, d); return; }
     if (d.steps && d.steps.length) {
       // N5：时间线按步骤分组——步骤名 + 状态 + 耗时 + 对应 run
       const rows = d.steps.map(s => {
@@ -3525,6 +3970,92 @@ async function toggleBatchDetail(bid) {
   } catch (e) { box.innerHTML = `<div class="tiny faint">${esc(e.message)}</div>`; }
 }
 
+function renderHpoDetail(box, bid, d) {
+  const trials = d.trials || [];
+  const obj = d.objective || {};
+  const p = d.progress || {};
+  const rows = trials.map(t => {
+    const meta = HPO_STATES[t.state] || { label: t.state || '', cls: '' };
+    const params = Object.keys(t.params || {}).map(k =>
+      `<span class="mono tiny">${esc(k)}=${esc(String(t.params[k]))}</span>`).join(' ');
+    const val = t.objective_value == null ? '—' : esc(String(Math.round(t.objective_value * 1000) / 1000));
+    const cost = t.cost ? `¥${Number(t.cost).toFixed(2)}` : '—';
+    const best = t.best ? ' <span class="badge ok">best</span>' : '';
+    const run = t.run_id ? `<a href="/exp/${EXP_ID}/runs/${t.run_id}" class="mono tiny">#${t.run_id}</a>` : '—';
+    return `<tr${t.best ? ' class="hpo-best-row"' : ''}>
+      <td>${t.trial_index}${best}</td>
+      <td>${params || '—'}</td>
+      <td>${val}</td>
+      <td><span class="badge ${meta.cls}">${meta.label}</span></td>
+      <td>${cost}</td>
+      <td>${run}</td>
+      <td class="tiny faint">${esc(t.reason || '')}</td>
+    </tr>`;
+  }).join('');
+  const stop = d.stop_reason ? `<div class="tiny faint">停止原因：${esc(d.stop_reason)}</div>` : '';
+  const actions = `
+    <div class="batch-actions" style="margin-top:8px">
+      <button class="btn ghost sm" data-hpo-rerun="${bid}">用最优组合再跑一次</button>
+      <button class="btn ghost sm" data-hpo-conclude="${bid}">写入结论库</button>
+    </div>`;
+  box.innerHTML = `<div class="tiny faint">已完成 ${p.done || 0}/${p.total || trials.length}
+    · 成功 ${p.ok || 0} · 剪枝 ${p.pruned || 0}
+    ${obj.metric ? ` · 目标 ${esc(obj.metric)}（${obj.direction === 'lower' ? '越低越好' : '越高越好'}）` : ''}</div>
+    ${stop}
+    <div class="batch-table-wrap"><table class="batch-table"><thead><tr>
+      <th>trial</th><th>参数</th><th>目标值</th><th>状态</th><th>花费</th><th>run</th><th>说明</th>
+    </tr></thead><tbody>${rows || '<tr><td colspan="7" class="tiny faint">还没有 trial</td></tr>'}</tbody></table></div>
+    ${actions}`;
+  const rerun = box.querySelector('[data-hpo-rerun]');
+  if (rerun) rerun.onclick = () => hpoBestRerun(bid);
+  const conclude = box.querySelector('[data-hpo-conclude]');
+  if (conclude) conclude.onclick = () => hpoConclude(bid);
+}
+
+async function hpoBestRerun(bid) {
+  try {
+    const r = await api(`/api/experiments/${EXP_ID}/batches/${bid}/best-rerun`, {
+      method: 'POST', body: {},
+    });
+    if (r.error) toast(r.error, true);
+    else { toast(`已用最优组合起 run #${r.run_id}`); loadBatches(); }
+  } catch (e) { toast(e.message, true); }
+}
+
+async function hpoConclude(bid) {
+  try {
+    const r = await api(`/api/experiments/${EXP_ID}/batches/${bid}/conclude`, {
+      method: 'POST', body: {},
+    });
+    if (r.error) toast(r.error, true);
+    else toast(`已写入结论库 #${r.conclusion_id}`);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function doHpoRun() {
+  const raw = ($('hpo-space').value || '').trim();
+  if (!raw) return toast('先填参数空间，例如 {"lr":[0.001,0.0001]}', true);
+  let space;
+  try { space = JSON.parse(raw); } catch (e) { return toast('参数空间必须是 JSON', true); }
+  const metric = ($('hpo-metric').value || '').trim();
+  const direction = $('hpo-direction').value || 'higher';
+  const maxTrials = Number($('hpo-trials').value || 12);
+  if (!(maxTrials >= 1 && maxTrials <= 24)) return toast('trial 数需在 1～24 之间', true);
+  const hid = await pickHost();
+  if (!hid) return;
+  const btn = $('btn-hpo-run');
+  btn.disabled = true;
+  try {
+    const body = { kind: 'hpo', host_id: hid, space, max_trials: maxTrials,
+                   objective: { direction } };
+    if (metric) body.objective.metric = metric;
+    const r = await api(`/api/experiments/${EXP_ID}/batches`, { method: 'POST', body });
+    if (r.error) toast(r.error, true);
+    else { toast(`已提交 HPO：最多 ${r.total} 个 trial`); loadBatches(); }
+  } catch (e) { toast(e.message, true); }
+  finally { btn.disabled = false; }
+}
+
 function fmtSize(n) {
   n = Number(n || 0);
   if (n >= 1024 * 1024 * 1024) return (n / 1073741824).toFixed(1) + ' GB';
@@ -3532,6 +4063,155 @@ function fmtSize(n) {
   if (n >= 1024) return (n / 1024).toFixed(0) + ' KB';
   return n + ' B';
 }
+
+
+/* G3：实验关联参考文献 */
+const REF_REL_LABEL = { source: '来源', related: '相关工作', baseline: '基线' };
+
+async function loadExpRefs() {
+  const box = $('exp-ref-list');
+  if (!box) return;
+  try {
+    const r = await api(`/api/experiments/${EXP_ID}/refs`);
+    const items = r.items || [];
+    box.innerHTML = items.length
+      ? items.map(x => `<div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;margin:3px 0">
+          <span class="badge idle">${esc(REF_REL_LABEL[x.relation] || x.relation)}</span>
+          <span><b>${esc(x.title)}</b> <span class="faint">${esc(x.authors || '')} ${x.year || ''}</span></span>
+          ${(PERM && PERM.can_write) ? `<button class="btn ghost sm" data-ref-unlink="${x.id}">移除</button>` : ''}
+        </div>`).join('')
+      : '<div class="tiny faint">还没有关联文献；在项目「文献」页收藏后回来关联。</div>';
+    box.querySelectorAll('[data-ref-unlink]').forEach(b => b.onclick = async () => {
+      try {
+        await api(`/api/experiments/${EXP_ID}/refs/${b.dataset.refUnlink}`, { method: 'DELETE' });
+        toast('已移除'); loadExpRefs();
+      } catch (e) { toast(e.message, true); }
+    });
+    const sel = $('exp-ref-select');
+    if (sel && EXP.project_id) {
+      try {
+        const pr = await api(`/api/projects/${EXP.project_id}/refs`);
+        const linked = new Set(items.map(x => Number(x.id)));
+        sel.innerHTML = '<option value="">选择项目文献</option>' +
+          (pr.items || []).filter(x => !linked.has(Number(x.id)))
+            .map(x => `<option value="${x.id}">${esc(x.title.slice(0, 70))} (${x.year || '—'})</option>`).join('');
+      } catch (_) { /* 读不到项目文献不影响实验页 */ }
+    }
+  } catch (e) {
+    box.innerHTML = `<span style="color:var(--err)">文献加载失败：${esc(e.message)}</span>`;
+  }
+}
+
+async function linkExpRef() {
+  const sel = $('exp-ref-select');
+  const rel = $('exp-ref-relation');
+  const rid = Number((sel && sel.value) || 0);
+  if (!rid) return toast('先选择一篇文献', true);
+  try {
+    await api(`/api/experiments/${EXP_ID}/refs`, {
+      method: 'POST', body: { ref_id: rid, relation: (rel && rel.value) || 'source' }
+    });
+    toast('已关联文献'); loadExpRefs();
+  } catch (e) { toast(e.message, true); }
+}
+
+
+/* G4：迭代计划 */
+const ITER_STATUS = { active: '进行中', done: '已达成', stopped: '已停止' };
+const ITER_ROUND = { suggested: '待确认', running: '运行中', done: '完成', failed: '失败', skipped: '已跳过', stopped: '已停止' };
+
+async function loadIterations() {
+  const box = $('iter-list');
+  if (!box) return;
+  try {
+    const d = await api(`/api/experiments/${EXP_ID}/iteration-plans`);
+    const plans = d.items || [];
+    const sum = $('iter-summary');
+    if (sum) sum.textContent = plans.length ? `${plans.length} 个计划` : '';
+    if (!plans.length) {
+      box.innerHTML = '<div class="tiny faint">还没有迭代计划。给它一个目标，系统会在每轮结束后给下一轮建议。</div>';
+      return;
+    }
+    box.innerHTML = plans.map(p => {
+      const rounds = (p.rounds || []).map(r => {
+        const ev = r.evidence || {};
+        const sg = r.suggestion || {};
+        const params = sg.params ? Object.entries(sg.params).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(' ') : '';
+        const why = (r.rationale || ev.rationale || []).map(x => `<div class="tiny faint">· ${esc(x)}</div>`).join('');
+        return `<div class="iter-round" style="padding:6px 0;border-top:1px dashed var(--line)">
+          <span class="badge idle">第 ${r.round_index} 轮</span>
+          <span class="badge ${r.status === 'done' ? 'ok' : (r.status === 'running' ? 'run' : (r.status === 'failed' ? 'warn' : 'idle'))}">${esc(ITER_ROUND[r.status] || r.status)}</span>
+          <span class="tiny">${esc(sg.metric || '')} ${ev.best !== undefined && ev.best !== null ? '实测 ' + ev.best : ''}${ev.cost ? ' · 花费 ' + ev.cost : ''}</span>
+          ${params ? `<div class="tiny faint">参数：${esc(params.slice(0, 220))}</div>` : ''}
+          ${why}
+          ${r.status === 'suggested' ? `<div style="margin-top:4px">
+            <button class="btn sm" data-iter-exec="${p.id}">执行本轮</button>
+            <button class="btn ghost sm" data-iter-skip="${p.id}">跳过</button></div>` : ''}
+        </div>`;
+      }).join('');
+      const pending = p.pending || (p.rounds || []).find(r => r.status === 'suggested');
+      return `<div class="iter-plan" style="margin-bottom:14px">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <b>计划 #${p.id}</b>
+          <span class="badge ${p.status === 'active' ? 'run' : (p.status === 'done' ? 'ok' : 'warn')}">${esc(ITER_STATUS[p.status] || p.status)}</span>
+          <span class="tiny faint">${esc(p.metric || '主指标')} ${p.direction === 'lower' ? '≤' : '≥'} ${p.target === null ? '—' : p.target} · 最多 ${p.max_rounds} 轮${p.budget_limit ? ' · 预算 ' + p.budget_limit : ''}</span>
+          ${p.stop_reason ? `<span class="tiny" style="color:var(--warn)">${esc(p.stop_reason)}</span>` : ''}
+          ${p.status === 'active' ? `<label class="tiny" style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-iter-auto="${p.id}" ${p.auto ? 'checked' : ''}>自动</label>
+            <button class="btn ghost sm" data-iter-stop="${p.id}">停止</button>` : ''}
+        </div>
+        ${rounds || '<div class="tiny faint">等待生成建议…</div>'}
+      </div>`;
+    }).join('');
+    box.querySelectorAll('[data-iter-exec]').forEach(b => b.onclick = () => iterExec(b.dataset.iterExec));
+    box.querySelectorAll('[data-iter-skip]').forEach(b => b.onclick = () => iterSkip(b.dataset.iterSkip));
+    box.querySelectorAll('[data-iter-stop]').forEach(b => b.onclick = () => iterStop(b.dataset.iterStop));
+    box.querySelectorAll('[data-iter-auto]').forEach(b => b.onchange = () => iterAuto(b.dataset.iterAuto, b.checked));
+  } catch (e) { box.innerHTML = `<div class="tiny err">${esc(e.message)}</div>`; }
+}
+
+async function iterCreate() {
+  const metric = ($('iter-metric') || {}).value || '';
+  const targetEl = $('iter-target');
+  const body = {
+    metric: metric.trim(),
+    direction: ($('iter-direction') || {}).value || 'higher',
+    target: targetEl && targetEl.value !== '' ? Number(targetEl.value) : null,
+    max_rounds: Number(($('iter-rounds') || {}).value || 3),
+    budget_limit: Number(($('iter-budget') || {}).value || 0),
+    auto: !!($('iter-auto') && $('iter-auto').checked),
+  };
+  if (!body.metric) return toast('先填主指标，例如 val/acc', true);
+  if (body.target === null) return toast('先填目标阈值', true);
+  try {
+    await api(`/api/experiments/${EXP_ID}/iteration-plans`, { method: 'POST', body });
+    toast('迭代计划已创建'); loadIterations();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function iterExec(pid) {
+  try {
+    const r = await api(`/api/iteration-plans/${pid}/execute`, { method: 'POST', body: {} });
+    toast(`已提交第 ${(r.round || {}).round_index || ''} 轮：${r.total} 组参数`);
+    loadIterations(); loadBatches();
+  } catch (e) { toast(e.message, true); }
+}
+async function iterSkip(pid) {
+  try { await api(`/api/iteration-plans/${pid}/skip`, { method: 'POST', body: {} }); toast('已跳过本轮'); loadIterations(); }
+  catch (e) { toast(e.message, true); }
+}
+async function iterStop(pid) {
+  if (!window.confirm('停止后计划不再自动推进，已产生的轮次保留。继续？')) return;
+  try { await api(`/api/iteration-plans/${pid}/stop`, { method: 'POST', body: {} }); toast('已停止'); loadIterations(); }
+  catch (e) { toast(e.message, true); }
+}
+async function iterAuto(pid, on) {
+  try { await api(`/api/iteration-plans/${pid}/auto`, { method: 'POST', body: { auto: on } }); toast(on ? '已开启自动执行' : '已改为人工确认'); }
+  catch (e) { toast(e.message, true); }
+}
+
+const btnIterCreate = $('btn-iter-create');
+if (btnIterCreate) btnIterCreate.onclick = iterCreate;
+if ($('iter-list')) loadIterations();
 
 const ART_KIND_LABEL = { model: '模型', figure: '图表', data: '数据', log: '日志', other: '文件' };
 
@@ -3568,6 +4248,9 @@ async function rescanArtifacts() {
 
 if ($('btn-batch-run')) $('btn-batch-run').onclick = doBatchRun;
 if ($('btn-pipeline-run')) $('btn-pipeline-run').onclick = doPipelineRun;
+if ($('btn-hpo-run')) $('btn-hpo-run').onclick = doHpoRun;
+if ($('btn-exp-ref-link')) $('btn-exp-ref-link').onclick = linkExpRef;
+if ($('exp-ref-list')) loadExpRefs();
 if ($('btn-artifact-rescan')) $('btn-artifact-rescan').onclick = rescanArtifacts;
 initLineageGraph();
 loadBatches();

@@ -13,6 +13,7 @@ P3 拆分后这个文件只做三件事：
 设置与账号 settings、杂项 misc；跨域共享的工具函数在 web/deps.py。
 """
 import os
+import sys
 import threading
 from datetime import timedelta
 
@@ -21,12 +22,15 @@ from flask_sock import Sock
 
 import config
 from core import auth, crypto, db
+from core.storage import migrations
 from core.infra import logging_setup
 from web.deps import _boot_flags
 from web.hooks import register as register_hooks
-from web.loops import (_admin_stats_loop, _budget_patrol_loop, _reap_stale_runs,
-                       _reservation_patrol_loop, _retention_loop, _run_queue_loop,
-                       _stale_conclusion_loop, bootstrap)
+from web.loops import (_admin_stats_loop, _budget_patrol_loop, _iteration_patrol_loop,
+                       _regression_patrol_loop,
+                       _reminder_loop, _reap_stale_runs, _reservation_patrol_loop,
+                       _retention_loop, _run_queue_loop, _stale_conclusion_loop,
+                       bootstrap)
 from web.terminal import register_ws
 
 # 兼容导出：老测试与运维脚本仍从 app 模块取这几个名字
@@ -54,7 +58,13 @@ app.config["PREFERRED_URL_SCHEME"] = SCHEME
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 31536000
 
 config.ensure_dirs()
-db.init_db()
+try:
+    db.init_db()
+except migrations.SchemaTooNew as exc:
+    # M6：库比程序新就拒绝启动。此时库文件一个字节都没动（判断在建表之前），
+    # 用户按提示换程序或恢复快照即可，不会出现「半新半旧」的库。
+    sys.stderr.write("\n[启动终止] %s\n\n" % exc)
+    raise SystemExit(1)
 config.migrate_config_secrets()
 db.migrate_host_secrets()
 auth.migrate_local_token()
@@ -67,9 +77,12 @@ register_hooks(app)
 # ---------------- 蓝图注册 ----------------
 from web.artifacts import bp as artifacts_bp  # noqa: E402
 from web.auth import bp as auth_bp  # noqa: E402
+from web.capabilities import bp as capabilities_bp  # noqa: E402
 from web.experiments import bp as experiments_bp  # noqa: E402
 from web.hosts import bp as hosts_bp  # noqa: E402
 from web.kaka import bp as kaka_bp  # noqa: E402
+from web.iterations import bp as iterations_bp  # noqa: E402
+from web.literature import bp as literature_bp  # noqa: E402
 from web.misc import bp as misc_bp  # noqa: E402
 from web.pages import bp as pages_bp  # noqa: E402
 from web.projects import bp as projects_bp  # noqa: E402
@@ -81,9 +94,12 @@ from web.terminal import bp as terminal_bp  # noqa: E402
 
 app.register_blueprint(artifacts_bp)
 app.register_blueprint(auth_bp)
+app.register_blueprint(capabilities_bp)
 app.register_blueprint(experiments_bp)
 app.register_blueprint(hosts_bp)
 app.register_blueprint(kaka_bp)
+app.register_blueprint(literature_bp)
+app.register_blueprint(iterations_bp)
 app.register_blueprint(misc_bp)
 app.register_blueprint(pages_bp)
 app.register_blueprint(projects_bp)
@@ -117,6 +133,11 @@ if __name__ == "__main__":
     threading.Thread(target=_admin_stats_loop, daemon=True, name="admin-stats").start()
     threading.Thread(target=_stale_conclusion_loop, daemon=True,
                      name="conclusion-stale").start()
+    threading.Thread(target=_reminder_loop, daemon=True, name="reminders").start()
+    threading.Thread(target=_regression_patrol_loop, daemon=True,
+                     name="regression-patrol").start()
+    threading.Thread(target=_iteration_patrol_loop, daemon=True,
+                     name="iteration-patrol").start()
     ssl_context = None
     if scheme == "https":
         cert, key = crypto.ensure_tls_cert(

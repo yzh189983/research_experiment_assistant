@@ -24,7 +24,13 @@
     <div id="host-list">
       {% for h in hosts %}
       {% set is_local = (h.kind or 'ssh') == 'local' %}
-      <div class="host-card" data-id="{{ h.id }}">
+      <div class="host-card" data-id="{{ h.id }}"
+           data-name="{{ h.name }}" data-host="{{ h.host }}" data-port="{{ h.port }}"
+           data-user="{{ h.username }}" data-auth="{{ h.auth_type }}"
+           data-workdir="{{ h.workdir or '' }}" data-py="{{ h.python_bin or 'python3' }}"
+           data-gpu="{{ h.gpu or 0 }}" data-price="{{ h.gpu_price_per_hour or 0 }}"
+           data-scheduler="{{ h.scheduler or 'none' }}"
+           data-slurm="{{ (h.slurm_json or '{}')|e }}">
         <div class="h-main">
           <b>{{ h.name }}</b>
           {% if is_local %}
@@ -41,14 +47,16 @@
         </div>
         {% if is_local %}<span class="badge">本机</span>{% endif %}
         {% if h.gpu %}<span class="badge ok">GPU</span>{% endif %}
+        {% if (h.scheduler or 'none') == 'slurm' %}<span class="badge run">Slurm</span>{% endif %}
         {% if not is_local %}
         <span class="tiny faint mono" id="price-{{ h.id }}">{{ '%.2f'|format(h.gpu_price_per_hour or 0) }} 元/卡·时</span>
         <button class="btn sm quiet" onclick="setHostPrice({{ h.id }}, {{ h.gpu_price_per_hour or 0 }})">设单价</button>
         {% endif %}
         <span class="tiny faint mono" id="test-{{ h.id }}"></span>
-        {% if not is_local %}<a class="btn sm quiet" href="/terminal/{{ h.id }}">终端</a>{% endif %}
+        {% if not is_local %}<a class="btn sm quiet" href="/terminal/{{ h.id }}">终端</a><a class="btn sm quiet" href="/terminal/{{ h.id }}/observe" title="只读观察：看运行中的终端输出，不能输入">观察</a>{% endif %}
         <button class="btn sm" onclick="testHost({{ h.id }})">{{ '环境自检' if is_local else '测试连接' }}</button>
-        {% if not is_local %}<button class="btn sm danger" onclick="delHost({{ h.id }})">删除</button>{% endif %}
+        {% if not is_local %}<button class="btn sm quiet" onclick="editHost({{ h.id }})">编辑</button>
+        <button class="btn sm danger" onclick="delHost({{ h.id }})">删除</button>{% endif %}
       </div>
       {% endfor %}
     </div>
@@ -58,8 +66,10 @@
   </div>
 
   <div class="card">
-    <div class="sec-head"><div class="sec-title">添加服务器</div></div>
+    <div class="sec-head"><div class="sec-title" id="host-form-title">添加服务器</div>
+      <button class="btn ghost sm" type="button" id="btn-edit-cancel" hidden>取消编辑</button></div>
     <div class="card-pad">
+      <input type="hidden" id="f-id" value="">
       <div class="grid2">
         <label class="field"><span>名称</span>
           <input type="text" id="f-name" placeholder="实验室 4090 服务器"></label>
@@ -90,9 +100,24 @@
         <label class="field"><span>GPU 单价（元/卡·小时）</span>
           <input type="number" id="f-price" value="0" min="0" step="0.01"
                  title="用于成本核算，填 0 表示这台机器不计费"></label>
+        <label class="field"><span>调度器</span>
+          <select id="f-scheduler">
+            <option value="none">直接运行（SSH 起进程）</option>
+            <option value="slurm">Slurm 集群（sbatch 提交）</option>
+          </select></label>
+      </div>
+      <div id="wrap-slurm" class="grid2" style="display:none;margin-top:8px">
+        <label class="field"><span>分区（partition，可留空）</span>
+          <input type="text" id="f-partition" placeholder="gpu"></label>
+        <label class="field"><span>最长运行时间（time）</span>
+          <input type="text" id="f-time" value="24:00:00"></label>
+        <label class="field"><span>GRES（留空按 GPU 开关生成）</span>
+          <input type="text" id="f-gres" placeholder="gpu:1"></label>
+        <label class="field"><span>额外 #SBATCH 参数（可留空）</span>
+          <input type="text" id="f-extra" placeholder="--account=lab --mem=64G"></label>
       </div>
       <button class="btn bright" id="btn-add">添加服务器</button>
-      <span class="tiny faint" style="margin-left:10px">添加后点「测试连接」确认能通</span>
+      <span class="tiny faint" style="margin-left:10px" id="f-hint">添加后点「测试连接」确认能通</span>
     </div>
   </div>
 </div>

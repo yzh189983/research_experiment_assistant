@@ -1,0 +1,142 @@
+{# IA6：日历视图主体；/calendar 与 /?view=calendar 共用。依赖 projects。 #}
+<div class="exp-head page-head cal-head">
+  <div>
+    <div class="eyebrow">Calendar · 实验日历</div>
+    <h1 data-i18n="calendar.title">实验日历</h1>
+    <div class="exp-meta">
+      <span><span data-i18n="calendar.monthPlan">本月计划</span> <b id="cal-m-total">—</b></span>
+      <span><span data-i18n="calendar.monthDone">完成</span> <b id="cal-m-done">—</b></span>
+      <span><span data-i18n="calendar.rate">完成率</span> <b id="cal-m-rate">—</b></span>
+      <span><span data-i18n="calendar.hours">预计工时</span> <b id="cal-m-hours">—</b></span>
+    </div>
+  </div>
+  <div class="exp-actions">
+    <label class="cal-with-pick" title="把好友的日历叠加进本月视图">
+      <span class="tiny faint">叠加好友</span>
+      <select id="cal-with" aria-label="叠加查看好友的日历">
+        <option value="0">不叠加</option>
+      </select>
+    </label>
+    <button class="btn sm" id="cal-today-top" type="button" data-i18n="calendar.today">回到今天</button>
+    <button class="btn bright sm" id="cal-new" type="button" data-i18n="calendar.new">＋ 新建计划</button>
+  </div>
+</div>
+
+<div class="cal-layout">
+  <section class="card cal-main" aria-label="月历">
+    <div class="cal-toolbar">
+      <button class="btn sm cal-nav" id="cal-prev" type="button" aria-label="上一月" title="上一月">‹</button>
+      <b class="cal-title" id="cal-month">—</b>
+      <button class="btn sm cal-nav" id="cal-next" type="button" aria-label="下一月" title="下一月">›</button>
+      <span class="cal-hint tiny faint" data-i18n="calendar.hint">点空白处新建，点条目编辑；改日期即可顺延。</span>
+    </div>
+    <div id="cal-with-note" class="cal-with-note" hidden></div>
+    <div class="cal-week" aria-hidden="true">
+      <span data-i18n="calendar.w1">一</span><span data-i18n="calendar.w2">二</span>
+      <span data-i18n="calendar.w3">三</span><span data-i18n="calendar.w4">四</span>
+      <span data-i18n="calendar.w5">五</span><span data-i18n="calendar.w6">六</span>
+      <span data-i18n="calendar.w7">日</span>
+    </div>
+    <div class="cal-grid" id="cal-grid" role="grid" aria-label="本月计划"></div>
+  </section>
+
+  <aside class="cal-side">
+    <section class="card cal-panel">
+      <div class="sec-head">
+        <div class="sec-title" id="cal-side-title" data-i18n="calendar.newTitle">新建计划</div>
+        <button class="btn sm" id="cal-reset" type="button" data-i18n="calendar.reset">清空</button>
+      </div>
+      <div class="card-pad cal-form">
+        <input type="hidden" id="cal-f-id">
+        <label class="cal-field">
+          <span data-i18n="calendar.f.title">标题</span>
+          <input type="text" id="cal-f-title" maxlength="120" placeholder="例如：跑通 A 组消融 baseline">
+        </label>
+        <label class="cal-field">
+          <span data-i18n="calendar.f.date">日期</span>
+          <input type="date" id="cal-f-date">
+        </label>
+        <label class="cal-field">
+          <span data-i18n="calendar.f.project">关联项目</span>
+          <select id="cal-f-project">
+            <option value="0" data-i18n="calendar.f.none">不关联</option>
+            {% for p in projects %}
+            <option value="{{ p.id }}">{{ p.name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="cal-field">
+          <span data-i18n="calendar.f.exp">关联实验</span>
+          <select id="cal-f-exp">
+            <option value="0" data-i18n="calendar.f.none">不关联</option>
+          </select>
+        </label>
+        <div class="cal-field-row">
+          <label class="cal-field">
+            <span data-i18n="calendar.f.hours">预计工时</span>
+            <input type="number" id="cal-f-hours" min="0" max="24" step="0.5" placeholder="0">
+          </label>
+          <label class="cal-field">
+            <span data-i18n="calendar.f.status">状态</span>
+            <select id="cal-f-status">
+              <option value="planned" data-i18n="calendar.st.planned">计划中</option>
+              <option value="doing" data-i18n="calendar.st.doing">进行中</option>
+              <option value="done" data-i18n="calendar.st.done">已完成</option>
+              <option value="skipped" data-i18n="calendar.st.skipped">已跳过</option>
+            </select>
+          </label>
+        </div>
+        <label class="cal-field">
+          <span id="cal-note-label" data-i18n="calendar.f.note">备注（完成结果 / 没做的原因）</span>
+          <textarea id="cal-f-note" rows="3" maxlength="1000" placeholder="完成后记一句实际结果，方便月末回看"></textarea>
+        </label>
+        <label class="cal-share-row tiny">
+          <span>这条可以共享给好友看</span>
+          <input type="checkbox" id="cal-f-shared" checked>
+        </label>
+        <div class="cal-form-actions">
+          <button class="btn bright" id="cal-save" type="button" data-i18n="calendar.save">保存</button>
+          <button class="btn danger" id="cal-delete" type="button" style="display:none" data-i18n="calendar.delete">删除</button>
+          <span class="tiny faint" id="cal-form-hint"></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card cal-panel">
+      <div class="sec-head">
+        <div class="sec-title" data-i18n="calendar.statsTitle">本月情况</div>
+      </div>
+      <div class="card-pad">
+        <div class="cal-stats" id="cal-stats"></div>
+        <div class="cal-overdue-wrap">
+          <div class="sec-title tiny" data-i18n="calendar.overdueTitle">逾期未完成</div>
+          <div id="cal-overdue" class="cal-overdue"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card cal-panel" id="cal-share-panel">
+      <div class="sec-head">
+        <div class="sec-title">共享给好友</div>
+      </div>
+      <div class="card-pad cal-share">
+        <label class="cal-share-row">
+          <span>好友可见我的日历</span>
+          <input type="checkbox" id="cal-share-scope">
+        </label>
+        <p class="tiny faint">
+          只共享日期 / 标题 / 状态，不含完成结果、项目与实验。每条计划可单独关闭共享。
+        </p>
+        <div class="cal-share-row">
+          <select id="cal-share-days" aria-label="链接有效天数">
+            <option value="7">未来 7 天</option>
+            <option value="14" selected>未来 14 天</option>
+            <option value="30">未来 30 天</option>
+          </select>
+          <button class="btn sm" id="cal-share-link" type="button">生成只读链接</button>
+        </div>
+        <div id="cal-share-links" class="cal-share-links"></div>
+      </div>
+    </section>
+  </aside>
+</div>

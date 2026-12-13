@@ -1,5 +1,6 @@
 {% extends "layouts/base.html" %}
-{% set active = 'terminal' %}
+{% set active = 'hosts' %}
+{% set no_footer = true %}
 {% block title %}{{ host.name }} · 终端{% endblock %}
 
 {% block head %}
@@ -36,7 +37,7 @@
       <button class="btn" id="btn-reconnect" data-i18n="terminal.reconnect">重连</button>
       <button class="btn" id="btn-font-minus" data-i18n-title="terminal.fontMinus" title="缩小字号">A−</button>
       <button class="btn" id="btn-font-plus" data-i18n-title="terminal.fontPlus" title="放大字号">A+</button>
-      <a class="btn" href="/terminal" data-i18n="terminal.switchHost">换服务器</a>
+      <a class="btn" href="/hosts" data-i18n="terminal.switchHost">换服务器</a>
     </div>
   </div>
 
@@ -144,6 +145,10 @@
             <button type="button" data-q="error" data-i18n="terminal.fmAskError">这个报错怎么修</button>
             <button type="button" data-q="risk" data-i18n="terminal.fmAskRisk">有什么风险</button>
           </div>
+          <div class="model-bar" data-model-bar style="display:none">
+            <span class="tiny faint">模型</span>
+            <select id="fm-kaka-model" class="model-pick" data-model-pick aria-label="选择模型"></select>
+          </div>
           <div class="fm-kaka-input">
             <textarea id="fm-kaka-input" rows="2" aria-label="问卡卡" data-i18n-ph="terminal.fmKakaPh"
                       placeholder="问卡卡关于这个文件 / 这台机器的问题…"></textarea>
@@ -227,6 +232,10 @@
       <div class="side-pane" data-side-pane="cmds">
         <div class="ask-box">
           <div class="cmd-section-title" data-i18n="terminal.askTitle">问卡卡</div>
+          <div class="model-bar" data-model-bar style="display:none">
+            <span class="tiny faint">模型</span>
+            <select id="ask-model" class="model-pick" data-model-pick aria-label="选择模型"></select>
+          </div>
           <textarea id="ask-q" rows="2" aria-label="问卡卡" placeholder="例如：哪张卡现在空着 / 统计当前目录最大的文件" data-i18n-ph="terminal.askPh"></textarea>
           <div class="ask-actions">
             <button class="btn primary sm" id="btn-ask" data-i18n="terminal.askBtn">生成命令</button>

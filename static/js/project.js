@@ -13,8 +13,10 @@ document.querySelectorAll('[data-detail-tab]').forEach(tab => tab.onclick = () =
   // N7 合并面板在「结论库」页签，也要先拿到实验清单
   if (t === 'conclusions' && !PF_DATA) loadPortfolio();
   if (t === 'shares') loadShares();
+  if (t === 'tasks') loadTasks();
   if (t === 'discuss') loadChat();
   if (t === 'datasets') loadDatasets();
+  if (t === 'refs') loadRefs();
   if (t === 'gpu') loadGpu();
   if (t === 'members') { loadInvites(); loadFriendPicks(); }
   // 支持直接分享某个 tab 的链接
@@ -380,6 +382,160 @@ async function loadChat() {
   } catch (e) { box.innerHTML = '<div class="tiny err">' + esc(e.message) + '</div>'; }
 }
 
+/* ---- 任务清单：实验 / 负责人 / 预计完成 / 实际完成 ---- */
+const PAGE = window.__PAGE__ || {};
+const TASK_MEMBERS = PAGE.members || [];
+const MY_UID = Number(PAGE.uid || 0);
+let TASK_ITEMS = [];
+
+function toLocalInput(ts) {
+  const n = Number(ts || 0);
+  if (!n) return '';
+  const d = new Date(n * 1000);
+  const p = v => ('0' + v).slice(-2);
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function fromLocalInput(v) {
+  if (!v) return 0;
+  const t = new Date(v).getTime();
+  return isFinite(t) ? Math.round(t / 1000) : 0;
+}
+
+function taskMemberOptions(selected) {
+  return TASK_MEMBERS.map(m => '<option value="' + Number(m.id) + '"' +
+    (Number(m.id) === Number(selected) ? ' selected' : '') + '>' +
+    esc(m.username) + '（' + esc(m.role) + '）</option>').join('');
+}
+
+function renderTasks() {
+  const box = document.getElementById('task-list');
+  const summary = document.getElementById('task-summary');
+  if (!box) return;
+  const now = Date.now() / 1000;
+  const open = TASK_ITEMS.filter(t => t.status !== 'done');
+  const overdue = open.filter(t => Number(t.due_at || 0) && Number(t.due_at) < now);
+  if (summary) {
+    summary.textContent = TASK_ITEMS.length
+      ? `共 ${TASK_ITEMS.length} 条 · 未完成 ${open.length} 条` + (overdue.length ? ` · 已逾期 ${overdue.length} 条` : '')
+      : '';
+  }
+  if (!TASK_ITEMS.length) {
+    box.innerHTML = '<div class="tiny faint">还没有任务。选实验、负责人和预计完成时间，添加第一条。</div>';
+    return;
+  }
+  const statusText = { todo: '待开始', doing: '进行中', done: '已完成' };
+  const rows = TASK_ITEMS.map(t => {
+    const isAssignee = Number(t.assignee_id) === MY_UID;
+    const canEdit = CAN_WRITE || isAssignee;
+    const canAssign = CAN_WRITE;
+    const late = t.status !== 'done' && Number(t.due_at || 0) && Number(t.due_at) < now;
+    const exp = t.experiment_id
+      ? `<a href="/exp/${Number(t.experiment_id)}">${esc(t.experiment_title || ('实验 #' + t.experiment_id))}</a>`
+      : '<span class="faint">未关联实验</span>';
+    const assignee = canAssign
+      ? `<select class="log-tool task-assignee" data-tid="${Number(t.id)}" aria-label="负责人">${taskMemberOptions(t.assignee_id)}</select>`
+      : esc(t.assignee_name || '未指定');
+    const due = canAssign
+      ? `<input type="datetime-local" class="log-tool task-due" data-tid="${Number(t.id)}" value="${toLocalInput(t.due_at)}" aria-label="预计完成时间">`
+      : (Number(t.due_at || 0) ? fmt.date(t.due_at) : '<span class="faint">未定</span>');
+    const actual = canEdit
+      ? `<input type="datetime-local" class="log-tool task-actual" data-tid="${Number(t.id)}" value="${toLocalInput(t.completed_at)}" aria-label="实际完成时间">`
+      : (Number(t.completed_at || 0) ? fmt.date(t.completed_at) : '<span class="faint">—</span>');
+    const status = canEdit
+      ? `<select class="log-tool task-status" data-tid="${Number(t.id)}" aria-label="任务状态">` +
+        ['todo', 'doing', 'done'].map(s => `<option value="${s}"${t.status === s ? ' selected' : ''}>${statusText[s]}</option>`).join('') +
+        '</select>'
+      : `<span class="badge ${t.status === 'done' ? 'ok' : t.status === 'doing' ? 'run' : 'idle'}">${statusText[t.status] || t.status}</span>`;
+    return `<tr class="${late ? 'task-late' : ''}${t.status === 'done' ? ' task-done' : ''}">
+      <td>${exp}${t.title ? `<div class="tiny faint">${esc(t.title)}</div>` : ''}</td>
+      <td>${assignee}</td>
+      <td>${due}${late ? '<div class="tiny err">已逾期</div>' : ''}</td>
+      <td>${actual}</td>
+      <td>${status}</td>
+      <td class="task-ops">${canAssign ? `<button type="button" class="btn ghost sm" data-task-del="${Number(t.id)}" title="删除任务">删除</button>` : ''}</td>
+    </tr>`;
+  }).join('');
+  box.innerHTML = `<div class="task-table-wrap"><table class="ds-table task-table">
+    <thead><tr><th>实验</th><th>负责人</th><th>预计完成</th><th>实际完成</th><th>状态</th><th></th></tr></thead>
+    <tbody>${rows}</tbody></table></div>`;
+}
+
+function updateTaskBadge() {
+  const tab = document.querySelector('[data-detail-tab="tasks"] .tab-badge');
+  if (tab) tab.textContent = String((TASK_ITEMS || []).filter(t => t.status !== 'done').length);
+}
+
+async function loadTasks() {
+  const box = document.getElementById('task-list');
+  if (!box) return;
+  try {
+    const r = await api(`/api/projects/${PID}/tasks`, { fresh: true });
+    TASK_ITEMS = r.items || [];
+    renderTasks();
+    updateTaskBadge();
+  } catch (e) {
+    box.innerHTML = '<div class="tiny err">' + esc(e.message) + '</div>';
+  }
+}
+
+const btnTaskAdd = document.getElementById('btn-task-add');
+if (btnTaskAdd) btnTaskAdd.onclick = async () => {
+  const expEl = document.getElementById('task-exp');
+  const assigneeEl = document.getElementById('task-assignee');
+  if (!expEl || !assigneeEl) return;
+  btnTaskAdd.disabled = true;
+  try {
+    await api(`/api/projects/${PID}/tasks`, {
+      method: 'POST',
+      body: {
+        experiment_id: Number(expEl.value || 0),
+        assignee_id: Number(assigneeEl.value || 0),
+        due_at: fromLocalInput((document.getElementById('task-due') || {}).value)
+      }
+    });
+    const due = document.getElementById('task-due');
+    if (due) due.value = '';
+    toast('任务已添加');
+    await loadTasks();
+  } catch (e) { toast(e.message, true); }
+  finally { btnTaskAdd.disabled = false; }
+};
+
+const taskList = document.getElementById('task-list');
+if (taskList) {
+  taskList.addEventListener('change', async ev => {
+    const el = ev.target;
+    const tid = Number(el.dataset.tid || 0);
+    if (!tid) return;
+    const body = {};
+    if (el.classList.contains('task-status')) body.status = el.value;
+    else if (el.classList.contains('task-due')) body.due_at = fromLocalInput(el.value);
+    else if (el.classList.contains('task-actual')) body.completed_at = fromLocalInput(el.value);
+    else if (el.classList.contains('task-assignee')) body.assignee_id = Number(el.value || 0);
+    else return;
+    try {
+      const r = await api(`/api/projects/${PID}/tasks/${tid}`, { method: 'PUT', body });
+      TASK_ITEMS = r.items || TASK_ITEMS;
+      renderTasks();
+      updateTaskBadge();
+      toast('任务已更新');
+    } catch (e) { toast(e.message, true); await loadTasks(); }
+  });
+  taskList.addEventListener('click', async ev => {
+    const del = ev.target.closest('[data-task-del]');
+    if (!del) return;
+    if (!window.confirm('删除这条任务？')) return;
+    try {
+      const r = await api(`/api/projects/${PID}/tasks/${del.dataset.taskDel}`, { method: 'DELETE' });
+      TASK_ITEMS = r.items || [];
+      renderTasks();
+      updateTaskBadge();
+      toast('任务已删除');
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
 /* ---- @ 提及补全：卡卡 + 项目成员 ---- */
 const chatInput = document.getElementById('chat-input');
 const mentionMenu = document.getElementById('mention-menu');
@@ -519,10 +675,12 @@ async function loadDatasets() {
         <td class="tiny">${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.url_type || 'link')} ↗</a>` : '—'}</td>
         <td class="tiny">${esc(d.license || '未知')}</td>
         <td class="tiny"><span class="badge ${d.status === 'confirmed' ? 'ok' : 'idle'}">${esc(d.status)}</span></td>
-        <td class="tiny">${CAN_WRITE ? `<button class="btn ghost sm" data-ds-confirm="${d.id}">确认</button> <button class="btn ghost sm" data-ds-stats="${d.id}" title="登记行数/字段缺失率/类别分布，用于版本对比">画像</button> <button class="btn ghost sm" data-ds-del="${d.id}">删除</button>` : '—'}</td>
+        <td class="tiny">${CAN_WRITE ? `<button class="btn ghost sm" data-ds-confirm="${d.id}">确认</button> <button class="btn ghost sm" data-ds-stats="${d.id}" title="登记行数/字段缺失率/类别分布，用于版本对比">画像</button> <button class="btn ghost sm" data-ds-manifest="${d.id}" title="在数据所在机器上生成文件清单，并检查跨 split 重复">清单</button> <button class="btn ghost sm" data-ds-leak="${d.id}" title="查看已生成清单的跨 split 重复">泄漏</button> <button class="btn ghost sm" data-ds-del="${d.id}">删除</button>` : '—'}</td>
       </tr>`).join('') + '</tbody></table>';
     fillDiffSelects(items);
     box.querySelectorAll('[data-ds-stats]').forEach(b => b.onclick = () => editDatasetStats(b.dataset.dsStats));
+    box.querySelectorAll('[data-ds-manifest]').forEach(b => b.onclick = () => buildDatasetManifest(b.dataset.dsManifest));
+    box.querySelectorAll('[data-ds-leak]').forEach(b => b.onclick = () => showDatasetLeak(b.dataset.dsLeak));
     box.querySelectorAll('[data-ds-confirm]').forEach(b => b.onclick = async () => {
       try {
         await api(`/api/projects/${PID}/datasets/${b.dataset.dsConfirm}`, {
@@ -541,8 +699,175 @@ async function loadDatasets() {
         toast('已删除'); loadDatasets();
       } catch (e) { toast(e.message, true); }
     });
+    const strict = document.getElementById('ds-strict');
+    if (strict) strict.onchange = async () => {
+      try {
+        await api(`/api/projects/${PID}/datasets/check-settings`, {
+          method: 'PUT', body: { strict: strict.checked }
+        });
+        toast(strict.checked ? '已开启严格模式：跨 split 重复将阻塞启动' : '已关闭严格模式：重复只提醒');
+      } catch (e) { toast(e.message, true); strict.checked = !strict.checked; }
+    };
   } catch (e) { box.innerHTML = '<div class="tiny err">' + esc(e.message) + '</div>'; }
 }
+
+/* G2：文件清单 / 泄漏 / 重叠 */
+async function buildDatasetManifest(dsid) {
+  const hostEl = document.getElementById('ds-host');
+  const hostId = hostEl ? Number(hostEl.value || 0) : 0;
+  const out = document.getElementById('ds-check-out');
+  if (out) out.innerHTML = '<div class="tiny faint">正在扫描文件并计算指纹…</div>';
+  try {
+    const r = await api(`/api/projects/${PID}/datasets/${dsid}/manifest`, {
+      method: 'POST', body: { host_id: hostId }
+    });
+    toast(`已生成清单：${r.files} 个文件`);
+    if (out) out.innerHTML = datasetLeakHtml(r.leak || {}, true);
+    loadDatasets();
+  } catch (e) {
+    if (out) out.innerHTML = `<div class="tiny err">${esc(e.message)}</div>`;
+    toast(e.message, true);
+  }
+}
+
+async function showDatasetLeak(dsid) {
+  const out = document.getElementById('ds-check-out');
+  try {
+    const d = await api(`/api/projects/${PID}/datasets/${dsid}/leak`);
+    if (out) out.innerHTML = datasetLeakHtml(d, false);
+  } catch (e) { toast(e.message, true); }
+}
+
+function datasetLeakHtml(d, fresh) {
+  if (!d || !d.checked) {
+    return `<div class="tiny faint">${esc((d && d.note) || '还没有文件清单，先点「清单」生成。')}</div>`;
+  }
+  const ratio = Number(d.cross_split_ratio || 0) * 100;
+  const cls = ratio > 0 ? 'warn' : 'ok';
+  const splits = Object.entries(d.split_counts || {})
+    .map(([k, v]) => `${esc(k)} ${v}`).join(' · ');
+  let lines = `<div class="tiny" style="margin-top:8px">
+    <span class="badge ${cls}">跨 split 重复 ${ratio.toFixed(1)}%</span>
+    文件 ${d.file_count || 0} 个 · ${splits}
+    ${d.sampled ? ` · 采样指纹 ${d.sampled}` : ''}</div>`;
+  (d.cross_split_groups || []).slice(0, 10).forEach(g => {
+    lines += `<div class="tiny faint">${esc((g.paths || []).join('  ⇄  '))}（${esc((g.splits || []).join('/'))}${g.sampled ? '，含采样' : ''}）</div>`;
+  });
+  if (fresh) lines += '<div class="tiny faint">已刷新清单。体检会按这个结果判断是否提醒 / 阻塞。</div>';
+  return lines;
+}
+
+async function loadDatasetOverlap() {
+  const out = document.getElementById('ds-overlap-out');
+  const a = document.getElementById('ds-diff-a');
+  const b = document.getElementById('ds-diff-b');
+  if (!out || !a || !b) return;
+  if (!a.value || !b.value || a.value === b.value) { toast('先选两个不同的版本', true); return; }
+  out.innerHTML = '<div class="tiny faint">对比文件中…</div>';
+  try {
+    const d = await api(`/api/projects/${PID}/datasets/overlap?a=${a.value}&b=${b.value}`);
+    const c = d.counts || {};
+    let html = `<div class="tiny" style="margin-top:8px">
+      <span class="badge ${c.changed || c.added || c.removed ? 'warn' : 'ok'}">文件重叠 ${(Number(d.overlap_ratio || 0) * 100).toFixed(1)}%</span>
+      相同 ${c.same || 0} · 变化 ${c.changed || 0} · 新增 ${c.added || 0} · 删除 ${c.removed || 0}</div>`;
+    if (d.note) html += `<div class="tiny faint">${esc(d.note)}</div>`;
+    (d.changed || []).slice(0, 8).forEach(x => {
+      html += `<div class="tiny faint">变化：${esc(x.rel_path)}${x.sampled ? '（采样）' : ''}</div>`;
+    });
+    (d.duplicates_a || []).slice(0, 5).forEach(g => {
+      html += `<div class="tiny faint">A 内重复：${esc((g.paths || []).join(' = '))}</div>`;
+    });
+    out.innerHTML = html;
+  } catch (e) { out.innerHTML = `<div class="tiny err">${esc(e.message)}</div>`; }
+}
+
+
+/* G3：文献卡片 */
+async function loadRefs() {
+  const box = document.getElementById('ref-list');
+  if (!box) return;
+  try {
+    const r = await api(`/api/projects/${PID}/refs`);
+    const items = r.items || [];
+    if (!items.length) {
+      box.innerHTML = '<div class="tiny faint">还没有文献。可以检索后收藏，或手动粘贴 BibTeX。</div>';
+      return;
+    }
+    box.innerHTML = '<table class="ds-table"><thead><tr><th>标题</th><th>作者 / 年份</th><th>Venue</th><th>DOI</th><th></th></tr></thead><tbody>' +
+      items.map(x => `<tr>
+        <td><b>${esc(x.title)}</b><div class="tiny faint">${esc((x.abstract || '').slice(0, 120))}</div></td>
+        <td class="tiny">${esc((x.authors || '').slice(0, 80))}<div class="faint">${x.year || '—'}</div></td>
+        <td class="tiny">${esc(x.venue || '—')}${x.venue_tier ? `<div class="faint">${esc(x.venue_tier)}</div>` : ''}</td>
+        <td class="tiny">${x.doi ? `<a href="https://doi.org/${esc(x.doi)}" target="_blank" rel="noopener">${esc(x.doi)}</a>` : (x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">链接</a>` : '—')}</td>
+        <td class="tiny">${CAN_WRITE ? `<button class="btn ghost sm" data-ref-del="${x.id}">删除</button>` : '—'}</td>
+      </tr>`).join('') + '</tbody></table>';
+    box.querySelectorAll('[data-ref-del]').forEach(b => b.onclick = async () => {
+      if (!await confirmDanger({ title: '删除文献', level: 'warn', confirmText: '删除',
+        message: '只删除项目内文献卡片，已关联的实验会解除关联。' })) return;
+      try {
+        await api(`/api/projects/${PID}/refs/${b.dataset.refDel}`, { method: 'DELETE' });
+        toast('已删除'); loadRefs();
+      } catch (e) { toast(e.message, true); }
+    });
+  } catch (e) { box.innerHTML = `<div class="tiny err">${esc(e.message)}</div>`; }
+}
+
+async function searchRefs() {
+  const q = (document.getElementById('ref-query') || {}).value || '';
+  if (!q.trim()) return toast('先填检索关键词', true);
+  const box = document.getElementById('ref-candidates');
+  if (!box) return;
+  box.innerHTML = '<div class="tiny faint">检索中…</div>';
+  try {
+    const r = await api(`/api/projects/${PID}/refs/search`, {
+      method: 'POST', body: {
+        query: q.trim(),
+        year_from: Number((document.getElementById('ref-year-from') || {}).value || 0),
+        year_to: Number((document.getElementById('ref-year-to') || {}).value || 0),
+        limit: 8,
+      }
+    });
+    const items = r.items || [];
+    if (!items.length) {
+      box.innerHTML = `<div class="tiny faint">${r.enabled === false ? '外部检索已关闭，可手动粘贴 BibTeX。' : '没找到匹配文献，换个关键词试试。'}</div>`;
+      return;
+    }
+    window.__REF_CANDIDATES__ = items;
+    box.innerHTML = '<div class="tiny" style="margin-top:8px"><b>找到 ' + items.length + ' 篇：</b></div>' +
+      items.map((x, i) => `<label class="ds-candidate" style="display:block">
+        <input type="checkbox" data-ref-pick="${i}" checked> <b>${esc(x.title)}</b>
+        <span class="tiny faint">${esc(x.authors || '')} · ${x.year || '—'} · ${esc(x.venue || '')}${x.venue_tier ? ' · ' + esc(x.venue_tier) : ''}</span>
+      </label>`).join('') +
+      '<div style="margin-top:8px"><button class="btn sm" id="btn-ref-adopt">收藏勾选项</button></div>';
+    document.getElementById('btn-ref-adopt').onclick = async () => {
+      const picks = Array.from(box.querySelectorAll('[data-ref-pick]:checked'))
+        .map(el => window.__REF_CANDIDATES__[Number(el.dataset.refPick)]);
+      if (!picks.length) return toast('先勾选要收藏的文献', true);
+      try {
+        const r2 = await api(`/api/projects/${PID}/refs`, { method: 'POST', body: { items: picks } });
+        toast(`已收藏 ${(r2.created || []).length} 篇，合并 ${(r2.merged || []).length} 篇`);
+        box.innerHTML = ''; loadRefs();
+      } catch (e) { toast(e.message, true); }
+    };
+  } catch (e) { box.innerHTML = `<div class="tiny err">${esc(e.message)}</div>`; }
+}
+
+async function addRefsBibtex() {
+  const el = document.getElementById('ref-bibtex');
+  const text = (el && el.value || '').trim();
+  if (!text) return toast('先粘贴 BibTeX', true);
+  try {
+    const r = await api(`/api/projects/${PID}/refs/bibtex`, { method: 'POST', body: { bibtex: text } });
+    toast(`已添加 ${(r.items || []).length} 篇文献`);
+    if (el) el.value = '';
+    loadRefs();
+  } catch (e) { toast(e.message, true); }
+}
+
+const btnRefSearch = document.getElementById('btn-ref-search');
+if (btnRefSearch) btnRefSearch.onclick = searchRefs;
+const btnRefBib = document.getElementById('btn-ref-bibtex-add');
+if (btnRefBib) btnRefBib.onclick = addRefsBibtex;
 
 /* F18：数据版本对比 */
 function fillDiffSelects(items) {
@@ -785,6 +1110,8 @@ if (gpuAuto) gpuAuto.onchange = async () => {
   }
 };
 
+const btnOverlap = document.getElementById('btn-ds-overlap');
+if (btnOverlap) btnOverlap.onclick = loadDatasetOverlap;
 const btnDiff = document.getElementById('btn-ds-diff');
 if (btnDiff) btnDiff.onclick = loadDatasetDiff;
 

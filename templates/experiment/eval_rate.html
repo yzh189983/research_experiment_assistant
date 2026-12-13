@@ -1,0 +1,34 @@
+{% extends "layouts/base.html" %}
+{% set active = 'exp' %}
+{% block title %}{{ task.title }} · 人工评估{% endblock %}
+
+{% block body %}
+<div class="page-narrow">
+  <div class="page-head">
+    <div>
+      <div class="eyebrow">Human evaluation · 人工评估<span id="boot-blind"></span></div>
+      <h1 data-i18n-raw>{{ task.title }}</h1>
+      <p class="page-sub">
+        {% if boot.is_creator or not task.blind %}
+        实验：<a href="/exp/{{ task.experiment_id }}" style="color:var(--accent)" data-i18n-raw>{{ boot.experiment_title or ('#' ~ task.experiment_id) }}</a>
+        · {% endif %}
+        任务 #{{ task.id }}
+        <span id="boot-status"></span>
+      </p>
+    </div>
+  </div>
+
+  <div id="eval-boot" class="card">
+    <div class="card-pad">
+      <div class="tiny faint">加载中…</div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+window.__EVAL__ = {{ boot | tojson }};
+</script>
+<script src="{{ asset('js/eval-rate.js') }}"></script>
+{% endblock %}

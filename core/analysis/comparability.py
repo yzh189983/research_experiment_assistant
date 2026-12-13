@@ -78,6 +78,7 @@ def describe(run):
             ds[str(name)] = "%s/%s" % (d.get("version") or "v1", d.get("hash") or "-")
     return {
         "run_id": run.get("id"),
+        "experiment_id": run.get("experiment_id"),
         "dataset": ds,
         "params": _load(run.get("params_json"), dict),
         "criteria_locked": _criteria_locked(run),
@@ -86,6 +87,7 @@ def describe(run):
         "cuda": _first(env, _ENV_KEYS["cuda"]),
         "gpu": _first(env, _GPU_KEYS),
         "seed": _first(env, _SEED_KEYS),
+        "imported": str(run.get("source") or "") == "imported",
         "sha": str(run.get("git_sha") or "").strip(),
         "finished": str(run.get("status") or "") == "finished",
     }
@@ -119,15 +121,75 @@ def _factor(key, label, values, severity, why, suggestion, detail=None):
 def _dataset_factors(descs):
     names = sorted({n for d in descs for n in d["dataset"]})
     factors = []
+    imported = any(d.get("imported") for d in descs)
     for name in names:
         detail = {str(d["run_id"]): d["dataset"].get(name, "未绑定") for d in descs}
         vals = list(detail.values())
         if len({v for v in vals if v != "未绑定"}) > 1:
+            # E2：外部导入 run 常常没带数据快照，降级为 warn，避免永远不可比
+            sev = "warn" if imported else "blocker"
             factors.append(_factor(
-                "dataset:%s" % name, "数据集「%s」版本" % name, vals, "blocker",
-                "同一数据集取了不同版本/指纹，指标绝对值不可直接比较",
-                "分别报告，或把 baseline 回到同一版本重跑；确认版本后用同一指纹再跑",
+                "dataset:%s" % name, "数据集「%s」版本" % name, vals, sev,
+                "同一数据集取了不同版本/指纹，指标绝对值不可直接比较"
+                if sev == "blocker" else
+                "外部导入的 run 没带数据版本，无法确认是否同一版数据",
+                "分别报告，或把 baseline 回到同一版本重跑；确认版本后用同一指纹再跑"
+                if sev == "blocker" else "补一份带数据版本的导入清单，或在结论里注明",
                 detail))
+        elif imported and any(v == "未绑定" for v in vals) and \
+                any(v != "未绑定" for v in vals):
+            detail2 = {str(d["run_id"]): d["dataset"].get(name, "未绑定") for d in descs}
+            factors.append(_factor(
+                "dataset:%s" % name, "数据集「%s」版本" % name,
+                list(detail2.values()), "warn",
+                "一方是外部导入、没有数据快照，无法确认与另一方同版",
+                "补导入清单里的数据集信息，或在结论里注明", detail2))
+    return factors
+
+
+def _metric_semantics_factor(descs):
+    """E4：同名指标在指标字典里单位 / 方向不同 → warn，并说明以哪边为准。
+
+    只看「显式登记过」的指标；未登记时行为与升级前一致，不产生噪声。
+    """
+    eids = sorted({int(d["experiment_id"]) for d in descs
+                   if d.get("experiment_id")})
+    rids = [int(d["run_id"]) for d in descs if d.get("run_id")]
+    if not eids or not rids:
+        return []
+    try:
+        from core import db
+        from core.analysis import metric_defs
+    except Exception:
+        return []
+    projects = {}
+    for eid in eids:
+        exp = db.q1("SELECT project_id FROM experiments WHERE id=?", (eid,))
+        projects[eid] = int((exp or {}).get("project_id") or 0)
+    ph = ",".join("?" * len(rids))
+    names = sorted({str(r["name"]) for r in db.q(
+        f"SELECT DISTINCT name FROM metrics WHERE run_id IN ({ph})", tuple(rids))
+        if r["name"]})
+    factors = []
+    for name in names:
+        seen = {}
+        for eid in eids:
+            entry = metric_defs.resolve(projects[eid], name, experiment_id=eid)
+            if not entry:
+                continue
+            seen[eid] = (entry.get("unit") or "", entry.get("direction") or "")
+        if len(seen) < 2:
+            continue
+        units = {v[0] for v in seen.values() if v[0]}
+        dirs = {v[1] for v in seen.values() if v[1]}
+        if len(units) > 1 or len(dirs) > 1:
+            detail = {str(eid): ("单位 %s / 方向 %s" % (u or "未填", dr or "未填"))
+                      for eid, (u, dr) in seen.items()}
+            factors.append(_factor(
+                "metric:%s" % name, "指标「%s」口径" % name,
+                list(detail.values()), "warn",
+                "同名指标的单位或优化方向不同，画在一起会被读成同一件事",
+                "统一登记单位与方向；确属不同口径时换一个指标名再对比", detail))
     return factors
 
 
@@ -270,9 +332,11 @@ def compare(runs, grid_whitelist=None, strict_params=True):
         return _result([], [d["run_id"] for d in descs])
     factors = []
     factors += _dataset_factors(descs)
+    factors += _metric_semantics_factor(descs)
     factors += _criteria_factors(descs)
+    imported = any(d.get("imported") for d in descs)
     factors += _param_factors(descs, grid_whitelist,
-                              "blocker" if strict_params else "warn")
+                              "warn" if (imported or not strict_params) else "blocker")
     factors += _env_factors(descs)
     factors += _sha_factor(descs)
     factors += _seed_factor(descs)

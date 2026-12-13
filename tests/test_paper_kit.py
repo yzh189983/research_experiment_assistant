@@ -89,6 +89,46 @@ class PaperKitTest(unittest.TestCase):
         self.assertIn("figures/fig_acc.svg", files)
         self.assertTrue(files["figures/fig_acc.svg"].startswith(b"<"))
 
+    def test_main_tex_is_overleaf_ready(self):
+        """main.tex 必须能被 Overleaf 直接编译：XeLaTeX + ctex + 图/表都真被引用。"""
+        with config.as_user(UID):
+            content, _ = paper_kit.zip_bytes(EID)
+        z = zipfile.ZipFile(io.BytesIO(content))
+        main = z.read("main.tex").decode("utf-8")
+        self.assertTrue(main.startswith("% !TEX program = xelatex"), main[:60])
+        # Overleaf 默认 pdfLaTeX：必须走 CJKutf8 + gbsn，不能只依赖 ctex
+        self.assertIn("\\usepackage{iftex}", main)
+        self.assertIn("\\usepackage{CJKutf8}", main)
+        self.assertIn("\\begin{CJK*}{UTF8}{gbsn}", main)
+        self.assertIn("\\end{CJK*}", main)
+        # XeLaTeX/LuaLaTeX 分支
+        self.assertIn("\\usepackage[UTF8]{ctex}", main)
+        # 表（即使实验没有可统计指标，也应有 input 指令，内容是注释）
+        self.assertIn("\\input{tables/tab_main.tex}", main)
+        # 每个被引用的图都必须真的在包里，否则 Overleaf 编译报 file not found
+        import re
+        for path in re.findall(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", main):
+            self.assertIn(path, z.namelist())
+
+    def test_all_tex_sources_are_utf8(self):
+        with config.as_user(UID):
+            _, files = paper_kit.build(EID)
+        for name, blob in files.items():
+            if not name.endswith(".tex"):
+                continue
+            try:
+                blob.decode("utf-8")
+            except UnicodeDecodeError as e:
+                self.fail("%s 不是 UTF-8：%s" % (name, e))
+
+    def test_figure_file_names_are_ascii_and_unique(self):
+        """中文指标名不能变成 LaTeX 找不到的 UTF-8 文件名，也不能撞车。"""
+        self.assertEqual(paper_kit._safe_name("acc"), "acc")
+        cn1 = paper_kit._safe_name("准确率")
+        cn2 = paper_kit._safe_name("召回率")
+        self.assertTrue(cn1.isascii() and cn2.isascii())
+        self.assertNotEqual(cn1, cn2)
+
 
 if __name__ == "__main__":
     unittest.main()

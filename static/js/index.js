@@ -273,7 +273,7 @@ document.getElementById('btn-batch-create').onclick = async () => {
         params: params,
         // F21：模板占位符先填空表单；参数矩阵里同名键逐组覆盖
         template_params: collectTemplateParams(),
-        ...execTargetPayload(),
+        ...execTargetPayload(), ...placementPayload(),
         title_prefix: document.getElementById('batch-prefix').value.trim(),
       }
     });
@@ -582,7 +582,7 @@ document.getElementById('btn-create').onclick = async () => {
       body: { title, innovation, template_id: templateSel.value,
               project_id: Number(projectSel.value) || 0,
               template_params: collectTemplateParams(),
-              ...execTargetPayload() }
+              ...execTargetPayload(), ...placementPayload() }
     });
     if (baselineFiles.length) {
       btn.textContent = '上传 baseline…';
@@ -595,6 +595,8 @@ document.getElementById('btn-create').onclick = async () => {
         await new Promise(res => setTimeout(res, 1600));
       }
     }
+    // 实验已经建成，草稿使命结束：静默清掉，避免下次误以为还没创建
+    api('/api/experiment-drafts', { method: 'DELETE' }).catch(() => {});
     location.href = '/exp/' + r.id;
   } catch (e) {
     stopHint();
@@ -643,82 +645,104 @@ document.getElementById('btn-create').onclick = async () => {
   });
 })();
 
+/* ---------------- R1：首页实验列表的筛选 / 分页全部走服务端 ----------------
+   服务端首屏已按 URL 筛选并只取 20 条；筛选项变化后重新请求 API 并替换 #exp-list，
+   不再遍历 DOM 隐藏卡片。URL 同步 q / status / project_id / archived，可刷新、分享、返回。 */
 (function () {
+  const list = document.getElementById('exp-list');
+  if (!list) return;
   const inp = document.getElementById('exp-search');
   const sel = document.getElementById('exp-status');
   const proj = document.getElementById('exp-project');
   const arch = document.getElementById('exp-archived');
+  const moreWrap = document.getElementById('exp-more-wrap');
+  const moreBtn = document.getElementById('exp-load-more');
+  const emptyBox = document.getElementById('exp-empty-filter');
   if (!inp) return;
-  function apply() {
-    // T34：卡片会被「加载更多」动态追加，每次筛选都重新取，避免闭包持有旧列表
-    const items = Array.from(document.querySelectorAll('#exp-list .home-exp-card'));
-    const groups = Array.from(document.querySelectorAll('#exp-list .project-group'));
-    const q = inp.value.trim().toLowerCase();
-    const st = sel.value;
-    const showArch = arch.checked;
-    const projectId = proj ? proj.value : '';
-    items.forEach(el => {
-      const matchQ = !q || (el.dataset.title || '').toLowerCase().includes(q) ||
-                     (el.dataset.tags || '').toLowerCase().includes(q) ||
-                     (el.dataset.id || '').includes(q);
-      const matchSt = !st || el.dataset.status === st;
-      const matchProj = !projectId || el.dataset.projectId === projectId;
-      const matchArch = showArch || el.dataset.archived !== '1';
-      el.style.display = (matchQ && matchSt && matchProj && matchArch) ? '' : 'none';
-    });
-    groups.forEach(g => {
-      const visible = Array.from(g.querySelectorAll('.home-exp-card')).some(el => el.style.display !== 'none');
-      g.style.display = visible ? '' : 'none';
-    });
-  }
+  const pageSize = parseInt(list.dataset.pageSize, 10) || 20;
   const FK = 'rekit-exp-filters';
-  function saveFilters() {
-    try {
-      sessionStorage.setItem(FK, JSON.stringify({
-        q: inp.value, st: sel ? sel.value : '', p: proj ? proj.value : '', a: !!(arch && arch.checked)
-      }));
-    } catch (e) { /* noop */ }
-  }
-  function restoreFilters() {
-    try {
-      const raw = sessionStorage.getItem(FK);
-      if (!raw) return;
-      const f = JSON.parse(raw);
-      inp.value = f.q || '';
-      if (sel && f.st) sel.value = f.st;
-      if (proj && f.p) proj.value = f.p;
-      if (arch) arch.checked = !!f.a;
-    } catch (e) { /* noop */ }
-  }
-  restoreFilters();
-  const params = new URLSearchParams(location.search);
-  const urlProject = params.get('project_id');
-  const urlStatus = params.get('status');
-  if (urlProject && proj) proj.value = urlProject;
-  if (urlStatus && sel) sel.value = urlStatus;
-  function changed() { apply(); saveFilters(); }
-  inp.oninput = changed;
-  if (sel) sel.onchange = changed;
-  if (arch) arch.onchange = changed;
-  if (proj) proj.onchange = changed;
-  apply();
-})();
-
-/* ---------------- T34：首页实验列表「加载更多」 ---------------- */
-(function () {
-  const btn = document.getElementById('exp-load-more');
-  if (!btn) return;
-  const list = document.getElementById('exp-list');
-  if (!list) return;
-  let loading = false;
+  let seq = 0;
+  let loaded = list.querySelectorAll('.home-exp-card').length;
+  let total = moreBtn ? (parseInt(moreBtn.dataset.total, 10) || loaded) : loaded;
+  let groupCounts = {};
+  let lastGroups = {};
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
       ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
+  function currentFilters() {
+    return {
+      q: inp.value.trim(),
+      status: sel ? sel.value : '',
+      project_id: proj ? proj.value : '',
+      // UI 的「归档」勾上 = 连归档一起看（服务端 archived=1 的语义）
+      archived: !!(arch && arch.checked)
+    };
+  }
+
+  function apiQuery(f, offset, withTotal) {
+    const p = new URLSearchParams();
+    p.set('limit', String(pageSize));
+    p.set('offset', String(offset));
+    if (f.q) p.set('q', f.q);
+    if (f.status) p.set('status', f.status);
+    if (f.project_id) p.set('project_id', f.project_id);
+    // 未勾「归档」只看未归档；勾上则不传 archived（= 全部）
+    if (!f.archived) p.set('archived', '0');
+    if (withTotal) p.set('with_total', '1');
+    return p.toString();
+  }
+
+  function urlQuery(f) {
+    const p = new URLSearchParams(location.search);
+    ['q', 'status', 'project_id', 'archived'].forEach(k => p.delete(k));
+    if (f.q) p.set('q', f.q);
+    if (f.status) p.set('status', f.status);
+    if (f.project_id) p.set('project_id', f.project_id);
+    if (f.archived) p.set('archived', '1');
+    const qs = p.toString();
+    return qs ? '?' + qs : location.pathname;
+  }
+
+  function saveFilters(f) {
+    try { sessionStorage.setItem(FK, JSON.stringify(f)); } catch (e) { /* noop */ }
+  }
+
+  function setInputs(f) {
+    inp.value = f.q || '';
+    if (sel) sel.value = f.status || '';
+    if (proj) proj.value = f.project_id || '';
+    if (arch) arch.checked = !!f.archived;
+  }
+
+  function filtersFromUrl() {
+    const p = new URLSearchParams(location.search);
+    return {
+      q: (p.get('q') || '').trim(),
+      status: p.get('status') || '',
+      project_id: p.get('project_id') || '',
+      archived: p.get('archived') === '1'
+    };
+  }
+
+  function filtersFromSession() {
+    try {
+      const raw = sessionStorage.getItem(FK);
+      if (!raw) return null;
+      const f = JSON.parse(raw);
+      return { q: f.q || '', status: f.st || '', project_id: f.p || '', archived: !!f.a };
+    } catch (e) { return null; }
+  }
+
+  function hasUrlFilters() {
+    const p = new URLSearchParams(location.search);
+    return ['q', 'status', 'project_id', 'archived'].some(k => p.has(k));
+  }
+
   function groupFor(pid, name) {
-    let g = list.querySelector(`.project-group[data-project-id="${pid}"]`);
+    let g = list.querySelector('.project-group[data-project-id="' + pid + '"]');
     if (g) return g;
     g = document.createElement('div');
     g.className = 'project-group';
@@ -728,6 +752,14 @@ document.getElementById('btn-create').onclick = async () => {
     head.innerHTML = pid
       ? `<a href="/project/${pid}" data-i18n-raw>${esc(name || '项目')}</a>`
       : '<span data-i18n="home.personalProject">个人项目</span>';
+    const count = document.createElement('span');
+    count.className = 'exp-group-count';
+    count.textContent = '0';
+    head.appendChild(count);
+    const unit = document.createElement('span');
+    unit.setAttribute('data-i18n', 'common.items');
+    unit.textContent = '项';
+    head.appendChild(unit);
     const grid = document.createElement('div');
     grid.className = 'home-exp-grid';
     g.append(head, grid);
@@ -757,46 +789,133 @@ document.getElementById('btn-create').onclick = async () => {
       </a>${del}</div>`;
   }
 
-  btn.addEventListener('click', async () => {
-    if (loading) return;
-    loading = true;
-    btn.disabled = true;
-    const offset = parseInt(btn.dataset.offset, 10) || 0;
-    const limit = parseInt(btn.dataset.limit, 10) || 20;
-    const total = parseInt(btn.dataset.total, 10) || 0;
-    // T34：先摆一排固定高度的骨架卡，数据回来替换掉，避免列表高度跳动
-    const moreWrap = document.getElementById('exp-more-wrap');
-    if (moreWrap && !document.getElementById('exp-skel')) {
-      moreWrap.insertAdjacentHTML('beforebegin',
-        '<div class="skel-row" id="exp-skel" aria-hidden="true">'
-        + '<div class="skel-card"></div>'.repeat(4) + '</div>');
+  function paintGroupCounts() {
+    list.querySelectorAll('.project-group').forEach(g => {
+      const pid = g.dataset.projectId;
+      const n = groupCounts[pid];
+      const el = g.querySelector('.exp-group-count');
+      if (el && n != null) el.textContent = String(n);
+    });
+    // 组头顺序与服务端 groupby 一致：按 project_id 升序（个人项目 0 在最前）
+    const groups = Array.from(list.querySelectorAll('.project-group'));
+    groups.sort((a, b) => (Number(a.dataset.projectId) || 0) - (Number(b.dataset.projectId) || 0));
+    groups.forEach(g => list.appendChild(g));
+  }
+
+  function paintMore() {
+    if (!moreWrap || !moreBtn) return;
+    const remain = Math.max(0, total - loaded);
+    moreWrap.hidden = remain <= 0;
+    if (remain > 0) {
+      moreBtn.dataset.offset = String(loaded);
+      moreBtn.dataset.total = String(total);
+      moreBtn.textContent = `加载更多（还有 ${remain} 条）`;
     }
+    if (emptyBox) emptyBox.hidden = !(loaded === 0 && total === 0);
+  }
+
+  function renderReplace(rows, groups, totalCount) {
+    list.innerHTML = '';
+    groupCounts = groups || {};
+    rows.forEach(e => {
+      const grid = groupFor(e.project_id || 0, e.project_name).querySelector('.home-exp-grid');
+      grid.insertAdjacentHTML('beforeend', cardHtml(e));
+    });
+    loaded = rows.length;
+    total = totalCount == null ? loaded : totalCount;
+    if (emptyBox) emptyBox.hidden = loaded !== 0;
+    paintGroupCounts();
+    paintMore();
+    if (window.I18n && window.I18n.lang === 'en') window.I18n.apply();
+  }
+
+  function renderAppend(rows) {
+    rows.forEach(e => {
+      const grid = groupFor(e.project_id || 0, e.project_name).querySelector('.home-exp-grid');
+      grid.insertAdjacentHTML('beforeend', cardHtml(e));
+    });
+    loaded += rows.length;
+    paintGroupCounts();
+    paintMore();
+    if (window.I18n && window.I18n.lang === 'en') window.I18n.apply();
+  }
+
+  async function fetchList(offset, append) {
+    const f = currentFilters();
+    const mine = ++seq;
+    saveFilters(f);
     try {
-      const rows = await api(`/api/experiments?limit=${limit}&offset=${offset}`);
-      rows.forEach(e => {
-        const grid = groupFor(e.project_id || 0, e.project_name).querySelector('.home-exp-grid');
-        grid.insertAdjacentHTML('beforeend', cardHtml(e));
-      });
-      const loaded = offset + rows.length;
-      btn.dataset.offset = loaded;
-      // 新卡片也要服从当前筛选条件（搜索/状态/项目/归档）
-      const search = document.getElementById('exp-search');
-      if (search) search.dispatchEvent(new Event('input'));
-      if (!rows.length || rows.length < limit || (total && loaded >= total)) {
-        const wrap = document.getElementById('exp-more-wrap');
-        if (wrap) wrap.remove();
+      const data = await api('/api/experiments?' + apiQuery(f, offset, true), { noCache: true });
+      if (mine !== seq) return;         // 有更新的筛选请求了，丢弃旧结果
+      const rows = (data && data.items) || [];
+      lastGroups = (data && data.groups) || {};
+      if (append) {
+        groupCounts = lastGroups;
+        renderAppend(rows);
       } else {
-        btn.textContent = `加载更多（还有 ${total ? total - loaded : '更多'} 条）`;
+        renderReplace(rows, lastGroups, (data && data.total) || 0);
       }
     } catch (e) {
       toast(e.message || '加载失败', true);
-    } finally {
-      const skel = document.getElementById('exp-skel');
-      if (skel) skel.remove();
-      loading = false;
-      btn.disabled = false;
     }
+  }
+
+  function refresh(push) {
+    const f = currentFilters();
+    saveFilters(f);
+    const target = urlQuery(f);
+    if (location.pathname + location.search !== target) {
+      history[push ? 'pushState' : 'replaceState']({}, '', target);
+    }
+    fetchList(0, false);
+  }
+
+  // 初始化：URL 优先；URL 没有筛选参数时才恢复 sessionStorage
+  let initial = filtersFromUrl();
+  let needsFetch = false;
+  if (!hasUrlFilters()) {
+    const saved = filtersFromSession();
+    if (saved) { setInputs(saved); initial = saved; needsFetch = true; }
+  } else {
+    setInputs(initial);
+  }
+  if (needsFetch) refresh(false);
+
+  let timer = null;
+  function changed(instant) {
+    clearTimeout(timer);
+    if (instant) { refresh(true); return; }
+    timer = setTimeout(() => refresh(true), 250);
+  }
+  inp.oninput = () => changed(false);
+  if (sel) sel.onchange = () => changed(true);
+  if (arch) arch.onchange = () => changed(true);
+  if (proj) proj.onchange = () => changed(true);
+  window.addEventListener('popstate', () => {
+    setInputs(filtersFromUrl());
+    fetchList(0, false);
   });
+
+  if (moreBtn) {
+    moreBtn.addEventListener('click', async () => {
+      if (moreBtn.disabled) return;
+      moreBtn.disabled = true;
+      const offset = parseInt(moreBtn.dataset.offset, 10) || loaded;
+      const moreWrapEl = moreWrap;
+      if (moreWrapEl && !document.getElementById('exp-skel')) {
+        moreWrapEl.insertAdjacentHTML('beforebegin',
+          '<div class="skel-row" id="exp-skel" aria-hidden="true">'
+          + '<div class="skel-card"></div>'.repeat(4) + '</div>');
+      }
+      try {
+        await fetchList(offset, true);
+      } finally {
+        const skel = document.getElementById('exp-skel');
+        if (skel) skel.remove();
+        moreBtn.disabled = false;
+      }
+    });
+  }
 })();
 
 // E8：多选实验 → 跨实验对比（最多 5 个）
@@ -912,4 +1031,236 @@ function execTargetPayload() {
   ssh.addEventListener('change', sync);
   hostSel.addEventListener('change', sync);
   sync();
+})();
+
+/* ---------- 创建流程：下载源检测、服务器目录、草稿续填 ---------- */
+function placementPayload() {
+  const sub = document.getElementById('remote-subdir');
+  const dl = document.getElementById('download-source');
+  return {
+    remote_subdir: sub ? sub.value.trim() : '',
+    download_source: dl ? dl.value : ''
+  };
+}
+
+function openCreatePanel() {
+  if (!createPanel) return;
+  if (createPanel.style.display === 'none') {
+    createPanel.style.display = '';
+    if (toggleCreate) toggleCreate.textContent = '收起创建面板';
+  }
+  createPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+/* 「检测下载能力 / 检测 GPU / 选择文件夹」共用：把执行目标收敛成能发请求的形态 */
+function resolveCheckTarget() {
+  const target = execTargetPayload();
+  if (target.exec_target === 'ssh' && !target.default_host_id) {
+    const sel = document.getElementById('exec-host');
+    if (sel && sel.options.length) target.default_host_id = Number(sel.options[0].value);
+  }
+  if (target.exec_target === 'ssh' && !target.default_host_id) {
+    toast('还没有可用的服务器：先在「服务器」页添加，或改选本机', true);
+    return null;
+  }
+  return target;
+}
+
+function draftPayload() {
+  return {
+    project_id: Number(projectSel && projectSel.value) || 0,
+    title: (document.getElementById('new-title').value || '').trim(),
+    innovation: (ta && ta.value || '').trim(),
+    template_id: templateSel ? templateSel.value : '',
+    template_params: collectTemplateParams(),
+    ...execTargetPayload(),
+    ...placementPayload()
+  };
+}
+
+async function saveDraft() {
+  const btn = document.getElementById('btn-save-draft');
+  const hint = document.getElementById('draft-hint');
+  const payload = draftPayload();
+  if (!payload.title && !payload.innovation) {
+    return toast('先写一点实验标题或想法再存草稿', true);
+  }
+  btn.disabled = true;
+  hint.textContent = '正在保存草稿…';
+  try {
+    await api('/api/experiment-drafts', { method: 'POST', body: payload });
+    hint.textContent = '草稿已保存，下次回来可继续填写';
+    toast({ message: '草稿已保存', type: 'success' });
+    const banner = document.getElementById('draft-banner');
+    if (banner) banner.hidden = true;
+  } catch (e) {
+    hint.textContent = '';
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function fillDraft(d) {
+  if (!d) return;
+  if (projectSel) {
+    if (d.project_id) projectSel.value = String(d.project_id);
+    // 项目变了模板列表也要重拉，再按草稿恢复模板与参数
+    Promise.resolve(loadTemplates()).then(() => {
+      if (templateSel && d.template_id) templateSel.value = d.template_id;
+      renderTemplateParams(TEMPLATES.find(t => t.id === (templateSel && templateSel.value)));
+      const params = d.template_params || {};
+      if (tplParamBox) {
+        tplParamBox.querySelectorAll('[data-tpl-param]').forEach(el => {
+          if (params[el.dataset.tplParam] != null) el.value = params[el.dataset.tplParam];
+        });
+      }
+    }).catch(() => {});
+  }
+  document.getElementById('new-title').value = d.title || '';
+  if (ta) ta.value = d.innovation || '';
+  const local = document.getElementById('exec-local');
+  const ssh = document.getElementById('exec-ssh');
+  const hostSel = document.getElementById('exec-host');
+  if (d.exec_target === 'local' && local) {
+    local.checked = true;
+  } else if (ssh && !ssh.disabled) {
+    ssh.checked = true;
+  }
+  if (hostSel && d.default_host_id) hostSel.value = String(d.default_host_id);
+  if (hostSel) hostSel.dispatchEvent(new Event('change'));
+  document.getElementById('remote-subdir').value = d.remote_subdir || '';
+  document.getElementById('remote-subdir').title = d.remote_subdir || '';
+  document.getElementById('download-source').value = d.download_source || '';
+  openCreatePanel();
+  toast('已恢复上次草稿，可接着填写');
+}
+
+let pendingDraft = null;
+function renderDraftBanner() {
+  const banner = document.getElementById('draft-banner');
+  const text = document.getElementById('draft-banner-text');
+  if (!banner || !pendingDraft) return;
+  const t = (pendingDraft.title || '').trim();
+  const idea = (pendingDraft.innovation || '').trim();
+  let label = t || idea.replace(/\s+/g, ' ').slice(0, 28);
+  if (!label) label = '未命名草稿';
+  if (idea.length > 28 && !t) label += '…';
+  text.textContent = `有一份没写完的实验草稿：${label}`;
+  banner.hidden = false;
+}
+
+(async function initDraft() {
+  const banner = document.getElementById('draft-banner');
+  if (!banner) return;
+  try {
+    const r = await api('/api/experiment-drafts');
+    if (r && r.draft) { pendingDraft = r.draft; renderDraftBanner(); }
+  } catch (e) { /* 草稿只是锦上添花，取不到不打扰 */ }
+  document.getElementById('btn-save-draft').onclick = saveDraft;
+  document.getElementById('btn-resume-draft').onclick = () => fillDraft(pendingDraft);
+  document.getElementById('btn-discard-draft').onclick = async () => {
+    try {
+      await api('/api/experiment-drafts', { method: 'DELETE' });
+      pendingDraft = null;
+      banner.hidden = true;
+      toast('草稿已丢弃');
+    } catch (e) { toast(e.message, true); }
+  };
+})();
+
+(function setupRemoteDirPicker() {
+  const btn = document.getElementById('btn-pick-remote-dir');
+  const clear = document.getElementById('btn-clear-remote-dir');
+  const input = document.getElementById('remote-subdir');
+  if (!btn || !input) return;
+  btn.onclick = async () => {
+    const target = resolveCheckTarget();
+    if (!target) return;
+    const path = await openFolderPicker({
+      hostId: target.default_host_id || 0,
+      local: target.exec_target === 'local',
+      startPath: input.value.trim(),
+      title: '选择实验代码在服务器上的父文件夹',
+      previewSuffix: 'exp<实验号>_r<运行号>'
+    });
+    if (path) {
+      input.value = path;
+      input.title = path;
+    }
+  };
+  if (clear) clear.onclick = () => { input.value = ''; input.title = ''; };
+  input.onclick = () => btn.click();
+  // 切机器后旧目录未必存在：清掉选择，避免把本机路径带到服务器上
+  const hint = document.getElementById('remote-subdir-hint');
+  const defaultHint = hint ? hint.textContent : '';
+  ['exec-local', 'exec-ssh', 'exec-host'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('change', () => {
+      if (!input.value) return;
+      input.value = '';
+      input.title = '';
+      if (hint) {
+        hint.textContent = '已切换执行机器，请重新点「选择文件夹」选择目标目录。';
+        setTimeout(() => { if (hint) hint.textContent = defaultHint; }, 3000);
+      }
+    });
+  });
+})();
+
+(function setupDownloadCheck() {
+  const btn = document.getElementById('btn-check-download');
+  const hint = document.getElementById('download-check-hint');
+  if (!btn || !hint) return;
+  btn.onclick = async () => {
+    const target = resolveCheckTarget();
+    if (!target) return;
+    btn.disabled = true;
+    hint.textContent = '正在目标机器上探测 HF / 镜像 / 魔搭（约 10–20 秒）…';
+    try {
+      const r = await api('/api/download-check', { method: 'POST', body: target });
+      hint.textContent = r.summary || '检测完成';
+      if (r.recommended) {
+        const sel = document.getElementById('download-source');
+        sel.value = r.recommended;
+        const label = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : r.recommended;
+        hint.textContent += ` 已预选「${label}」。`;
+      }
+    } catch (e) {
+      hint.textContent = e.message;
+      toast(e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+})();
+
+(function setupGpuCheck() {
+  const btn = document.getElementById('btn-check-gpu');
+  const hint = document.getElementById('gpu-check-hint');
+  if (!btn || !hint) return;
+  const defaultHint = hint.textContent;
+  btn.onclick = async () => {
+    const target = resolveCheckTarget();
+    if (!target) return;
+    btn.disabled = true;
+    hint.classList.remove('ok-text', 'warn-text');
+    hint.textContent = '正在目标机器上查询 nvidia-smi…';
+    try {
+      const r = await api('/api/gpu-check', { method: 'POST', body: target });
+      hint.textContent = r.summary || '检测完成';
+      hint.classList.add(r.available ? 'ok-text' : 'warn-text');
+      if (r.available) toast('GPU 可用：' + r.count + ' 张');
+      else toast('未检测到可用 GPU', true);
+    } catch (e) {
+      hint.classList.add('warn-text');
+      hint.textContent = e.message;
+      toast(e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  // 重进页面/没点过时不改动默认提示
+  if (!hint.textContent.trim()) hint.textContent = defaultHint;
 })();

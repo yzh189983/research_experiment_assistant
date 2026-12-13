@@ -58,6 +58,11 @@
         <a class="action-item" id="btn-observe" href="{{ url_for('pages.observe_page', token=observe_token) }}" title="快速只读分享链接，7 天有效">只读观察</a>
         <a class="action-item" id="btn-review" href="/review/new?exp={{ exp.id }}" target="_blank"
            title="请好友看判据 / 统计 / 复现，意见会写进报告">请好友复核…</a>
+        <button class="action-item" id="btn-envcheck" title="开跑前检查依赖 / 磁盘 / 显存 / 数据路径">环境体检…</button>
+        <button class="action-item" id="btn-import-ext" title="把 W&B / MLflow / TensorBoard / CSV 的旧 run 读进同一台账">导入外部 run…</button>
+        <button class="action-item" id="btn-regression" title="关键实验定时重跑，跑完自动和基线比">回归看护…</button>
+        <button class="action-item" id="btn-humaneval" title="主观结果的多评者盲评与一致性">人工评估…</button>
+        <button class="action-item" id="btn-metric-def" title="登记指标的单位 / 方向 / 别名 / 聚合口径">指标口径…</button>
         <button class="action-item" id="btn-share-settings" title="设置带密码/有效期/批注的分享链接">分享设置…</button>
         <button class="action-item" id="btn-tags" title="编辑标签（逗号分隔）">标签</button>
         <button class="action-item" id="btn-archive" title="归档实验">归档</button>
@@ -71,6 +76,12 @@
            title="全局并发到上限时排队，有空位会自动启动">
       <input type="checkbox" id="run-queue-toggle"> 排队运行
     </label>
+    <select id="run-priority" title="队列优先级" aria-label="队列优先级"
+            style="margin-left:6px">
+      <option value="0">普通</option><option value="1">高</option><option value="-1">低</option>
+    </select>
+    <input type="time" id="run-window-start" title="最早开始时间；留空立即（排队时生效）"
+           aria-label="最早开始时间" style="margin-left:6px;width:110px">
   </div>
 </div>
 
@@ -114,6 +125,7 @@
       <button type="button" class="stage-link" data-panel="trust"><span>07</span>AI 可信</button>
       <button type="button" class="stage-link" data-panel="audit"><span>08</span>过程审计</button>
       <button type="button" class="stage-link" data-panel="usage"><span>09</span>成本与复现</button>
+      <button type="button" class="stage-link" data-panel="iteration"><span>10</span>迭代计划</button>
     </div>
   </details>
 </nav>
@@ -157,6 +169,25 @@
         <div class="plan-block" id="innov-body">
           <div id="innov-text" data-i18n-raw style="white-space:pre-wrap;line-height:1.8;font-size:13.5px">{{ exp.innovation }}</div>
           <input type="file" id="innov-file" hidden aria-label="从本地文件读取创新点" accept=".txt,.md,.markdown,.rst,.tex,.csv,.docx,.pdf">
+          <div class="exp-refs" id="exp-refs" style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <b style="font-size:13.5px">参考文献</b>
+              <span class="tiny faint">创新点的出处；会进报告与 .bib</span>
+              <a class="btn ghost sm" href="/api/experiments/{{ exp.id }}/refs.bib">导出 .bib</a>
+            </div>
+            <div id="exp-ref-list" class="tiny faint" style="margin-top:8px">加载中…</div>
+            {% if perm.can_write and exp.project_id %}
+            <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap" id="exp-ref-add">
+              <select id="exp-ref-select" style="max-width:340px"><option value="">选择项目文献</option></select>
+              <select id="exp-ref-relation" style="width:110px">
+                <option value="source">来源</option>
+                <option value="related">相关工作</option>
+                <option value="baseline">基线</option>
+              </select>
+              <button class="btn sm" id="btn-exp-ref-link">关联</button>
+            </div>
+            {% endif %}
+          </div>
         </div>
       </div>
     </section>
@@ -194,7 +225,14 @@
       </div>
       <div class="work-preview" id="preview-code"></div>
       <div class="work-body" data-work-body="code" style="display:none">
-        <div class="section-intro card-pad" style="padding-top:0">代码与运行前快照绑定；修改后记得保存，谱系里可回溯每一次运行。</div>
+        <div class="section-intro card-pad" style="padding-top:0">代码与运行前快照绑定；可直接在下方编辑并保存，下次运行会上传修改后的版本，谱系里可回溯每一次运行。</div>
+        <div id="placement-panel" class="placement-panel">
+          <div class="lp-head">
+            <span class="lp-title">代码在服务器上的位置</span>
+            <span class="tiny faint">生成后上传到执行机器；改目录只影响后续运行</span>
+          </div>
+          <div id="placement-body" class="placement-body"></div>
+        </div>
         <div id="code-body" data-i18n-raw></div>
         <div id="lineage-panel" class="lineage-panel">
           <div id="lineage-graph" class="lineage-graph"></div>
@@ -209,6 +247,11 @@
                     placeholder='{"lr": ["1e-3", "1e-4"], "batch_size": [32, 64]}'></textarea>
           <div class="batch-actions">
             <button class="btn sm" id="btn-batch-run">提交批量运行</button>
+            <select id="batch-priority" title="本批优先级" aria-label="本批优先级">
+              <option value="0">普通</option><option value="1">高</option><option value="-1">低</option>
+            </select>
+            <input type="time" id="batch-window-start" title="最早开始时间；留空立即"
+                   aria-label="本批最早开始时间" style="width:110px">
             <span class="tiny faint">最多 24 组；参数按 REKIT_PARAM_&lt;KEY&gt; 注入运行环境</span>
           </div>
           <div id="batch-list" class="batch-list"></div>
@@ -221,6 +264,24 @@
               <button class="btn sm" id="btn-pipeline-run">提交流水线</button>
               <span class="tiny faint">缺 depends_on 时按输入顺序串起来；前一步失败，后面标「跳过」且不产生 run</span>
             </div>
+          </details>
+          <!-- G1 自适应参数搜索：只提交参数空间，系统挑着跑、按指标剪枝 -->
+          <details id="hpo-panel" class="pipeline-panel" style="margin-top:10px">
+            <summary class="plan-label" style="cursor:pointer">自适应参数搜索（HPO）</summary>
+            <textarea id="hpo-space" class="batch-matrix" rows="3"
+                      placeholder='{"lr": {"type": "float", "low": 0.0001, "high": 0.01, "log": true}, "batch_size": [32, 64, 128]}'></textarea>
+            <div class="batch-actions" style="flex-wrap:wrap;gap:8px">
+              <input id="hpo-metric" class="log-tool" placeholder="目标指标，如 val/acc" style="width:170px">
+              <select id="hpo-direction" class="log-tool" aria-label="目标方向">
+                <option value="higher">越高越好</option>
+                <option value="lower">越低越好</option>
+              </select>
+              <input id="hpo-trials" class="log-tool" type="number" min="1" max="24" value="12"
+                     style="width:78px" aria-label="trial 数">
+              <button class="btn sm" id="btn-hpo-run">提交 HPO</button>
+              <span class="tiny faint">最多 24 个 trial，默认 12</span>
+            </div>
+            <div class="tiny faint">目标指标留空则用实验判据的主指标；剪枝默认「连续 20 步不提升」；每个 trial 仍走预算预扣。</div>
           </details>
           <!-- N4 参数敏感性：哪个参数在起作用、下一轮往哪收缩（只给建议，不自动提交） -->
           <div id="sensitivity-panel" class="sensitivity-panel">
@@ -255,6 +316,13 @@
              title="每个 run 的状态、参数、数据版本、退出码与耗时">run 清单 CSV</a>
           <button class="btn ghost sm" id="btn-export" style="display:none">导出 Markdown</button>
           <button class="btn ghost sm" id="btn-export-docx" style="display:none">导出 Word</button>
+          <select id="cloud-doc-provider" class="log-tool" title="选择云文档平台" style="display:none" aria-label="选择云文档平台">
+            <option value="feishu">飞书云文档</option>
+            <option value="tencent">腾讯文档</option>
+            <option value="wecom">企业微信文档</option>
+            <option value="dingtalk">钉钉文档</option>
+          </select>
+          <button class="btn ghost sm" id="btn-export-cloud" style="display:none" title="把实验报告发布到所选云文档并返回链接">导出到云文档</button>
           <a class="btn ghost sm" id="btn-export-pdf" style="display:none" target="_blank">打印 / PDF</a>
           <button class="work-toggle" data-work-toggle="summary" aria-expanded="false">查看 →</button>
         </div>
@@ -270,8 +338,8 @@
         <div class="paper-kit" id="paper-kit">
           <div class="pk-head">
             <b>论文素材包</b>
-            <span class="tiny faint">分节 tex + 主表 + 图源 + 复现脚本 + 自查清单</span>
-            <button type="button" class="btn sm" id="pk-download">生成并下载 ZIP</button>
+            <span class="tiny faint">分节 tex + 主表 + 图源 + 复现脚本 + 自查清单 · Overleaf 可直接编译</span>
+            <button type="button" class="btn sm" id="pk-download" title="下载 zip 后可在 Overleaf 用 New Project → Upload Project 直接编译（pdfLaTeX / XeLaTeX 均可）">生成并下载 ZIP</button>
           </div>
           <div id="pk-checklist" class="pk-checklist"></div>
         </div>
@@ -415,6 +483,35 @@
         </div>
       </section>
 
+
+      <!-- G4 迭代计划：目标 → 下一轮建议 → 确认执行 → 停止条件 -->
+      <section class="card work-card" id="iteration-card" data-work-card="iteration" hidden>
+        <div class="sec-head">
+          <div class="sec-title"><span class="sec-num">10</span>迭代计划</div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <span class="eyebrow" id="iter-summary"></span>
+            <button class="work-toggle" data-work-toggle="iteration" aria-expanded="false">查看 →</button>
+          </div>
+        </div>
+        <div class="work-preview" id="preview-iteration"></div>
+        <div class="work-body" data-work-body="iteration" style="display:none">
+          <div class="section-intro card-pad" style="padding-top:0">给目标与轮次上限，每轮结束生成「下一轮建议」；默认人工确认，勾自动才连续执行；目标达成 / 轮次到顶 / 预算不足 / 连续两轮无改善即停。</div>
+          <div class="card-pad" id="iter-list">加载中…</div>
+          <div class="card-pad" style="border-top:1px solid var(--line)">
+            <div class="tiny faint" style="margin-bottom:6px">新建迭代计划</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+              <input id="iter-metric" placeholder="主指标，如 val/acc" style="width:150px" aria-label="主指标">
+              <select id="iter-direction" aria-label="优化方向"><option value="higher">越高越好</option><option value="lower">越低越好</option></select>
+              <input id="iter-target" type="number" step="any" placeholder="目标阈值" style="width:120px" aria-label="目标阈值">
+              <input id="iter-rounds" type="number" min="1" max="20" value="3" title="最大轮次" style="width:88px" aria-label="最大轮次">
+              <input id="iter-budget" type="number" step="any" min="0" placeholder="预算上限（元）" style="width:150px" aria-label="预算上限">
+              <label class="tiny" style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" id="iter-auto">自动执行</label>
+              <button class="btn sm" id="btn-iter-create">创建</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- 6 预注册判据 -->
       <section class="card work-card" id="criteria-card" data-work-card="criteria" hidden>
         <div class="sec-head">
@@ -473,6 +570,16 @@
       </section>
 
     </div>
+  </div>
+</div>
+
+<div id="cap-modal" class="compare-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="cap-title">
+  <div class="card" style="width:100%;max-width:880px;max-height:86vh;overflow:auto">
+    <div class="sec-head">
+      <div class="sec-title" id="cap-title">实验能力</div>
+      <button class="btn ghost sm" id="cap-close" aria-label="关闭">关闭</button>
+    </div>
+    <div class="card-pad" id="cap-body"></div>
   </div>
 </div>
 
@@ -606,4 +713,5 @@ window.__EXP_ROLE__ = {{ (perm.get('role') or '') | tojson }};
 {% block scripts %}
 <script src="{{ asset('js/experiment.js') }}"></script>
 <script src="{{ asset('js/experiment-page.js') }}"></script>
+<script src="{{ asset('js/experiment-capabilities.js') }}"></script>
 {% endblock %}

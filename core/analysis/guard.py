@@ -2,7 +2,7 @@
 
 纯规则实现，不依赖 LLM，也不依赖 app 上下文：
 - `check_rules()` 判断一条曲线是否触发护栏（用于 monitor 的看护线程）
-- `plan_heal()` 把失败诊断映射成处置动作（重排 / 重试 / 只通知）
+- `plan_heal()` 把失败诊断映射成处置动作（重排 / 重试 / AI 修代码 / 只通知）
 
 护栏规则存在 `experiments.guard_json`：
 
@@ -105,20 +105,20 @@ _HEAL_MAP = {
     "Connection refused": ("retry", "连接被拒，原地重试一次"),
     "timeout": ("retry", "超时，原地重试一次"),
     "Permission denied": ("retry", "权限/登录异常，原地重试一次"),
-    "ModuleNotFoundError": ("notify", "缺少依赖，需要先补 requirements 再重跑"),
-    "ImportError": ("notify", "导入失败，需要改代码"),
-    "SyntaxError": ("notify", "语法错误，需要改代码"),
-    "KeyError": ("notify", "数据字段不匹配，需要改代码"),
-    "AssertionError": ("notify", "断言失败，需要人工查看"),
-    "No such file": ("notify", "数据/模型文件缺失，需要人工补齐"),
-    "CUDA unavailable": ("notify", "目标机没有可用 GPU，需要改选机器"),
+    "ModuleNotFoundError": ("repair", "缺少依赖，AI 补 requirements 后重跑"),
+    "ImportError": ("repair", "导入失败，AI 修代码后重跑"),
+    "SyntaxError": ("repair", "语法错误，AI 修代码后重跑"),
+    "KeyError": ("repair", "数据字段不匹配，AI 修代码后重跑"),
+    "AssertionError": ("repair", "断言失败，AI 检查输入与条件后重跑"),
+    "No such file": ("repair", "数据/模型路径不可用，AI 改成可兜底的加载方式后重跑"),
+    "CUDA unavailable": ("repair", "没有可用 GPU，AI 加 CPU 降级后重跑"),
 }
 
 
 def plan_heal(diagnosis):
     """把诊断结果映射成处置动作。
 
-    返回 {"action": "reallocate|retry|notify", "note": "..."}。
+    返回 {"action": "reallocate|retry|repair|notify", "note": "..."}。
     """
     dg = diagnosis or {}
     sig = str(dg.get("signature") or "").strip()

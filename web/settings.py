@@ -7,7 +7,8 @@ import json
 import os
 import time
 
-from flask import Blueprint, Response, abort, g, jsonify, request, session
+from flask import (Blueprint, Response, abort, g, jsonify, request, send_file,
+                   session)
 
 import config
 from core import ai_eval, ai_tools, auth, crypto, db, kaka, llm, mail
@@ -28,6 +29,13 @@ def api_get_settings():
         out["kaka"]["api_key"] = config.mask_secret(out["kaka"].get("api_key", ""))
     if out.get("storage"):
         out["storage"]["password"] = config.mask_secret(out["storage"].get("password", ""))
+    cloud = out.get("cloud_docs") or {}
+    for provider, fields in config.CLOUD_DOC_SECRET_FIELDS.items():
+        item = cloud.get(provider)
+        if isinstance(item, dict):
+            for field in fields:
+                if item.get(field):
+                    item[field] = config.mask_secret(item[field])
     return jsonify(out)
 
 
@@ -60,11 +68,28 @@ def api_save_settings():
         if "fallback_models" in llm_d:
             fb = llm_d["fallback_models"]
             patch["llm"]["fallback_models"] = [str(x).strip() for x in fb if str(x).strip()] if isinstance(fb, list) else []
+        if "enabled_models" in llm_d:
+            raw = llm_d["enabled_models"]
+            picked = []
+            for x in (raw if isinstance(raw, list) else []):
+                s = str(x).strip()[:120]
+                if s and s not in picked:
+                    picked.append(s)
+            patch["llm"]["enabled_models"] = picked[:60]
         key = (llm_d.get("api_key") or "").strip()
         if key and "*" not in key:
             patch["llm"]["api_key"] = key
         elif not key:
             patch["llm"]["api_key"] = cur.get("api_key", "")
+        # 一致性：主模型与备用模型都必须在启用集合里，否则界面会出现「选了但不在清单中」
+        picked = patch["llm"].get("enabled_models")
+        if picked is not None:
+            main = str(patch["llm"].get("model") or cur.get("model") or "").strip()
+            if main and main not in picked:
+                picked.insert(0, main[:120])
+            if "fallback_models" in patch["llm"]:
+                patch["llm"]["fallback_models"] = [m for m in patch["llm"]["fallback_models"]
+                                                   if m in picked]
     mon = d.get("monitor") or {}
     if mon:
         patch["monitor"] = {}
@@ -259,6 +284,34 @@ def api_llm_presets():
     return jsonify({"providers": presets.PROVIDERS,
                     "local_services": presets.LOCAL_SERVICES,
                     "current": current})
+
+
+@bp.get("/api/llm/chat-models")
+def api_chat_models():
+    """对话窗口可切换的模型清单（设置页勾选的那批），只有一个模型时前端不显示选择器。"""
+    info = llm.chat_models()
+    return jsonify({"models": info["models"], "default": info["default"]})
+
+
+@bp.get("/api/llm/models")
+def api_llm_models():
+    """列出该地址下可用的模型，供设置页勾选启用。
+
+    地址与 Key 可以直接用表单里还没保存的值：先看清单再决定存哪些，少一次「存了才发现填错」。
+    """
+    base_url = (request.args.get("base_url") or "").strip()
+    api_key = (request.args.get("api_key") or "").strip()
+    if "*" in api_key:          # 掩码回显的旧值不能拿去请求
+        api_key = ""
+    try:
+        res = llm.list_models(base_url=base_url or None, api_key=api_key or None)
+    except Exception as e:
+        msg = crypto.redact(str(e))
+        return _fail(msg + _llm_error_hint(msg), 502)
+    cur = config.load_config().get("llm") or {}
+    return jsonify({"ok": True, "models": res["models"], "url": res["url"],
+                    "enabled": [m for m in (cur.get("enabled_models") or []) if m],
+                    "current": cur.get("model") or ""})
 
 
 @bp.post("/api/llm/test")
@@ -643,3 +696,78 @@ def api_token_policy():
     if d.get("rotate"):
         out["token"] = auth.issue_token(g._auth_user["id"], scope=scope, days=days)
     return jsonify(out)
+
+
+# ---------------- M10 数据与迁移面板 ----------------
+
+@bp.get("/api/data/info")
+def api_data_info():
+    """数据根、目录占用、迁移快照与备份清单（管理员）。
+
+    绝对路径不下发：前端只需要名字和体积，路径由服务端在下载接口里自己拼。
+    """
+    if not _require_admin():
+        return jsonify({"error": "仅管理员可查看数据搬迁信息"}), 403
+    from core.storage import maintenance, migrations
+    usage = maintenance.usage_breakdown()
+    disk = maintenance.disk_free()
+    snapshots = maintenance.list_snapshots()
+    backups = maintenance.list_backups()[:8]
+    for item in snapshots + backups:
+        item.pop("path", None)
+    return jsonify({
+        "root": config.data_root_info(),
+        "usage": usage,
+        "snapshots": snapshots,
+        "backups": backups,
+        "disk": {"total": disk.total, "free": disk.free} if disk else None,
+        "current_version": migrations.CURRENT_VERSION,
+    })
+
+
+@bp.get("/api/data/doctor")
+def api_data_doctor():
+    """九项体检的 JSON 结果（管理员）。前端按状态染红黄绿。"""
+    if not _require_admin():
+        return jsonify({"error": "仅管理员可体检"}), 403
+    from core.migrate import doctor
+    report = doctor.run()
+    report.pop("data_root", None)
+    return jsonify(report)
+
+
+@bp.post("/api/data/pack")
+def api_data_pack():
+    """打一个全量搬迁包（管理员，同步返回）。
+
+    体积大时请求会等几十秒——前端按钮期间保持 loading，不做异步任务，
+    因为导出失败要立刻把原因（磁盘不足、后端不是 SQLite）告诉人。
+    """
+    if not _require_admin():
+        return jsonify({"error": "仅管理员可导出数据"}), 403
+    from core.migrate import pack as pack_mod
+    d = request.get_json(silent=True) or {}
+    try:
+        res = pack_mod.create_pack(
+            include_workspace=bool(d.get("include_workspace", True)),
+            include_secret=bool(d.get("include_secret", True)),
+            include_recordings=bool(d.get("include_recordings", False)),
+        )
+    except pack_mod.PackError as e:
+        return jsonify({"error": str(e)}), 400
+    name = os.path.basename(res["path"])
+    return jsonify({"ok": True, "name": name, "bytes": res["bytes"],
+                    "secrets": res["manifest"]["secrets"],
+                    "url": "/api/data/pack/" + name})
+
+
+@bp.get("/api/data/pack/<path:name>")
+def api_data_pack_download(name):
+    """下载导出的搬迁包。只允许 backups 目录下的 .rekitpack。"""
+    if not _require_admin():
+        return jsonify({"error": "仅管理员可下载"}), 403
+    safe = os.path.basename(name)
+    path = os.path.join(config.BACKUP_DIR, safe)
+    if not safe.endswith(".rekitpack") or not os.path.isfile(path):
+        abort(404)
+    return send_file(path, as_attachment=True, download_name=safe)

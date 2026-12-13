@@ -110,7 +110,7 @@ def recover_run(run, ttl=db.LEASE_TTL):
     rid = int(run["id"])
     exp_id = int(run["experiment_id"])
     host_id = int(run.get("host_id") or 0)
-    remote_dir = run.get("remote_dir") or ""
+    remote_dir = config.resolve_path(run.get("remote_dir") or "")
     owner = owner_id()
     # 本进程已经在盯这个 run：不用再抢一次
     if monitor.is_watching(rid):
@@ -123,7 +123,7 @@ def recover_run(run, ttl=db.LEASE_TTL):
     if not row or (row["status"] or "") in TERMINAL:
         db.release_lease(rid, owner, fencing)
         return None
-    remote_dir = row["remote_dir"] or remote_dir
+    remote_dir = config.resolve_path(row["remote_dir"] or remote_dir)
     if not remote_dir:
         _guarded_finish(rid, owner, fencing, exp_id, "lost",
                         "服务在部署阶段重启，无法恢复该任务")

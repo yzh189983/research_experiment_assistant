@@ -49,6 +49,8 @@ _MODULE_MAP = {
     "gitlineage": ".integration.gitlineage",
     "mail": ".integration.mail",
     "notify": ".integration.notify",
+    "cloud_docs": ".integration.cloud_docs",
+    "reminders": ".integration.reminders",
     # 统计与报告
     "stats": ".analysis.stats",
     "report": ".analysis.report",

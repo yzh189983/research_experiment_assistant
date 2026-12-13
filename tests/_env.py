@@ -23,13 +23,9 @@ def bootstrap_test_env():
 
         import config
         _TMP = tempfile.mkdtemp(prefix="rekit-test-")
-        data = os.path.join(_TMP, "data")
-        config.DATA_DIR = data
-        config.WORKSPACE_DIR = os.path.join(data, "workspace")
-        config.DB_PATH = os.path.join(data, "app.db")
-        config.CONFIG_FILE = os.path.join(data, "config.json")
-        config.USERS_DIR = os.path.join(data, "users")
-        config.SECRET_KEY_FILE = os.path.join(data, "secret.key")
+        # 统一入口切换，避免新增的目录常量（local-runs / backups / avatars…）
+        # 忘了同步、测试把文件写进真实 data/
+        config.set_data_dir(os.path.join(_TMP, "data"))
         config.ensure_dirs()
 
         from core import db

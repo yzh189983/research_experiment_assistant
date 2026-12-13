@@ -10,10 +10,51 @@ import time
 from flask import Blueprint, Response, abort, jsonify, request
 
 from core import auth, db, report
+from core.integration import cloud_docs
 from web.deps import (_csv_response, _csv_text, _fail, own_exp_or_404,
                       own_run_or_404)
 
 bp = Blueprint("reports", __name__)
+
+
+@bp.get("/api/cloud-docs")
+def api_cloud_docs_status():
+    """云文档平台配置状态（敏感字段一律掩码）。"""
+    return jsonify({"providers": cloud_docs.status(uid=auth.current_user()["id"])})
+
+
+@bp.post("/api/cloud-docs")
+def api_cloud_docs_save():
+    d = request.get_json(force=True) or {}
+    try:
+        providers = cloud_docs.save_config(auth.current_user()["id"], d)
+    except cloud_docs.CloudDocError as e:
+        return _fail(str(e), 400)
+    return jsonify({"ok": True, "providers": providers})
+
+
+@bp.post("/api/cloud-docs/test")
+def api_cloud_docs_test():
+    d = request.get_json(force=True) or {}
+    provider = str(d.get("provider") or "").strip()
+    try:
+        message = cloud_docs.test(provider, uid=auth.current_user()["id"])
+    except cloud_docs.CloudDocError as e:
+        return _fail(str(e), 400)
+    return jsonify({"ok": True, "message": message})
+
+
+@bp.post("/api/experiments/<int:eid>/export/cloud")
+def api_export_cloud_doc(eid):
+    """把实验报告发布到指定平台，返回可打开的文档链接。"""
+    own_exp_or_404(eid, "read")
+    d = request.get_json(force=True) or {}
+    provider = str(d.get("provider") or "").strip()
+    try:
+        result = cloud_docs.publish(eid, provider, uid=auth.current_user()["id"])
+    except cloud_docs.CloudDocError as e:
+        return _fail(str(e), 400)
+    return jsonify({"ok": True, **result})
 
 
 @bp.get("/api/experiments/<int:eid>/metrics")
@@ -184,7 +225,11 @@ def api_exp_metrics_zip(eid):
 
 @bp.get("/api/search")
 def api_global_search():
-    """一次查实验 / 项目 / 结论 / run，前端按 ⌘K 浮层展示。"""
+    """一次查实验 / 项目 / 结论 / run，前端按 ⌘K 浮层展示。
+
+    R5：支持 `offset`、`type`（只看某一类）与 `with_total`（返回每类命中总数，
+    供浮层「查看全部 N 条」与结果页分页使用）。
+    """
     user = auth.current_user()
     if not user:
         return jsonify({"q": "", "items": [], "counts": {}})
@@ -193,6 +238,13 @@ def api_global_search():
         limit = max(1, min(20, int(request.args.get("limit") or 6)))
     except (TypeError, ValueError):
         limit = 6
+    try:
+        offset = max(0, int(request.args.get("offset") or 0))
+    except (TypeError, ValueError):
+        offset = 0
+    typ = (request.args.get("type") or "").strip()
+    if typ not in ("", "experiment", "project", "conclusion", "run"):
+        typ = ""
     if not keyword:
         # 空串不报错，给最近的实验，方便直接回车进入
         recent = db.list_experiments(uid=user["id"], limit=limit)
@@ -200,7 +252,9 @@ def api_global_search():
                   "sub": r["project_name"] or ("状态 " + str(r["status"])),
                   "href": "/exp/%d" % r["id"]} for r in recent]
         return jsonify({"q": "", "items": items, "counts": {"experiments": len(items)}})
-    data = db.search_all(uid=user["id"], keyword=keyword, limit=limit)
+    data = db.search_all(uid=user["id"], keyword=keyword, limit=limit, offset=offset)
+    if typ:
+        data = {k: (v if k == typ + "s" else []) for k, v in data.items()}
     items = []
     for x in data["experiments"]:
         items.append({"type": "experiment", "icon": "🧪", "id": x["id"],
@@ -219,8 +273,11 @@ def api_global_search():
         items.append({"type": "run", "icon": "▶", "id": x["id"],
                       "title": "run #%d" % x["id"], "sub": x["exp_title"] or "",
                       "href": "/exp/%d" % x["experiment_id"]})
-    return jsonify({"q": keyword, "items": items,
-                    "counts": {k: len(v) for k, v in data.items()}})
+    payload = {"q": keyword, "items": items,
+               "counts": {k: len(v) for k, v in data.items()}}
+    if request.args.get("with_total") in ("1", "true", "yes"):
+        payload["totals"] = db.search_counts(uid=user["id"], keyword=keyword)
+    return jsonify(payload)
 
 
 def _report_or_404(eid):

@@ -52,10 +52,20 @@ class DocsPageTest(unittest.TestCase):
             self.assertEqual(self.client.get(path).status_code, 404, path)
 
     def test_workbench_has_guide_entry(self):
+        # IA1：工作台并入实验台，使用指南入口跟着搬到 `/`
+        self._login()
+        r = self.client.get("/")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("/docs/使用指南.html", r.get_data(as_text=True))
+
+    def test_intro_page_is_kept(self):
+        # 用户反馈：介绍页仍要保留；/home 继续渲染介绍页，不再跳转
         self._login()
         r = self.client.get("/home")
         self.assertEqual(r.status_code, 200)
-        self.assertIn("/docs/使用指南.html", r.get_data(as_text=True))
+        html = r.get_data(as_text=True)
+        self.assertIn("进入实验台", html)
+        self.assertIn("/docs/使用指南.html", html)
 
 
 if __name__ == "__main__":

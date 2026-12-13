@@ -5,7 +5,8 @@ function setSettingOpen(name, open) {
   if (!card || !body || !btn) return;
   card.classList.toggle('open', open);
   body.style.display = open ? '' : 'none';
-  const labels = { token: '生成 →', users: '管理 →', 'ai-eval': '评测 →', 'ai-tools': '调试 →', kaka: '配置 →', 'dataset-search': '配置 →', skills: '管理 →', rsi: '管理 →', storage: '配置 →', mail: '配置 →' };
+  const labels = { token: '生成 →', users: '管理 →', 'ai-eval': '评测 →', 'ai-tools': '调试 →', kaka: '配置 →', 'dataset-search': '配置 →', skills: '管理 →', rsi: '管理 →', storage: '配置 →', data: '查看 →', mail: '配置 →', reminders: '编辑 →' };
+  if (open && name === 'data' && typeof loadDataPanel === 'function') loadDataPanel();
   btn.textContent = open ? '收起 ↑' : (labels[name] || '配置 →');
   btn.setAttribute('aria-expanded', open ? 'true' : 'false');
   if (open && name === 'skills' && typeof loadSkills === 'function') loadSkills();
@@ -55,7 +56,9 @@ if (settingsCollapse) settingsCollapse.onclick = () => document.querySelectorAll
 
 // 默认展开未配置项；搜索时自动展开命中卡片并隐藏其他卡片
 (function () {
-  const warnMap = [null, 'llm', 'kaka', null, null, 'notify', 'ai-eval'];
+  // 与页头汇总磁贴顺序一一对应：LLM / 卡卡 / 监控 / GitHub / 通知 / AI 评测 / AI 沙箱 / 账号
+  // 卡卡跟随大模型，没有独立卡片，命中 warn 时不再展开任何设置项
+  const warnMap = ['llm', null, null, null, 'notify', 'ai-eval', null, null];
   document.querySelectorAll('.settings-summary-tile').forEach((tile, i) => {
     if (tile.querySelector('.warn-text')) {
       const name = warnMap[i];
@@ -79,26 +82,18 @@ if (settingsCollapse) settingsCollapse.onclick = () => document.querySelectorAll
   });
 })();
 
-function kakaBody() {
-  return {
-    enabled: document.getElementById('k-enabled').value === '1',
-    model: document.getElementById('k-model').value.trim(),
-    base_url: document.getElementById('k-url').value.trim(),
-    api_key: document.getElementById('k-key').value.trim(),
-    temperature: Number(document.getElementById('k-temp').value),
-    max_tokens: Number(document.getElementById('k-maxtokens').value),
-    context_window: Number(document.getElementById('k-context-window')?.value || 0),
-  };
-}
 function llmBody() {
   const sel = document.getElementById('s-provider');
-  return {
+  const body = {
     provider: sel ? sel.value : '',
     base_url: document.getElementById('s-url').value.trim(),
     model: document.getElementById('s-model').value.trim(),
     api_key: document.getElementById('s-key').value.trim(),
     temperature: Number(document.getElementById('s-temp').value),
   };
+  // 没渲染出勾选区就不带这个字段，免得把已存的集合误清空
+  if (window.__llmEnabled) body.enabled_models = window.__llmEnabled();
+  return body;
 }
 document.getElementById('btn-save').onclick = async () => {
   const body = {
@@ -107,7 +102,6 @@ document.getElementById('btn-save').onclick = async () => {
       interval_sec: Number(document.getElementById('s-interval').value),
       stall_warn_sec: Number(document.getElementById('s-stall').value),
     },
-    kaka: kakaBody(),
     dataset_search: {
       enabled: document.getElementById('ds-enabled').value === '1',
       prefer_top_venues: document.getElementById('ds-top').value === '1',
@@ -126,27 +120,6 @@ document.getElementById('btn-save').onclick = async () => {
   } catch (e) { toast(e.message, true); }
 };
 
-const btnKakaSave = document.getElementById('btn-kaka-save');
-if (btnKakaSave) btnKakaSave.onclick = async () => {
-  try {
-    await api('/api/settings', { method: 'POST', body: { kaka: kakaBody() } });
-    toast('卡卡配置已保存');
-    setTimeout(() => reloadPreservingScroll(), 500);
-  } catch (e) { toast(e.message, true); }
-};
-
-const btnKakaTest = document.getElementById('btn-kaka-test');
-if (btnKakaTest) btnKakaTest.onclick = async () => {
-  const el = document.getElementById('kaka-test-result');
-  el.textContent = '测试中…'; el.style.color = 'var(--muted)';
-  try {
-    await api('/api/settings', { method: 'POST', body: { kaka: kakaBody() } });
-    const r = await api('/api/kaka/test', { method: 'POST' });
-    if (r.ok) { el.textContent = '✓ ' + r.model + '：' + r.reply; el.style.color = 'var(--accent)'; }
-    else { el.textContent = '✕ ' + r.error; el.style.color = 'var(--err)'; }
-  } catch (e) { el.textContent = '✕ ' + e.message; el.style.color = 'var(--err)'; }
-};
-
 document.getElementById('btn-test').onclick = async () => {
   const el = document.getElementById('test-result');
   el.textContent = '测试中…'; el.style.color = 'var(--muted)';
@@ -158,6 +131,72 @@ document.getElementById('btn-test').onclick = async () => {
     else { el.textContent = '✕ ' + r.error; el.style.color = 'var(--err)'; }
   } catch (e) { el.textContent = '✕ ' + e.message; el.style.color = 'var(--err)'; }
 };
+
+// 模型清单：一个地址下往往有几十个模型，拉出来勾选，才知道「哪些在用」
+(() => {
+  const box = document.getElementById('model-choices');
+  if (!box) return;
+  const modelEl = document.getElementById('s-model');
+  const listEl = document.getElementById('s-model-list');
+  const resEl = document.getElementById('fetch-result');
+  const btn = document.getElementById('btn-fetch-models');
+  const esc = s => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+  let enabled = [];
+  try { enabled = JSON.parse(box.dataset.enabled || '[]'); } catch (e) { enabled = []; }
+  if (!Array.isArray(enabled)) enabled = [];
+  enabled = enabled.map(String);
+
+  const syncList = () => {
+    if (listEl) listEl.innerHTML = enabled.map(m => `<option value="${esc(m)}"></option>`).join('');
+  };
+  const render = (models, checked) => {
+    box.hidden = false;
+    box.innerHTML = models.map(m => {
+      const on = checked.has(m.id) ? ' checked' : '';
+      const owner = m.owned_by ? ` <span class="tiny faint">${esc(m.owned_by)}</span>` : '';
+      return `<label><input type="checkbox" value="${esc(m.id)}"${on}> <span>${esc(m.id)}</span>${owner}</label>`;
+    }).join('') || '<span class="tiny faint">该地址没有返回可用模型</span>';
+    box.querySelectorAll('input').forEach(el => {
+      el.onchange = () => {
+        enabled = [...box.querySelectorAll('input:checked')].map(x => x.value);
+        syncList();
+      };
+    });
+  };
+  syncList();
+
+  btn.onclick = async () => {
+    const url = document.getElementById('s-url').value.trim();
+    const key = document.getElementById('s-key').value.trim();
+    if (!url) { resEl.textContent = '先填接口地址'; return; }
+    resEl.textContent = '拉取中…';
+    btn.disabled = true;
+    try {
+      const q = new URLSearchParams({ base_url: url });
+      if (key) q.set('api_key', key);
+      const r = await api('/api/llm/models?' + q.toString());
+      const models = r.models || [];
+      // 已启用的继续打勾；服务器上存过但这次没返回的也保留，避免一次拉取就丢掉配置
+      const checked = new Set([...(r.enabled || []), ...enabled]);
+      if (r.current) checked.add(r.current);
+      for (const m of models) if (enabled.includes(m.id)) checked.add(m.id);
+      render(models, checked);
+      enabled = [...checked];
+      syncList();
+      if (modelEl && !modelEl.value.trim() && models.length) modelEl.value = models[0].id;
+      const inList = models.filter(m => enabled.includes(m.id)).length;
+      const extra = enabled.filter(m => !models.some(x => x.id === m)).length;
+      resEl.textContent = `共 ${models.length} 个模型，已选 ${inList} 个（可在主模型框里切换）`
+        + (extra ? `；另有 ${extra} 个已启用但本次未返回（保留）` : '');
+    } catch (e) {
+      resEl.textContent = '✕ ' + e.message;
+    } finally { btn.disabled = false; }
+  };
+  window.__llmEnabled = () => enabled.slice();
+})();
 
 // 厂商预设：选厂商带出地址与模型建议，本地框架给一键填入
 (async () => {
@@ -695,3 +734,406 @@ if (btnMailTest) btnMailTest.onclick = async () => {
 };
 
 document.addEventListener('DOMContentLoaded', () => { loadAiTools(); loadAiToolAudit(); loadSkills(); loadRsi(); });
+
+// ---------------- M10 数据与迁移 ----------------
+function dataFmtBytes(n) {
+  if (!n) return '0 B';
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+  if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+  return (n / 1073741824).toFixed(1) + ' GB';
+}
+function dataEsc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g,
+    c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function dataFmtTime(ts) {
+  const d = new Date(ts * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+const dataUsageBox = document.getElementById('data-usage');
+const dataSnapBox = document.getElementById('data-snapshots');
+const dataDoctorBox = document.getElementById('data-doctor-list');
+const dataDoctorResult = document.getElementById('data-doctor-result');
+const btnDataPack = document.getElementById('btn-data-pack');
+const dataPackResult = document.getElementById('data-pack-result');
+
+async function loadDataPanel() {
+  if (!dataUsageBox) return;
+  try {
+    const d = await api('/api/data/info', { noCache: true });
+    let html = `<div style="margin-bottom:8px"><b>${dataEsc(d.root.data_dir)}</b> `
+      + `<span class="tiny">（${dataEsc(d.root.source)}）</span></div><div class="data-bars">`;
+    for (const it of d.usage.items.filter(x => x.bytes > 0)) {
+      html += `<div class="data-bar-row"><span class="data-bar-label">${dataEsc(it.label)}</span>`
+        + `<span class="data-bar"><i style="width:${Math.max(it.pct, 1)}%"></i></span>`
+        + `<span class="tiny" style="min-width:66px;text-align:right">${dataFmtBytes(it.bytes)}</span></div>`;
+    }
+    html += '</div>';
+    html += `<div class="tiny" style="margin-top:6px">合计 ${dataFmtBytes(d.usage.total)}`
+      + (d.disk ? ` · 磁盘剩余 ${dataFmtBytes(d.disk.free)}` : '') + '</div>';
+    dataUsageBox.innerHTML = html;
+
+    const rows = [];
+    for (const s of d.snapshots) {
+      rows.push(`<div class="data-row"><span class="data-tag">快照</span>`
+        + `<span>${dataEsc(s.name)} · v${s.version}</span>`
+        + `<span class="tiny">${dataFmtBytes(s.bytes)} · ${dataFmtTime(s.mtime)}</span></div>`);
+    }
+    for (const b of d.backups) {
+      rows.push(`<div class="data-row"><span class="data-tag">${b.auto ? '自动' : '手工'}</span>`
+        + `<span>${dataEsc(b.name)}</span>`
+        + `<span class="tiny">${dataFmtBytes(b.bytes)} · ${dataFmtTime(b.mtime)}</span></div>`);
+    }
+    dataSnapBox.innerHTML = rows.length ? rows.join('')
+      : '<div class="tiny">还没有快照或备份（升级迁移 / 每日备份后自动出现）</div>';
+  } catch (e) {
+    dataUsageBox.textContent = e.message || '加载失败';
+  }
+}
+
+if (btnDataPack) btnDataPack.onclick = async () => {
+  btnDataPack.disabled = true;
+  dataPackResult.textContent = '打包中，稍等…';
+  try {
+    const d = await api('/api/data/pack', {
+      method: 'POST',
+      body: {
+        include_workspace: document.getElementById('data-pack-workspace').checked,
+        include_secret: document.getElementById('data-pack-secret').checked
+      }
+    });
+    dataPackResult.innerHTML = `已生成 <a href="${dataEsc(d.url)}">${dataEsc(d.name)}</a>`
+      + `（${dataFmtBytes(d.bytes)}）`;
+    loadDataPanel();
+  } catch (e) {
+    dataPackResult.textContent = e.message || '打包失败';
+  } finally {
+    btnDataPack.disabled = false;
+  }
+};
+
+const btnDataDoctor = document.getElementById('btn-data-doctor');
+if (btnDataDoctor) btnDataDoctor.onclick = async () => {
+  dataDoctorResult.textContent = '检查中…';
+  dataDoctorBox.innerHTML = '';
+  try {
+    const d = await api('/api/data/doctor', { noCache: true });
+    dataDoctorBox.innerHTML = d.checks.map(c => `<div class="data-row data-check-${c.status}">`
+      + `<span class="data-tag">${c.icon}</span><span>${dataEsc(c.title)}</span>`
+      + `<span class="tiny">${dataEsc(c.detail)}</span></div>`).join('');
+    dataDoctorResult.textContent = `通过 ${d.ok} / 警告 ${d.warn} / 失败 ${d.fail}`;
+  } catch (e) {
+    dataDoctorResult.textContent = e.message || '体检失败';
+  }
+};
+
+// ---------------- 云文档导出 ----------------
+function collectCloudDocs() {
+  const payload = {};
+  document.querySelectorAll('.cloud-provider').forEach(box => {
+    const p = {};
+    box.querySelectorAll('[data-field]').forEach(el => {
+      p[el.dataset.field] = el.type === 'checkbox' ? el.checked : el.value;
+    });
+    payload[box.dataset.provider] = p;
+  });
+  return payload;
+}
+async function saveCloudDocs() {
+  const r = await api('/api/cloud-docs', { method: 'POST', body: collectCloudDocs() });
+  return r;
+}
+const btnCloudSave = document.getElementById('btn-cloud-save');
+if (btnCloudSave) btnCloudSave.onclick = async () => {
+  const el = document.getElementById('cloud-result');
+  el.textContent = '保存中…'; el.style.color = 'var(--muted)';
+  btnCloudSave.disabled = true;
+  try {
+    await saveCloudDocs();
+    el.textContent = '✓ 已保存'; el.style.color = 'var(--accent)';
+    toast('云文档配置已保存');
+    setTimeout(() => reloadPreservingScroll(), 500);
+  } catch (e) { el.textContent = '✕ ' + e.message; el.style.color = 'var(--err)'; }
+  finally { btnCloudSave.disabled = false; }
+};
+document.querySelectorAll('[data-cloud-test]').forEach(btn => {
+  btn.onclick = async () => {
+    const pid = btn.dataset.cloudTest;
+    const el = document.querySelector(`[data-cloud-result="${pid}"]`);
+    el.textContent = '保存并测试中…'; el.style.color = 'var(--muted)';
+    btn.disabled = true;
+    try {
+      await saveCloudDocs();
+      const r = await api('/api/cloud-docs/test', { method: 'POST', body: { provider: pid } });
+      el.textContent = '✓ ' + (r.message || '可用'); el.style.color = 'var(--accent)';
+    } catch (e) { el.textContent = '✕ ' + e.message; el.style.color = 'var(--err)'; }
+    finally { btn.disabled = false; }
+  };
+});
+
+// ---------------- 定时邮件提醒 ----------------
+const reminderRows = document.getElementById('reminder-rows');
+function applyReminderFrequency(row) {
+  const freq = row.querySelector('[data-r="frequency"]').value;
+  row.querySelector('[data-r-wrap="weekday"]').hidden = freq !== 'weekly';
+  row.querySelector('[data-r-wrap="date"]').hidden = freq !== 'once';
+}
+function fillProjectOptions(row, selected) {
+  const sel = row.querySelector('[data-r="project_id"]');
+  if (!sel) return;
+  (window.__REMINDER_PROJECTS__ || []).forEach(p => {
+    const opt = document.createElement('option');
+    opt.value = String(p.id);
+    opt.textContent = p.name;
+    sel.appendChild(opt);
+  });
+  sel.value = String(selected || 0);
+}
+function bindReminderRow(row) {
+  const freq = row.querySelector('[data-r="frequency"]');
+  freq.onchange = () => applyReminderFrequency(row);
+  row.querySelector('[data-r="remove"]').onclick = async () => {
+    if (!await confirmDanger({
+      title: '删除这条提醒', level: 'warn', confirmText: '删除',
+      message: '删除后不再按这个时间发邮件。',
+      consequences: ['需要点「保存提醒」后才会真正生效']
+    })) return;
+    row.remove();
+  };
+  applyReminderFrequency(row);
+}
+function addReminderRow(item) {
+  if (!reminderRows) return;
+  const tpl = document.getElementById('reminder-row-tpl');
+  const row = tpl.content.firstElementChild.cloneNode(true);
+  row.dataset.reminderId = item && item.id ? item.id : '';
+  if (item) {
+    row.querySelector('[data-r="enabled"]').checked = !!item.enabled;
+    row.querySelector('[data-r="name"]').value = item.name || '';
+    row.querySelector('[data-r="frequency"]').value = item.frequency || 'daily';
+    row.querySelector('[data-r="time"]').value = item.time || '09:00';
+    row.querySelector('[data-r="weekday"]').value = String(item.weekday || 1);
+    row.querySelector('[data-r="date"]').value = item.date || '';
+    row.querySelector('[data-r="email"]').value = item.email || '';
+    const include = item.include || ['running', 'finished', 'failed'];
+    row.querySelectorAll('[data-r="include"]').forEach(cb => { cb.checked = include.includes(cb.value); });
+  }
+  fillProjectOptions(row, item ? item.project_id : 0);
+  bindReminderRow(row);
+  reminderRows.appendChild(row);
+}
+if (reminderRows) {
+  (window.__REMINDERS__ || []).forEach(addReminderRow);
+  const btnAddReminder = document.getElementById('btn-reminder-add');
+  if (btnAddReminder) btnAddReminder.onclick = () => addReminderRow(null);
+  const btnReminderSave = document.getElementById('btn-reminder-save');
+  if (btnReminderSave) btnReminderSave.onclick = async () => {
+    const el = document.getElementById('reminder-result');
+    const rows = Array.from(reminderRows.querySelectorAll('.reminder-row'));
+    const items = rows.map(row => {
+      const get = k => row.querySelector(`[data-r="${k}"]`);
+      return {
+        id: row.dataset.reminderId || undefined,
+        enabled: get('enabled').checked,
+        name: get('name').value.trim(),
+        frequency: get('frequency').value,
+        time: get('time').value || '09:00',
+        weekday: Number(get('weekday').value || 1),
+        date: get('date').value,
+        project_id: Number(get('project_id').value || 0),
+        email: get('email').value.trim(),
+        include: Array.from(row.querySelectorAll('[data-r="include"]'))
+          .filter(cb => cb.checked).map(cb => cb.value),
+      };
+    });
+    el.textContent = '保存中…'; el.style.color = 'var(--muted)';
+    btnReminderSave.disabled = true;
+    try {
+      await api('/api/profile/reminders', { method: 'POST', body: { reminders: items } });
+      el.textContent = '✓ 已保存'; el.style.color = 'var(--accent)';
+      toast('提醒已保存');
+      setTimeout(() => reloadPreservingScroll(), 500);
+    } catch (e) { el.textContent = '✕ ' + e.message; el.style.color = 'var(--err)'; }
+    finally { btnReminderSave.disabled = false; }
+  };
+  const btnReminderTest = document.getElementById('btn-reminder-test');
+  if (btnReminderTest) btnReminderTest.onclick = async () => {
+    const el = document.getElementById('reminder-result');
+    // 测试发到「第一条启用提醒」的收件邮箱；没有启用项时用第一条，空则后端回退账号邮箱
+    const rowList = Array.from(reminderRows.querySelectorAll('.reminder-row'));
+    const target = rowList.find(r => r.querySelector('[data-r="enabled"]').checked) || rowList[0];
+    const email = target ? target.querySelector('[data-r="email"]').value.trim() : '';
+    el.textContent = '发送中…'; el.style.color = 'var(--muted)';
+    btnReminderTest.disabled = true;
+    try {
+      const r = await api('/api/profile/reminders/test', {
+        method: 'POST', body: { email }
+      });
+      el.textContent = '✓ 测试邮件已发送到 ' + r.to + '（正式提醒以保存后的设置为准）'; el.style.color = 'var(--accent)';
+    } catch (e) { el.textContent = '✕ ' + e.message; el.style.color = 'var(--err)'; }
+    finally { btnReminderTest.disabled = false; }
+  };
+}
+
+/* ---------------- R7：设置页「未保存」提示 ----------------
+   每张卡独立保存；改过但没保存时卡头出现「未保存」徽标，离开页面 / 站内跳转前提醒。
+   密码 / Key 留空表示不修改，不因展示或清空而误标脏；自动保存的卡（技能 / RSI /
+   数据 / 令牌等）不参与，避免每次改动都提示。 */
+(function () {
+  'use strict';
+  const SKIP = new Set(['skills', 'rsi', 'token', 'users', 'data', 'ai-tools', 'ai-eval']);
+  const SAVE_GROUPS = {
+    'btn-save': ['llm', 'monitor', 'dataset-search'],
+    'btn-rsi-save': ['rsi'],
+    'btn-gh-save': ['github'],
+    'btn-nt-save': ['notify'],
+    'btn-sub-save': ['notify'],
+    'btn-cloud-save': ['cloud-docs'],
+    'btn-reminder-save': ['reminders'],
+    'btn-storage-save': ['storage'],
+    'btn-mail-save': ['mail']
+  };
+  const dirty = new Set();
+  let pendingCards = null;
+  let navBypass = false;
+
+  function cardOf(el) {
+    return el && el.closest ? el.closest('[data-work-card]') : null;
+  }
+
+  function trackedCard(card) {
+    if (!card) return null;
+    const name = card.dataset.workCard;
+    if (!name || SKIP.has(name)) return null;
+    return card;
+  }
+
+  function ensureBadge(card) {
+    let badge = card.querySelector('.settings-dirty');
+    if (badge) return badge;
+    const head = card.querySelector('.sec-head');
+    if (!head) return null;
+    badge = document.createElement('span');
+    badge.className = 'badge warn settings-dirty';
+    badge.textContent = '未保存';
+    badge.hidden = true;
+    badge.style.marginRight = '6px';
+    const toggle = head.querySelector('[data-work-toggle]');
+    if (toggle) head.insertBefore(badge, toggle);
+    else head.appendChild(badge);
+    return badge;
+  }
+
+  function paint(card) {
+    const badge = ensureBadge(card);
+    const on = dirty.has(card.dataset.workCard);
+    if (badge) badge.hidden = !on;
+    card.classList.toggle('is-dirty', on);
+  }
+
+  function markDirty(card) {
+    const t = trackedCard(card);
+    if (!t) return;
+    dirty.add(t.dataset.workCard);
+    paint(t);
+  }
+
+  function clearDirty(names) {
+    (names || []).forEach(name => {
+      dirty.delete(name);
+      const card = document.querySelector('[data-work-card="' + name + '"]');
+      if (card) paint(card);
+    });
+  }
+
+  function clearAllDirty() {
+    Array.from(dirty).forEach(name => clearDirty([name]));
+  }
+
+  function hasDirty() { return dirty.size > 0; }
+
+  document.addEventListener('input', e => {
+    const card = trackedCard(cardOf(e.target));
+    if (!card) return;
+    if (!e.target.matches('input, select, textarea')) return;
+    // 密码 / Key 留空 = 不修改，只有真正输入了才标脏
+    if (e.target.type === 'password' && !e.target.value) return;
+    markDirty(card);
+  }, true);
+  document.addEventListener('change', e => {
+    const card = trackedCard(cardOf(e.target));
+    if (!card) return;
+    if (!e.target.matches('input, select, textarea')) return;
+    if (e.target.type === 'password' && !e.target.value) return;
+    markDirty(card);
+  }, true);
+
+  /* 保存按钮：先记下要清哪几张卡，等写接口成功后再清徽标；失败保持未保存 */
+  document.addEventListener('click', e => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    const groups = SAVE_GROUPS[btn.id];
+    const card = cardOf(btn);
+    if (!groups && !(card && /-save$/.test(btn.id || ''))) return;
+    pendingCards = groups || [card.dataset.workCard];
+  }, true);
+
+  if (typeof window.api === 'function' && !window.__settingsDirtyWrapped) {
+    window.__settingsDirtyWrapped = true;
+    const raw = window.api;
+    window.api = function (url, opts) {
+      const method = String((opts && opts.method) || 'GET').toUpperCase();
+      const result = raw.apply(this, arguments);
+      if (method !== 'GET' && pendingCards) {
+        const names = pendingCards;
+        pendingCards = null;
+        return Promise.resolve(result).then(data => {
+          clearDirty(names);
+          return data;
+        }).catch(err => { throw err; });
+      }
+      return result;
+    };
+  }
+
+  window.addEventListener('beforeunload', e => {
+    if (!hasDirty() || navBypass) return;
+    e.preventDefault();
+    e.returnValue = '';
+    return '';
+  });
+
+  // 站内导航拦截一次：有未保存修改时用统一危险操作框确认，不再「悄悄丢掉」
+  document.addEventListener('click', e => {
+    if (!hasDirty() || navBypass) return;
+    const a = e.target.closest('a[href]');
+    if (!a || a.target || a.hasAttribute('download') || a.closest('[data-work-card]')) return;
+    let url;
+    try { url = new URL(a.href, location.href); } catch (err) { return; }
+    if (url.origin !== location.origin || url.pathname === location.pathname && url.search === location.search && url.hash) return;
+    e.preventDefault();
+    const go = () => { navBypass = true; location.href = a.href; };
+    if (typeof confirmDanger !== 'function') { go(); return; }
+    confirmDanger({
+      title: '有未保存的修改',
+      level: 'warn',
+      message: '这张设置卡里还有没保存的内容，现在离开会丢失。',
+      consequences: Array.from(dirty).map(n => '「' + n + '」有未保存的修改'),
+      confirmText: '仍然离开',
+      cancelText: '留下保存'
+    }).then(ok => { if (ok) go(); });
+  }, true);
+
+  // ⌘/Ctrl+S 保存当前展开卡
+  document.addEventListener('keydown', e => {
+    if (!(e.metaKey || e.ctrlKey) || String(e.key).toLowerCase() !== 's') return;
+    e.preventDefault();
+    const card = document.querySelector('[data-work-card].open') || document.querySelector('[data-work-card]');
+    if (!card) return;
+    const btn = card.querySelector('button[id$="-save"], button#btn-save');
+    if (btn) btn.click();
+  });
+})();

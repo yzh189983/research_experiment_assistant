@@ -225,12 +225,13 @@ def api_terminal_ask_command(hid):
     if len(question) > 1000:
         return jsonify({"ok": False, "error": "问题太长了，精简到 1000 字以内"}), 400
     if not term_ask.ready():
-        return _fail("还没有配置模型 API Key（主模型或卡卡），先到「设置」里填一个再问",
+        return _fail("还没有配置模型 API Key，先到「设置 → 大模型」里填一个再问",
                      400, need_llm=True)
     host = db.get_host(hid, include_secrets=True)
     ctx = body.get("context") if isinstance(body.get("context"), dict) else None
     try:
-        res = term_ask.ask(question, host=host, context=ctx)
+        res = term_ask.ask(question, host=host, context=ctx,
+                           model=llm.pick_model(body.get("model")))
     except llm.LLMError as e:
         return _fail(crypto.redact(str(e)), 502)
     except Exception as e:

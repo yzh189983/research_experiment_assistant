@@ -68,7 +68,7 @@
     <p class="project-tile-desc" {% if p.description %}data-i18n-raw{% endif %}>{{ p.description or '暂无说明，点进去补充项目简介。' }}</p>
     <div class="project-tile-stats">
       <span><b>{{ p.exp_count }}</b> 实验</span>
-      <span><b>{{ p.members|length }}</b> 成员</span>
+      <span><b>{{ p.member_count or 1 }}</b> 成员</span>
       <span class="project-enter">管理 →</span>
     </div>
   </a>

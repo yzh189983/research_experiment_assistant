@@ -1,0 +1,40 @@
+{% extends "layouts/base.html" %}
+{% block title %}全部运行 · 科研实验助手{% endblock %}
+{% block body %}
+<div class="page-narrow">
+  <div class="page-head">
+    <div>
+      <div class="eyebrow">Runs · 运行记录</div>
+      <h1>全部运行</h1>
+      <p class="page-sub">按 run 编号倒序，最近 {{ total }} 条；点标题进入实验。</p>
+    </div>
+    <a class="btn ghost sm" href="/">回实验台</a>
+  </div>
+
+  <div class="card">
+    {% if rows %}
+    <div class="exp-list">
+      {% for r in rows %}
+      <a class="exp-item" href="/exp/{{ r.experiment_id }}#run-{{ r.id }}">
+        <div class="t">
+          <b>{{ r.exp_title or ('实验 #' ~ r.experiment_id) }}</b>
+          <small>run #{{ r.id }} · {{ r.started_at|timestamp }}{% if r.exit_code %} · exit {{ r.exit_code }}{% endif %}{% if r.project_name %} · {{ r.project_name }}{% endif %}</small>
+        </div>
+        {{ statusBadge(r.status) | safe }}
+      </a>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty">还没有运行记录。</div>
+    {% endif %}
+  </div>
+
+  {% if pages > 1 %}
+  <div style="display:flex;gap:8px;justify-content:center;margin:16px 0">
+    {% if page > 1 %}<a class="btn sm ghost" href="/runs?page={{ page - 1 }}">← 上一页</a>{% endif %}
+    <span class="tiny faint" style="align-self:center">第 {{ page }} / {{ pages }} 页</span>
+    {% if page < pages %}<a class="btn sm ghost" href="/runs?page={{ page + 1 }}">下一页 →</a>{% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

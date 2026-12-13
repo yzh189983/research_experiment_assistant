@@ -1,0 +1,12 @@
+{
+  "run_id": "ext-demo-001",
+  "name": "合作者发来的 W&B 导出",
+  "params": {"lr": 0.001, "batch_size": 32},
+  "dataset": [{"name": "cifar10", "version": "v1"}],
+  "env": {"seed": 42, "python": "3.11"},
+  "metrics": [
+    {"name": "acc", "value": 0.88, "step": 1},
+    {"name": "loss", "value": 0.33, "step": 1}
+  ],
+  "summary": {"one_liner": "外部 run 导入演示"}
+}

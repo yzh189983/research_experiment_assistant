@@ -12,6 +12,8 @@
   var panel = document.getElementById('notify-panel');
   var body = document.getElementById('notify-body');
   var readAll = document.getElementById('notify-read-all');
+  var notifyFoot = document.getElementById('notify-foot');
+  var cmdkAll = document.getElementById('cmdk-all');
 
   /* ---------------- E4 全局搜索 ---------------- */
   var items = [];
@@ -34,23 +36,33 @@
     active = -1;
   }
 
-  function render(rows, note) {
+  function render(rows, note, totals, q) {
     if (!list) return;
     items = rows || [];
     active = items.length ? 0 : -1;
     if (!items.length) {
       list.innerHTML = '<p class="cmdk-empty">' + (note || '没有匹配结果') + '</p>';
       if (hint) hint.textContent = '';
+      if (cmdkAll) cmdkAll.hidden = true;
       return;
     }
     var groups = { experiment: '实验', project: '项目', conclusion: '结论', run: '运行' };
+    var groupKey = { experiment: 'experiments', project: 'projects', conclusion: 'conclusions', run: 'runs' };
+    var shown = {};
     var html = '';
     var lastType = '';
     items.forEach(function (it, i) {
       if (it.type !== lastType) {
+        if (lastType && totals && totals[groupKey[lastType]] > shown[lastType]) {
+          html += '<a class="cmdk-more" href="/search?type=' + lastType + '&q=' + encodeURIComponent(q || '') + '">'
+            + (groups[lastType] || lastType) + '还有 ' + totals[groupKey[lastType]] + ' 条 · 查看全部 →</a>';
+        }
         lastType = it.type;
-        html += '<div class="cmdk-group">' + (groups[it.type] || it.type) + '</div>';
+        shown[it.type] = shown[it.type] || 0;
+        html += '<div class="cmdk-group">' + (groups[it.type] || it.type)
+          + (totals && totals[groupKey[it.type]] ? ' · ' + totals[groupKey[it.type]] : '') + '</div>';
       }
+      shown[it.type] = (shown[it.type] || 0) + 1;
       html += '<a class="cmdk-item' + (i === active ? ' on' : '') + '" role="option"'
         + ' data-i="' + i + '" href="' + esc(it.href) + '">'
         + '<span class="cmdk-ico" aria-hidden="true">' + esc(it.icon || '·') + '</span>'
@@ -58,8 +70,26 @@
         + (it.sub ? '<small>' + esc(it.sub) + '</small>' : '') + '</span>'
         + '<span class="cmdk-type">' + esc(groups[it.type] || '') + '</span></a>';
     });
+    if (lastType && totals && totals[groupKey[lastType]] > shown[lastType]) {
+      html += '<a class="cmdk-more" href="/search?type=' + lastType + '&q=' + encodeURIComponent(q || '') + '">'
+        + (groups[lastType] || lastType) + '还有 ' + totals[groupKey[lastType]] + ' 条 · 查看全部 →</a>';
+    }
     list.innerHTML = html;
     if (hint) hint.textContent = items.length + ' 条结果';
+    if (cmdkAll) {
+      cmdkAll.hidden = !q;
+      cmdkAll.href = '/search?q=' + encodeURIComponent(q || '');
+    }
+  }
+
+  function recentVisits() {
+    try {
+      var rows = JSON.parse(localStorage.getItem('rekit-recent-visits') || '[]') || [];
+      return rows.slice(0, 5).map(function (v) {
+        return { type: 'experiment', icon: '🕘', id: v.id, title: v.title || ('实验 #' + v.id),
+                 sub: '最近访问', href: v.href || ('/exp/' + v.id), _visit: true };
+      });
+    } catch (e) { return []; }
   }
 
   function esc(s) {
@@ -86,11 +116,14 @@
   function search(q) {
     var mine = ++seq;
     if (typeof api !== 'function') return;
-    api('/api/search?limit=6&q=' + encodeURIComponent(q), { noCache: true })
+    api('/api/search?limit=6&with_total=1&q=' + encodeURIComponent(q), { noCache: true })
       .then(function (data) {
         if (mine !== seq) return;       // 有更新的输入了，丢弃旧结果
-        render((data && data.items) || [],
-               q ? ('没有找到「' + q + '」相关内容') : '还没有实验，先去工作台新建一个');
+        var rows = (data && data.items) || [];
+        if (!q) rows = recentVisits().concat(rows);
+        render(rows,
+               q ? ('没有找到「' + q + '」相关内容') : '还没有实验，先去工作台新建一个',
+               data && data.totals, q);
       })
       .catch(function () {
         if (mine === seq) render([], '搜索失败，请稍后再试');
@@ -174,6 +207,7 @@
       .then(function (d) {
         var rows = (d && d.items) || [];
         paintCount(d && d.unread);
+        if (notifyFoot) notifyFoot.hidden = !(Number(d && d.total) > 12);
         if (!rows.length) {
           body.innerHTML = '<p class="notify-empty">暂无通知</p>';
           return;

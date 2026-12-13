@@ -3,7 +3,10 @@
 这一步不做代码，只做「把想法变成可验证的实验设计」：
 假设、变量、数据集、指标、对照组、消融、预期结果、风险。
 """
+import json
+
 from core import llm
+from core.infra import textfix
 
 SYSTEM = """你是一位严谨的科研实验设计师，擅长把模糊的研究想法变成可执行、可复现的实验方案。
 你不写代码，只输出实验设计。你的设计必须满足：可测量、可对照、有消融、有失败判据。
@@ -52,10 +55,27 @@ PROMPT = """研究者的创新点/想法如下：
 - 如果创新点信息不足，按最合理的默认假设补齐，不要反问。"""
 
 
-def make_plan(innovation, feedback=None, baseline=""):
+def make_plan(innovation, feedback=None, baseline="", previous_plan=None, code_error=""):
+    """code_error：上一次「方案 → 代码」失败的原因。
+
+    代码生成失败几乎都是方案信息不足（指标太少 / 基线不具体 / 实现步骤太空），
+    所以带上上一版方案 + 报错，让它针对缺失项补齐，而不是重新猜一个题目。
+    """
     fb = ""
     if feedback:
         fb = f"研究者的补充/修改意见（必须采纳）：\n<feedback>\n{feedback}\n</feedback>\n"
+    if code_error:
+        fb += ("\n上一次「把这份方案写成代码」失败了，失败信息如下：\n"
+               f"<code_gen_error>\n{code_error.strip()}\n</code_gen_error>\n"
+               "这说明方案里有工程师无法落地的空白（常见是 metrics 太少或不可计算、"
+               "baselines 只写了名字没有做法、implementation.steps 空泛到无法变成代码）。\n"
+               "请针对这些空白补全：指标要能一行一个数值地打印出来，基线与消融要说明具体怎么实现，"
+               "实现步骤要写到「用哪个框架、数据怎么加载、训练多少轮、产出什么数字」的程度。\n"
+               "不要改变研究题目和核心命题，也不要把方案放大到单机跑不完的规模。\n")
+    if previous_plan:
+        fb += ("\n这是上一版方案，请以它为底稿修订：保留仍然成立的部分，只补齐与改正有问题的地方，"
+               "不要整篇推翻重写。\n"
+               f"<previous_plan>\n{json.dumps(previous_plan, ensure_ascii=False, indent=2)}\n</previous_plan>\n")
     bl = ""
     if (baseline or "").strip():
         bl = ("研究者已经提供了 baseline 代码，创新点是在这份代码基础上做优化。\n"
@@ -72,7 +92,7 @@ def make_plan(innovation, feedback=None, baseline=""):
 
 
 def _normalize(p):
-    p = p or {}
+    p = textfix.fix_tree(p or {})
     out = {
         "title": p.get("title") or "未命名实验",
         "core_claim": p.get("core_claim", ""),

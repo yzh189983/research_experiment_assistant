@@ -19,22 +19,21 @@
     <small>rekit</small>
   </a>
   <nav class="nav-links" aria-label="Primary">
-    <a href="/home" class="{{ 'on' if active=='home' }}" data-i18n="nav.home" {% if active=='home' %}aria-current="page"{% endif %}>工作台</a>
     <a href="/" class="{{ 'on' if active=='exp' }}" data-i18n="nav.experiments" {% if active=='exp' %}aria-current="page"{% endif %}>实验</a>
-    <a href="/calendar" class="{{ 'on' if active=='calendar' }}" data-i18n="nav.calendar" {% if active=='calendar' %}aria-current="page"{% endif %}>日历</a>
     <a href="/projects" class="{{ 'on' if active=='projects' }}" data-i18n="nav.projects" {% if active=='projects' %}aria-current="page"{% endif %}>项目</a>
-    <a href="/knowledge" class="{{ 'on' if active=='knowledge' }}" data-i18n="nav.knowledge" {% if active=='knowledge' %}aria-current="page"{% endif %}>知识库</a>
     <a href="/hosts" class="{{ 'on' if active=='hosts' }}" data-i18n="nav.hosts" {% if active=='hosts' %}aria-current="page"{% endif %}>服务器</a>
-    <a href="/terminal" class="{{ 'on' if active=='terminal' }}" data-i18n="nav.terminal" {% if active=='terminal' %}aria-current="page"{% endif %}>终端</a>
-    {% if not hide_friends %}<a href="/friends" class="nav-friends {{ 'on' if active=='friends' }}" data-i18n="nav.friends" {% if active=='friends' %}aria-current="page"{% endif %}>好友<span id="nav-dm-badge" class="nav-dm-badge" hidden>0</span></a>{% endif %}
-    <a href="/profile" class="{{ 'on' if active=='profile' }}" data-i18n="nav.profile" {% if active=='profile' %}aria-current="page"{% endif %}>个人主页</a>
-    {% if current_user and current_user.role == 'admin' %}<a href="/admin" class="nav-admin {{ 'on' if active=='admin' }}" title="运营看板（仅管理员）" {% if active=='admin' %}aria-current="page"{% endif %}>运营</a>{% endif %}
-    <a href="/settings" class="{{ 'on' if active=='settings' }}" data-i18n="nav.settings" {% if active=='settings' %}aria-current="page"{% endif %}>设置</a>
+    <a href="/home" class="{{ 'on' if active=='home' }}" data-i18n="nav.intro" {% if active=='home' %}aria-current="page"{% endif %}>介绍</a>
   </nav>
   <div class="nav-user">
     <button type="button" class="nav-search-btn" id="nav-search-btn" title="全局搜索（⌘K / Ctrl+K）" aria-label="全局搜索">
       <span aria-hidden="true">⌕</span><kbd>⌘K</kbd>
     </button>
+    {% if not hide_friends %}<a class="nav-ico nav-friends {{ 'on' if active=='friends' }}" id="nav-friends-btn" href="/friends"
+       title="好友" data-i18n-title="nav.friends" aria-label="好友" data-i18n-aria="nav.friends"
+       {% if active=='friends' %}aria-current="page"{% endif %}>
+      <span aria-hidden="true">💬</span>
+      <span id="nav-dm-badge" class="nav-dm-badge" aria-hidden="true" hidden>0</span>
+    </a>{% endif %}
     <div class="nav-notify" id="nav-notify">
       <button type="button" class="nav-bell" id="nav-bell" aria-label="通知" aria-expanded="false" title="通知中心">
         <span aria-hidden="true">🔔</span>
@@ -43,26 +42,42 @@
       <div class="notify-panel" id="notify-panel" hidden>
         <div class="notify-head"><b>通知</b><button type="button" id="notify-read-all">全部已读</button></div>
         <div class="notify-body" id="notify-body"><p class="notify-empty">暂无通知</p></div>
+        <div class="notify-foot" id="notify-foot" hidden><a href="/notifications">查看全部通知 →</a></div>
       </div>
     </div>
-    <a class="nav-ico" href="/trash" title="回收站（删除的实验 30 天内可恢复）" aria-label="回收站">🗑</a>
-    <a class="nav-ico" href="/security" title="账号安全（两步验证 / 登录设备 / API token）" aria-label="账号安全">🛡</a>
     <button type="button" class="lang-toggle" data-i18n-toggle aria-label="切换语言 / Switch language" title="切换语言 / Switch language">文/A</button>
-    <a class="nav-profile-link" href="/profile" data-i18n-title="nav.profile" title="打开个人主页">
-      <span data-avatar-slot="nav">{% if avatar_url %}
-        <img class="nav-avatar" src="{{ avatar_url }}" alt="{{ current_user.username }}">
-      {% else %}
-        <span class="nav-avatar nav-avatar-fallback">{{ (current_user.username)[0] if current_user else '' }}</span>
-      {% endif %}</span>
-      <span class="nav-user-name">{{ current_user.username if current_user else '' }}</span>
-    </a>
-    <form method="post" action="/logout" style="display:inline"><button class="nav-logout" type="submit" data-i18n="nav.logout" data-i18n-title="nav.logout" title="退出登录">退出</button></form>
+    <div class="account" id="account">
+      <button type="button" class="nav-profile-btn{{ ' on' if active in ('profile','settings','security','trash','admin') }}"
+              id="account-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="account-menu"
+              title="账号菜单" data-i18n-title="account.menu" aria-label="账号菜单" data-i18n-aria="account.menu">
+        <span data-avatar-slot="nav">{% if avatar_url %}
+          <img class="nav-avatar" src="{{ avatar_url }}" alt="{{ current_user.username }}">
+        {% else %}
+          <span class="nav-avatar nav-avatar-fallback">{{ (current_user.username)[0] if current_user else '' }}</span>
+        {% endif %}</span>
+        <span class="nav-user-name">{{ current_user.username if current_user else '' }}</span>
+        <span class="nav-caret" aria-hidden="true">▾</span>
+      </button>
+      <div class="account-menu" id="account-menu" role="menu" aria-labelledby="account-btn" hidden>
+        <a class="account-item" role="menuitem" href="/profile" data-i18n="nav.profile">个人主页</a>
+        <a class="account-item" role="menuitem" href="/settings" data-i18n="nav.settings">设置</a>
+        <a class="account-item" role="menuitem" href="/security" data-i18n="account.security">账号安全</a>
+        <a class="account-item" role="menuitem" href="/trash" data-i18n="account.trash">回收站</a>
+        {% if current_user and current_user.role == 'admin' %}
+        <a class="account-item" role="menuitem" href="/admin" data-i18n="nav.admin">运营</a>
+        {% endif %}
+        <div class="account-sep" role="separator"></div>
+        <form method="post" action="/logout">
+          <button class="account-item account-logout" type="submit" role="menuitem" data-i18n="nav.logout">退出</button>
+        </form>
+      </div>
+    </div>
   </div>
 </header>
 <main class="wrap" id="main-content" tabindex="-1">
 {% block body %}{% endblock %}
 </main>
-{% if active != 'terminal' %}
+{% if not no_footer %}
 <footer class="foot">
   <span data-i18n="brand.name">科研实验助手</span> · rekit
   <span data-i18n="footer.local">本地运行 · 仅监听 127.0.0.1 · 数据存于 data/</span>
@@ -92,17 +107,36 @@
 <div id="sa-overlay" class="sa-overlay" aria-hidden="true"></div>
 <aside id="sa-panel" class="sa-panel" aria-label="SuperAgent 会话管理" aria-hidden="true">
   <div class="sa-head">
-    <span class="sa-head-glyph" aria-hidden="true">⬡</span>
-    <b>SuperAgent</b>
-    <span class="sa-head-sub">会话管理</span>
-    <button type="button" id="sa-trash-btn" class="sa-head-btn" title="查看 / 返回垃圾箱">垃圾箱</button>
-    <button type="button" id="sa-close" class="sa-close" aria-label="关闭">×</button>
+    <span class="sa-av" data-eye-track aria-hidden="true">
+      <i class="sa-av-antenna sa-av-antenna-l"></i><i class="sa-av-antenna sa-av-antenna-r"></i>
+      <i class="sa-av-eye sa-av-eye-l" data-eye></i><i class="sa-av-eye sa-av-eye-r" data-eye></i>
+    </span>
+    <div class="sa-id">
+      <b>SuperAgent</b>
+      <span>自动归类话题 · 上下文续接</span>
+    </div>
+    <button type="button" id="sa-trash-btn" class="sa-icon-btn" title="查看 / 返回垃圾箱"
+            aria-label="垃圾箱">垃圾箱</button>
+    <button type="button" id="sa-close" class="sa-icon-btn sa-close" aria-label="关闭">×</button>
   </div>
   <div class="sa-body">
-    <div class="sa-desc">作为 SuperAgent 直接问：相同话题自动续接，新话题自动开。点下方会话可进入该会话内提问。</div>
+    <div class="sa-desc">直接问一句就行：相同话题自动续接，新话题自动开。点下方会话可进入该会话内提问。</div>
     <div class="sa-ask">
-      <input type="text" id="sa-input" placeholder="直接询问 SuperAgent…" aria-label="直接询问 SuperAgent">
-      <button type="button" id="sa-send">问</button>
+      <div class="composer">
+        <textarea id="sa-input" rows="1" placeholder="直接问 SuperAgent，一句也行…"
+                  aria-label="直接询问 SuperAgent"></textarea>
+        <div class="composer-bar">
+          <select id="sa-model" class="model-pick" data-model-pick aria-label="选择对话模型"
+                  title="选择模型" style="display:none"></select>
+          <span class="composer-hint">Enter 发送 · Shift+Enter 换行</span>
+          <button type="button" id="sa-send" class="composer-send" aria-label="发送" title="发送">
+            <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+              <path d="M10 16V4M5 9l5-5 5 5" fill="none" stroke="currentColor"
+                    stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+        </div>
+      </div>
     </div>
     <div class="sa-section-row">
       <div class="sa-section-title" id="sa-section-title">最近一周会话</div>
@@ -131,7 +165,7 @@
       <button type="button" id="pod-collapse" class="pod-collapse" aria-label="收起" data-i18n="pod.collapse">收起</button>
     </div>
     <div class="pod-grid">
-      <button type="button" id="pod-friends" class="pod-btn" title="好友" data-i18n-title="nav.friends">
+      <button type="button" id="pod-friends" class="pod-btn" title="好友" data-i18n-title="nav.friends"{% if hide_friends %} style="display:none"{% endif %}>
         <span class="pod-ico" aria-hidden="true">
           <span class="pod-char pcf">
             <span class="pcf-ear pcf-ear-l"></span>
@@ -207,11 +241,18 @@
 <div id="kaka-overlay" class="kaka-overlay" aria-hidden="true"></div>
 <aside id="kaka-pop" class="kaka-pop" aria-label="卡卡对话" aria-hidden="true">
   <div class="kaka-pop-head">
-    <span class="kaka-pop-dot"></span>
-    <b>卡卡 · 科研副驾</b>
-    <button type="button" id="kaka-skills-btn" class="kaka-clear" title="选择本次对话使用的技能">技能</button>
-    <button type="button" id="kaka-clear" class="kaka-clear" title="清空对话">清空</button>
-    <button type="button" id="kaka-pop-close" class="kaka-pop-close" aria-label="关闭">×</button>
+    <span class="kaka-av" data-eye-track aria-hidden="true">
+      <i class="kaka-av-eye kaka-av-eye-l" data-eye></i><i class="kaka-av-eye kaka-av-eye-r" data-eye></i>
+    </span>
+    <div class="kaka-id">
+      <b>卡卡</b>
+      <span>科研副驾 · 随时待命</span>
+    </div>
+    <div class="kaka-head-ops">
+      <button type="button" id="kaka-skills-btn" class="kaka-icon-btn" title="选择本次对话使用的技能">技能</button>
+      <button type="button" id="kaka-clear" class="kaka-icon-btn" title="清空对话">清空</button>
+      <button type="button" id="kaka-pop-close" class="kaka-icon-btn kaka-close" aria-label="关闭">×</button>
+    </div>
   </div>
   <div class="kaka-skills" id="kaka-skills" style="display:none"></div>
   <div class="kaka-usage" id="kaka-usage" style="display:none">
@@ -221,11 +262,28 @@
   </div>
   <div class="kaka-topic-bar" id="kaka-topic-bar" style="display:none"></div>
   <div class="kaka-chat-log" id="kaka-chat-log">
-    <div class="kaka-intro">你好，我是卡卡，你的科研副驾。实验设计、写代码、查资料、整理数据集，或者随便聊聊，都可以问我。左侧 SuperAgent 可帮你按话题管理会话。</div>
+    <div class="kaka-intro">
+      <b>你好，我是卡卡</b>
+      <p>实验设计、写代码、查资料、整理数据集，或者随便聊聊，都可以问我。</p>
+      <span class="kaka-intro-sub">左侧 SuperAgent 可按话题帮你管理会话</span>
+    </div>
   </div>
   <div class="kaka-pop-ask">
-    <textarea id="kaka-pop-input" rows="2" placeholder="问卡卡…（Enter 发送，Shift+Enter 换行）" aria-label="问卡卡"></textarea>
-    <button type="button" id="kaka-pop-send">发送</button>
+    <div class="composer">
+      <textarea id="kaka-pop-input" rows="1" placeholder="问卡卡… 比如「这批 run 的 loss 为什么抖」"
+                aria-label="问卡卡"></textarea>
+      <div class="composer-bar">
+        <select id="kaka-model" class="model-pick" data-model-pick aria-label="选择对话模型"
+                title="选择模型" style="display:none"></select>
+        <span class="composer-hint">Enter 发送 · Shift+Enter 换行</span>
+        <button type="button" id="kaka-pop-send" class="composer-send" aria-label="发送" title="发送">
+          <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+            <path d="M10 16V4M5 9l5-5 5 5" fill="none" stroke="currentColor"
+                  stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
+    </div>
   </div>
   <div class="kaka-ctx-panel" id="kaka-ctx-panel" style="display:none"></div>
 </aside>
@@ -241,13 +299,14 @@
       <kbd>Esc</kbd>
     </div>
     <div class="cmdk-list" id="cmdk-list" role="listbox" aria-label="搜索结果"></div>
-    <div class="cmdk-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span><span id="cmdk-hint"></span></div>
+    <div class="cmdk-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span><span id="cmdk-hint"></span><a id="cmdk-all" href="/search" hidden>查看全部 →</a></div>
   </div>
 </div>
 
 <script src="{{ asset('js/i18n.js') }}"></script>
 <script src="{{ asset('js/app.js') }}"></script>
 <script src="{{ asset('js/pod.js') }}"></script>
+<script src="{{ asset('js/account-menu.js') }}"></script>
 <script src="{{ asset('js/shell.js') }}"></script>
 {% block scripts %}{% endblock %}
 </body>

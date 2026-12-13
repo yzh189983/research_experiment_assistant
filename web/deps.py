@@ -477,8 +477,8 @@ def _registration_enabled():
 
 def _safe_next(nxt):
     nxt = nxt or ""
-    # 没有 next 时默认落到主页面；有 next（来自 login_required 的原访问页）则尊重它
-    return nxt if nxt.startswith("/") and not nxt.startswith("//") else url_for("pages.home_page")
+    # 没有 next 时默认落到实验台（IA1：工作台已并入 `/`）；有 next（来自 login_required 的原访问页）则尊重它
+    return nxt if nxt.startswith("/") and not nxt.startswith("//") else url_for("pages.index")
 
 
 def _safe_url(value):

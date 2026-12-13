@@ -10,7 +10,7 @@ import time
 
 import config
 from core import bus, crypto, db, gitlineage, kaka, mail, monitor, workspace
-from core.integration import data_drift
+from core.integration import data_drift, reminders
 from core.storage import backup as data_backup
 from web import deps as webdeps
 from web.deps import _job_run, _max_active_runs, _trash_keep_days, log
@@ -230,7 +230,7 @@ def _launch_run(eid, host_id, ds_ids=None, tag="自动"):
     try:
         with db.transaction():
             run_id = db.create_run(eid, int(host_id), remote_dir="",
-                                   local_dir=workspace.exp_dir(eid))
+                                   local_dir=workspace.exp_dir(eid), tag=tag)
             if reservation and reservation.get("reservation_id"):
                 db.budget_bind_run(reservation["reservation_id"], run_id)
             seed = int(os.environ.get("REKIT_SEED")
@@ -262,6 +262,30 @@ def _launch_run(eid, host_id, ds_ids=None, tag="自动"):
     return run_id
 
 
+
+
+def _next_queue_entry(now_ts=None):
+    """G6：按优先级取队首，并优先让「当前项目并发没到上限」的任务先跑。
+
+    全都被项目公平挡住而全局仍有空位时放开（不做硬配额），避免一个项目
+    自己把队列堵死。
+    """
+    candidates = db.queue_candidates(now_ts=now_ts, limit=50)
+    if not candidates:
+        return None
+    try:
+        per = max(0, int(os.environ.get("REKIT_MAX_PROJECT_RUNS", "1")))
+    except (TypeError, ValueError):
+        per = 1
+    if per:
+        for entry in candidates:
+            pid = int(entry.get("project_id") or 0)
+            if pid and db.active_project_run_count(pid) >= per:
+                continue
+            return entry
+    return candidates[0]
+
+
 def _run_queue_loop():
     """F22：有并发空位就从队列取最早的 run 启动。"""
     try:
@@ -272,7 +296,7 @@ def _run_queue_loop():
     while True:
         try:
             while db.active_run_count() < _max_active_runs():
-                entry = db.queue_head()
+                entry = _next_queue_entry()
                 if not entry:
                     break
                 qid = int(entry["id"])
@@ -473,3 +497,255 @@ def _retention_loop():
         except Exception:
             log.exception("[retention] 清理异常")
         time.sleep(23.5 * 3600)       # 之后约每天一次
+
+
+def _reminder_loop():
+    """定时邮件提醒：每 ``reminders.poll_seconds`` 秒扫一遍用户设置。
+
+    只在 worker / all 角色跑，避免 web + worker 双进程重复发信；单进程部署
+    （role=all）照常工作。发送失败只记日志，不抛出、不影响巡检主流程。
+    """
+    from core.execution import worker as executor
+    try:
+        interval = max(5, int((config.load_global_config().get("reminders") or {})
+                              .get("poll_seconds") or 30))
+    except (TypeError, ValueError):
+        interval = 30
+    time.sleep(15)                    # 启动后错开，别和 bootstrap / 备份抢
+    while True:
+        try:
+            if executor.role() != "web":
+                stats = reminders.run_due()
+                if stats.get("sent"):
+                    log.info("[reminders] 本轮发送 %d 封", stats["sent"])
+        except Exception:
+            log.exception("[reminders] 巡检异常")
+        time.sleep(interval)
+
+
+# ==================== E1 回归看护 ====================
+
+_REGRESSION_ACTIVE = ("pending", "uploading", "setup", "running")
+
+
+def _regression_notify(exp, watch, title, body, kind="regression"):
+    """站内通知 + webhook，两个渠道各自失败互不影响。"""
+    try:
+        db.add_notification(exp.get("user_id"), title, kind=kind, body=body,
+                            link="/exp/%s" % exp.get("id"))
+    except Exception:
+        log.exception("[regression] 站内通知失败")
+    try:
+        from core import notify
+        notify.send_to_user(exp.get("user_id") or 0, "regression", body,
+                            title=title, url_path="/exp/%s" % exp.get("id"))
+    except Exception as e:
+        log.info("[regression] webhook 通知跳过：%s", crypto.redact(str(e)))
+
+
+def _watch_host(exp, baseline_run):
+    """回归 run 落点：实验默认主机 > 基线主机 > 上一次 run 的主机。"""
+    if str(exp.get("exec_target") or "").lower() == "local":
+        try:
+            return db.ensure_local_host(exp.get("user_id"))
+        except Exception:
+            return 0
+    for hid in (exp.get("default_host_id"), (baseline_run or {}).get("host_id")):
+        try:
+            hid = int(hid or 0)
+        except (TypeError, ValueError):
+            continue
+        if hid and db.get_host(hid, uid=exp.get("user_id")):
+            return hid
+    last = db.latest_run(exp["id"], uid=exp.get("user_id"))
+    try:
+        hid = int((last or {}).get("host_id") or 0)
+        if hid and db.get_host(hid, uid=exp.get("user_id")):
+            return hid
+    except Exception:
+        pass
+    return 0
+
+
+def _regression_patrol_once(now_ts=None):
+    """扫一轮回归看护：先收「已跑完待判定」的，再起到点的。返回处理条数。
+
+    可被测试直接调用（不依赖线程与睡眠）。
+    """
+    from core.analysis import regression as regression_mod
+    ts = time.time() if now_ts is None else float(now_ts)
+    handled = 0
+    try:
+        watches = db.list_regression_watches(enabled_only=True)
+    except Exception:
+        log.exception("[regression] 读取看护列表失败")
+        return 0
+    for watch in watches:
+        eid = int(watch.get("experiment_id") or 0)
+        try:
+            with config.as_user(watch.get("user_id") or None):
+                exp = db.get_experiment(eid)
+                if not exp:
+                    continue
+                baseline = db.get_run(int(watch.get("baseline_run_id") or 0)) if \
+                    watch.get("baseline_run_id") else None
+                rows = db.q(
+                    "SELECT * FROM runs WHERE experiment_id=? AND tag='回归' "
+                    "ORDER BY id DESC LIMIT 1", (eid,))
+                last_reg = dict(rows[0]) if rows else None
+                last_result = watch.get("last_result") or {}
+
+                # 1) 已经有回归 run 在跑：等它结束，不顺延也不重复起
+                if last_reg and last_reg.get("status") in _REGRESSION_ACTIVE:
+                    if not watch.get("next_reason"):
+                        db.set_regression_watch_state(
+                            watch["id"], next_reason="回归 run #%s 运行中" % last_reg["id"])
+                    continue
+
+                # 2) 跑完还没判：与基线比，写结果并安排下一轮
+                if last_reg and last_result.get("new_run_id") != last_reg.get("id"):
+                    handled += 1
+                    next_at = regression_mod.next_run_at(watch.get("cadence"), ts)
+                    if last_reg.get("status") != "finished":
+                        summary = "回归 run #%s 未正常结束（%s）" % (
+                            last_reg.get("id"), last_reg.get("status"))
+                        db.set_regression_watch_state(
+                            watch["id"], last_status="error",
+                            last_result={"status": "error", "summary": summary,
+                                         "new_run_id": last_reg.get("id"),
+                                         "baseline_run_id": baseline and baseline["id"],
+                                         "checked_at": ts},
+                            next_run_at=next_at, next_reason="")
+                        _regression_notify(
+                            exp, watch, "回归看护：本次回归运行失败",
+                            "实验「%s」的回归 run #%s 未正常结束（%s），"
+                            "下一次将在 %s 重试。" % (
+                                exp.get("title"), last_reg.get("id"),
+                                last_reg.get("status"),
+                                time.strftime("%m-%d %H:%M", time.localtime(next_at))))
+                        continue
+                    result = regression_mod.evaluate(
+                        baseline, last_reg, tolerance=watch.get("tolerance") or {},
+                        exp=exp)
+                    result["checked_at"] = ts
+                    db.set_regression_watch_state(
+                        watch["id"], last_status=result.get("status"),
+                        last_result=result, last_run_at=last_reg.get("finished_at") or ts,
+                        next_run_at=next_at, next_reason="")
+                    label = {"pass": "通过", "regressed": "退化", "improved": "改善",
+                             "incomparable": "不可比"}.get(result.get("status"),
+                                                          result.get("status"))
+                    _regression_notify(
+                        exp, watch, "回归看护：%s" % label,
+                        "实验「%s」的回归 run #%s 与基线 #%s 相比：%s。"
+                        "下次回归：%s。" % (
+                            exp.get("title"), last_reg.get("id"),
+                            result.get("baseline_run_id"),
+                            result.get("summary") or label,
+                            time.strftime("%m-%d %H:%M", time.localtime(next_at))))
+                    continue
+
+                # 3) 到点：起一条新的回归 run
+                if not int(watch.get("next_run_at") or 0) or \
+                        float(watch.get("next_run_at") or 0) > ts:
+                    continue
+                handled += 1
+                if not baseline:
+                    db.set_regression_watch_state(
+                        watch["id"], last_status="error",
+                        next_run_at=regression_mod.next_run_at(watch.get("cadence"), ts),
+                        next_reason="基线 run 已不存在，请重新选择")
+                    _regression_notify(exp, watch, "回归看护暂停",
+                                       "实验「%s」的基线 run 已不存在，"
+                                       "请重新选择基线后再开启。" % exp.get("title"))
+                    continue
+                host_id = _watch_host(exp, baseline)
+                if not host_id:
+                    db.set_regression_watch_state(
+                        watch["id"], next_reason="没有可用的运行主机",
+                        next_run_at=ts + 3600)
+                    _regression_notify(exp, watch, "回归看护顺延",
+                                       "实验「%s」没有可用的运行主机，本次回归已顺延 1 小时；"
+                                       "先在主机页恢复连接。" % exp.get("title"))
+                    continue
+                ds_ids = []
+                try:
+                    ds_ids = [int(x.get("id")) for x in
+                              json.loads(baseline.get("dataset_json") or "[]")
+                              if isinstance(x, dict) and x.get("id")]
+                except Exception:
+                    ds_ids = []
+                try:
+                    run_id = _launch_run(eid, host_id, ds_ids, tag="回归")
+                except db.BudgetExceeded as exc:
+                    msg = crypto.redact(str(exc))
+                    db.set_regression_watch_state(
+                        watch["id"], next_reason="预算不足：%s" % msg,
+                        last_status="blocked_budget", next_run_at=ts + 86400)
+                    _regression_notify(
+                        exp, watch, "回归看护暂停：预算不足",
+                        "实验「%s」的回归 run 因预算不足未创建：%s。"
+                        "恢复条件：调高项目月度预算或等下月额度重置；"
+                        "本次已顺延 24 小时。" % (exp.get("title"), msg))
+                    continue
+                except Exception as exc:
+                    msg = crypto.redact(str(exc))
+                    db.set_regression_watch_state(
+                        watch["id"], next_reason="启动失败：%s" % msg,
+                        last_status="error", next_run_at=ts + 3600)
+                    _regression_notify(exp, watch, "回归看护：启动失败",
+                                       "实验「%s」的回归 run 没能启动：%s；"
+                                       "已顺延 1 小时重试。" % (exp.get("title"), msg))
+                    continue
+                db.set_regression_watch_state(
+                    watch["id"], last_run_at=ts, next_reason="",
+                    last_status="running", next_run_at=ts + 600,
+                    last_result={"status": "running", "new_run_id": run_id,
+                                 "baseline_run_id": baseline["id"]})
+        except Exception as e:
+            log.warning("[regression] 看护 %s 处理失败：%s", watch.get("id"),
+                        crypto.redact(str(e)))
+    if handled:
+        log.info("[regression] 本轮处理了 %d 条看护", handled)
+    return handled
+
+
+def _regression_patrol_loop():
+    try:
+        interval = max(15, int(os.environ.get("REKIT_REGRESSION_PATROL_SEC", "60")))
+    except (TypeError, ValueError):
+        interval = 60
+    time.sleep(min(interval, 20))
+    while True:
+        try:
+            _regression_patrol_once()
+        except Exception:
+            log.exception("[regression] 巡检异常")
+        time.sleep(interval)
+
+
+def _iteration_patrol_loop():
+    """G4：推进开启了「自动执行」的迭代计划（只对 auto 计划动）。
+
+    人工确认的计划不在这里自动起跑；页面读取时也会懒推进一次。
+    """
+    try:
+        interval = max(15, int(os.environ.get("REKIT_ITERATION_PATROL_SEC", "30")))
+    except (TypeError, ValueError):
+        interval = 30
+    time.sleep(min(interval, 15))
+    while True:
+        try:
+            from web import iterations as iterations_mod
+            for plan in db.active_iteration_plans():
+                if not int(plan.get("auto") or 0):
+                    continue
+                try:
+                    with config.as_user(int(plan.get("user_id") or 0) or None):
+                        iterations_mod.advance_plan(int(plan["id"]))
+                except Exception as e:
+                    log.warning("[iteration] 计划 %s 推进失败：%s", plan.get("id"),
+                                crypto.redact(str(e)))
+        except Exception:
+            log.exception("[iteration] 巡检异常")
+        time.sleep(interval)

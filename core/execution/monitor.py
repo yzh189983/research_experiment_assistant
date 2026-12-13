@@ -259,12 +259,22 @@ def _tick(spec, st):
         if st["recent"]:
             ssh_runner.flush_tail(run_id, list(st["recent"]))
 
-        # 2) 退出码 / 进程存活
-        exited, code = _read_exit(sftp, remote_dir)
-        alive = _is_alive(sftp, remote_dir)
+        # 2) 退出码 / 进程存活。Slurm 后端看队列状态，不看登录节点的进程。
+        slurm_mode = str(host.get("scheduler") or "").lower() == "slurm"
+        if slurm_mode:
+            from core.execution import slurm as slurm_mod
+            run_row = db.get_run(run_id) or {}
+            job = slurm_mod.status(client, slurm_mod.job_id_of(run_row))
+            exited = bool(job.get("finished"))
+            code = str(job.get("exit_code") or "")
+            alive = bool(job.get("alive"))
+        else:
+            exited, code = _read_exit(sftp, remote_dir)
+            alive = _is_alive(sftp, remote_dir)
 
-        # 3) GPU 快照（约每 10 秒一次）
-        if host.get("gpu") and tick % max(1, int(10 / max(interval, 1))) == 0:
+        # 3) GPU 快照（约每 10 秒一次）。集群作业在计算节点，登录节点采不到，
+        #    按文档降级为「该后端不支持」，等 sacct 的成本靠现有统计兜底。
+        if host.get("gpu") and not slurm_mode and tick % max(1, int(10 / max(interval, 1))) == 0:
             try:
                 _, out, _ = ssh_runner.run(
                     client, "nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total "
@@ -394,6 +404,23 @@ def _check_guards(run_id, exp_id, host, remote_dir):
         if not rules:
             return False
         from core.analysis import guard as guard_mod
+        # E4：规则漏写 direction 时从指标字典取；未登记保持原默认
+        try:
+            from core.analysis import metric_defs
+            exp = db.get_experiment(exp_id) or {}
+            pid = exp.get("project_id") or 0
+            for rule in rules:
+                if not isinstance(rule, dict) or not rule.get("metric"):
+                    continue
+                if rule.get("type") == "no_improve" and not rule.get("direction"):
+                    d = metric_defs.direction(pid, rule["metric"],
+                                              experiment_id=int(exp_id), default="")
+                    if d == "higher":
+                        rule["direction"] = "max"
+                    elif d == "lower":
+                        rule["direction"] = "min"
+        except Exception:
+            pass
         names = sorted({r.get("metric") for r in rules
                         if isinstance(r, dict) and r.get("metric")})
         for name in names:
@@ -408,8 +435,13 @@ def _check_guards(run_id, exp_id, host, remote_dir):
             reason = res.get("reason") or "指标触发护栏"
             try:
                 client = ssh_runner.connect(host)
-                ssh_runner.run(client, f"cd {remote_dir} && [ -f .run.pid ] && "
-                                       f"kill $(cat .run.pid) || true")
+                if str(host.get("scheduler") or "").lower() == "slurm":
+                    from core.execution import slurm as slurm_mod
+                    run_row = db.get_run(run_id) or {}
+                    slurm_mod.cancel(client, slurm_mod.job_id_of(run_row))
+                else:
+                    ssh_runner.run(client, f"cd {remote_dir} && [ -f .run.pid ] && "
+                                           f"kill $(cat .run.pid) || true")
                 client.close()
             except Exception:
                 pass
@@ -455,6 +487,8 @@ def _maybe_auto_heal(run_id, exp_id):
 
     from core.analysis import guard as guard_mod
     plan = guard_mod.plan_heal(diagnosis)
+    if plan["action"] == "repair":
+        return _start_auto_repair(exp_id, run_id, exp, plan.get("note") or "按报错修复代码")
     if plan["action"] == "notify":
         db.add_event(exp_id, run_id, f"自动处置建议：{plan['note']}",
                      kind="stage", level="warn")
@@ -522,6 +556,33 @@ def _maybe_auto_heal(run_id, exp_id):
 
     threading.Thread(target=_launch, daemon=True, name="heal-%s" % nrid).start()
     return nrid
+
+
+def _start_auto_repair(exp_id, run_id, exp, note):
+    """F9：代码类报错交给 AI 修代码后重跑。
+
+    修复本身要调 LLM、可能几十秒，不能堵住主机巡检线程；这里另起线程。
+    10 分钟冷却由 `_maybe_auto_heal` 统一控制，避免失败循环。
+    """
+    db.add_event(exp_id, run_id, "自动处置：%s → AI 修复后重跑" % note,
+                 kind="heal", level="warn")
+    bus.note(exp_id, "检测到代码类报错，AI 正在按报错修复并准备重跑", "warn", run_id)
+
+    def work():
+        try:
+            from web.jobs import _job_repair
+            with config.as_user(exp.get("user_id")):
+                _job_repair(exp_id, run_id=run_id, rerun=True, auto=True)
+        except Exception as e:
+            traceback.print_exc()
+            try:
+                db.add_event(exp_id, run_id, "AI 自动修复失败：%s" % str(e)[:300],
+                             kind="error", level="error")
+            except Exception:
+                pass
+
+    threading.Thread(target=work, daemon=True, name="auto-repair-%s" % run_id).start()
+    return "repair"
 
 
 def _drain(host, remote_dir, offset, exp_id, run_id, sink, recent):

@@ -14,13 +14,15 @@
 
   <div class="settings-summary">
     <div class="settings-summary-tile"><i>LLM</i><b class="{{ 'ok-text' if has_key else 'warn-text' }}" data-i18n="{{ 'settings.configured' if has_key else 'settings.notConfigured' }}">{{ '已配置' if has_key else '未配置' }}</b><span>{{ cfg.llm.model }}</span></div>
-    <div class="settings-summary-tile"><i data-i18n="settings.kaka">卡卡</i><b class="{{ 'ok-text' if kaka_ready else 'warn-text' }}" data-i18n="{{ 'settings.connected' if kaka_ready else 'settings.ruleMode' }}">{{ '已接入' if kaka_ready else '规则模式' }}</b><span>{{ kaka_effective.model }}</span></div>
+    <div class="settings-summary-tile"><i data-i18n="settings.kaka">卡卡</i><b class="{{ 'ok-text' if kaka_ready else 'warn-text' }}" data-i18n="{{ 'settings.connected' if kaka_ready else 'settings.ruleMode' }}">{{ '已接入' if kaka_ready else '规则模式' }}</b><span>跟随 {{ cfg.llm.model }}</span></div>
     <div class="settings-summary-tile"><i data-i18n="settings.monitor">监控</i><b>{{ cfg.monitor.interval_sec }}s</b><span data-i18n="settings.pollingInterval">轮询间隔</span></div>
     <div class="settings-summary-tile"><i>GitHub</i><b>{{ gh_configs|length }}</b><span data-i18n="settings.repoConfigs">仓库配置</span></div>
     <div class="settings-summary-tile"><i data-i18n="settings.notify">通知</i><b class="{{ 'ok-text' if notify_cfg.enabled else '' }}" data-i18n="{{ 'settings.enabled' if notify_cfg.enabled else 'settings.disabled' }}">{{ '已开启' if notify_cfg.enabled else '未开启' }}</b><span>Webhook</span></div>
     <div class="settings-summary-tile"><i data-i18n="settings.aiEval">AI 评测</i><b class="{{ 'ok-text' if ai_eval_runs and ai_eval_runs[0].total and ai_eval_runs[0].passed == ai_eval_runs[0].total else '' }}" data-i18n="{{ 'settings.notRun' if not ai_eval_runs else '' }}">{{ (ai_eval_runs[0].passed|string ~ '/' ~ ai_eval_runs[0].total|string) if ai_eval_runs else '未运行' }}</b><span data-i18n="settings.regressionPassRate">回归通过率</span></div>
     <div class="settings-summary-tile"><i data-i18n="settings.aiSandbox">AI 沙箱</i><b>{{ ai_tool_audit_count }}</b><span data-i18n="settings.toolAuditRecords">工具调用记录</span></div>
     {% if users %}<div class="settings-summary-tile"><i data-i18n="settings.accounts">账号</i><b>{{ users|length }}</b><span data-i18n="common.platformAccounts">平台账号</span></div>{% endif %}
+    <div class="settings-summary-tile"><i>云文档</i><b class="{{ 'ok-text' if cloud_docs|selectattr('configured')|list else '' }}">{{ cloud_docs|selectattr('configured')|list|length }}/4</b><span>平台已就绪</span></div>
+    <div class="settings-summary-tile"><i>提醒</i><b class="{{ 'ok-text' if reminders|selectattr('enabled')|list else '' }}">{{ reminders|selectattr('enabled')|list|length }}</b><span>条邮件提醒</span></div>
   </div>
 
   <div class="work-toolbar">
@@ -35,6 +37,8 @@
     <a href="#set-dataset-search" data-settings-group="search">检索与数据源</a>
     <a href="#set-monitor" data-settings-group="infra">服务器与连接</a>
     <a href="#set-notify" data-settings-group="collab">协作与通知</a>
+    <a href="#set-cloud-docs" data-settings-group="collab">云文档导出</a>
+    <a href="#set-reminders" data-settings-group="collab">定时提醒</a>
     <a href="#set-users" data-settings-group="admin">账号与高级</a>
   </nav>
 
@@ -57,10 +61,17 @@
           <label class="field"><span>接口地址（OpenAI 兼容）</span>
             <input type="text" id="s-url" value="{{ cfg.llm.base_url }}" placeholder="http://127.0.0.1:11434/v1">
             <span class="tiny faint">只填到 /v1 这一层，不要带 /chat/completions</span></label>
-          <label class="field"><span>模型名</span>
-            <input type="text" id="s-model" value="{{ cfg.llm.model }}" list="s-model-list">
+          <div class="field"><span>模型</span>
+            <div style="display:flex;gap:8px;align-items:center">
+              <input type="text" id="s-model" value="{{ cfg.llm.model }}" list="s-model-list" style="flex:1">
+              <button class="btn" type="button" id="btn-fetch-models">拉取模型列表</button>
+            </div>
             <datalist id="s-model-list"></datalist>
-            <span class="tiny faint">可从建议里选，也可自己填（含微调模型名、本地模型标签）</span></label>
+            <span class="tiny faint">主模型：可从下方勾选的模型里选，也可直接填（含微调模型名、本地模型标签）</span>
+            <div class="model-choices" id="model-choices" hidden
+                 data-enabled='{{ (cfg.llm.get("enabled_models") or [])|tojson }}'></div>
+            <span class="tiny faint" id="fetch-result">填好地址与 Key 后点「拉取模型列表」，勾选可用模型；勾选多个时，卡卡 / SuperAgent / 终端问答里可随时切换</span>
+          </div>
           <label class="field"><span>API Key</span>
             <input type="password" id="s-key" placeholder="{{ api_key_masked or '填写你的 API Key' }}"></label>
           <div class="hint" style="margin:-8px 0 12px">留空则保持原值不变。Key 只存在本机、仅对你这个账号生效。本地 / 内网服务（Ollama、vLLM）通常不校验 Key，可留空。</div>
@@ -70,46 +81,6 @@
             <button class="btn primary" id="btn-save">保存</button>
             <button class="btn" id="btn-test">测试连通性</button>
             <span class="tiny" id="test-result" style="align-self:center"></span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="card work-card" data-work-card="kaka">
-      <div class="sec-head">
-        <div class="sec-title">卡卡模型</div>
-        <button class="work-toggle" data-work-toggle="kaka" aria-expanded="false">配置 →</button>
-      </div>
-      <div class="work-preview">
-        <span class="preview-tag">KAKA</span>
-        <span data-i18n="{{ 'settings.llmConnected' if kaka_ready else 'settings.ruleModeLong' }}">{{ '已接入大模型' if kaka_ready else '规则模式（未接入大模型）' }}</span> · {{ kaka_effective.model }}
-      </div>
-      <div class="work-body" data-work-body="kaka" style="display:none">
-        <div class="card-pad">
-          <div class="hint" style="margin:0 0 12px">卡卡负责问答、实验建议与数据集抽取。留空就自动用上面「大模型」的配置；单独填写即可让卡卡用更便宜 / 更快的模型。</div>
-          <label class="field"><span>启用大模型驱动</span>
-            <select id="k-enabled">
-              <option value="1" {% if kaka_cfg.get('enabled', true) %}selected{% endif %}>启用 · 用模型回答</option>
-              <option value="0" {% if not kaka_cfg.get('enabled', true) %}selected{% endif %}>关闭 · 只用内置规则</option>
-            </select></label>
-          <label class="field"><span>卡卡模型名</span>
-            <input type="text" id="k-model" value="{{ kaka_cfg.get('model') or '' }}" placeholder="留空跟随主模型：{{ cfg.llm.model }}"></label>
-          <label class="field"><span>接口地址（可选）</span>
-            <input type="text" id="k-url" value="{{ kaka_cfg.get('base_url') or '' }}" placeholder="留空跟随主模型接口"></label>
-          <label class="field"><span>API Key（可选）</span>
-            <input type="password" id="k-key" placeholder="留空跟随主模型 Key"></label>
-          <div class="hint" style="margin:-8px 0 12px">Key 加密存本机、仅对你生效；留空保持原值不变。</div>
-          <label class="field"><span>温度</span>
-            <input type="number" id="k-temp" step="0.05" min="0" max="2" value="{{ kaka_cfg.get('temperature') or 0.2 }}"></label>
-          <label class="field"><span>最大输出 token</span>
-            <input type="number" id="k-maxtokens" min="128" max="8000" value="{{ kaka_cfg.get('max_tokens') or 1200 }}"></label>
-          <label class="field"><span>上下文窗口 token</span>
-            <input type="number" id="k-context-window" min="1000" step="1000" value="{{ kaka_cfg.get('context_window') or 128000 }}">
-            <span class="tiny faint">用量条按这个上限计算；0 或留空则按模型名推断，默认 128K。</span></label>
-          <div style="display:flex;gap:10px;flex-wrap:wrap">
-            <button class="btn primary" id="btn-kaka-save">保存卡卡配置</button>
-            <button class="btn" id="btn-kaka-test">测试卡卡模型</button>
-            <span class="tiny" id="kaka-test-result" style="align-self:center"></span>
           </div>
         </div>
       </div>
@@ -323,7 +294,7 @@
           <label class="field"><span>Webhook 地址</span>
             <input type="text" id="nt-url" value="{{ notify_cfg.webhook_url or '' }}" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."></label>
           <label class="field"><span>触发事件（逗号分隔）</span>
-            <input type="text" id="nt-events" value="{{ notify_cfg.events|join(',') if notify_cfg.events is string else (notify_cfg.events or [])|join(',') }}" placeholder="finished,failed,criteria_failed"></label>
+            <input type="text" id="nt-events" value="{{ notify_cfg.events|join(',') if notify_cfg.events is string else (notify_cfg.events or [])|join(',') }}" placeholder="finished,failed,criteria_failed,regression"></label>
           <label class="field"><span>免打扰时段（如 22:00-08:00，留空=不设）</span>
             <input type="text" id="nt-quiet" value="{{ notify_cfg.quiet_hours or '' }}" placeholder="22:00-08:00"></label>
           <div style="display:flex;gap:10px;flex-wrap:wrap">
@@ -346,6 +317,120 @@
           <div style="display:flex;gap:10px;flex-wrap:wrap">
             <button class="btn primary sm" id="btn-sub-save">保存订阅</button>
             <span class="tiny" id="sub-result" style="align-self:center"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card work-card" data-work-card="cloud-docs">
+      <div class="sec-head">
+        <div class="sec-title">云文档导出</div>
+        <span class="badge {{ 'ok' if cloud_docs|selectattr('configured')|list else 'idle' }}">{{ cloud_docs|selectattr('configured')|list|length }}/4 已就绪</span>
+        <button class="work-toggle" data-work-toggle="cloud-docs" aria-expanded="false">配置 →</button>
+      </div>
+      <div class="work-preview">
+        <span class="preview-tag">CLOUD DOCS</span>
+        实验报告一键发布到飞书 / 腾讯文档 / 企业微信 / 钉钉，成功后返回文档链接
+      </div>
+      <div class="work-body" data-work-body="cloud-docs" style="display:none">
+        <div class="card-pad">
+          <div class="hint" style="margin:0 0 12px">凭据按账号加密保存。四个平台各自独立，填好一个即可启用一个；未启用的平台在实验页导出时会提示去配置。</div>
+          {% for p in cloud_docs %}
+          <div class="cloud-provider" data-provider="{{ p.id }}" style="border-top:1px solid var(--border);padding:12px 0">
+            <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+              <label style="display:flex;align-items:center;gap:6px;font-weight:600">
+                <input type="checkbox" data-field="enabled" {{ 'checked' if p.enabled else '' }} style="width:auto">
+                {{ p.label }}
+              </label>
+              <span class="badge {{ 'ok' if p.configured else 'idle' }}" data-cloud-badge="{{ p.id }}">{{ '已就绪' if p.configured else ('已启用未填全' if p.enabled else '未启用') }}</span>
+              <button type="button" class="btn ghost sm" data-cloud-test="{{ p.id }}">测试凭据</button>
+              <span class="tiny" data-cloud-result="{{ p.id }}"></span>
+            </div>
+            <div class="hint tiny" style="margin:0 0 8px">{{ p.help }}</div>
+            <div class="grid2">
+              {% for f in p.fields %}
+              <label class="field"><span>{{ f.label }}</span>
+                <input type="{{ 'password' if f.secret else (f.type or 'text') }}"
+                       data-field="{{ f.key }}" value="{{ f.value }}"
+                       placeholder="{{ f.placeholder }}"
+                       {% if f.secret %}autocomplete="new-password"{% endif %}>
+              </label>
+              {% endfor %}
+            </div>
+
+          </div>
+          {% endfor %}
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px">
+            <button class="btn primary sm" id="btn-cloud-save">保存云文档配置</button>
+            <span class="tiny" id="cloud-result"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card work-card" data-work-card="reminders">
+      <div class="sec-head">
+        <div class="sec-title">定时邮件提醒</div>
+        <span class="badge {{ 'ok' if reminders|selectattr('enabled')|list else 'idle' }}">{{ reminders|selectattr('enabled')|list|length }} 条开启</span>
+        <button class="work-toggle" data-work-toggle="reminders" aria-expanded="false">编辑 →</button>
+      </div>
+      <div class="work-preview">
+        <span class="preview-tag">REMIND</span>
+        {% if reminders %}
+          {% for r in reminders[:3] %}
+          <span class="badge" title="{{ r.name }}">{{ r.name[:18] }} · {{ '每天' if r.frequency == 'daily' else ('每周' if r.frequency == 'weekly' else '仅一次') }} {{ r.time }}</span>
+          {% endfor %}
+          {% if reminders|length > 3 %}<span class="tiny faint">+{{ reminders|length - 3 }} 条</span>{% endif %}
+          <span class="tiny faint">点此修改</span>
+        {% else %}
+          按天 / 按周把进行中、最近完成与失败的实验进展发到邮箱
+        {% endif %}
+      </div>
+      <div class="work-body" data-work-body="reminders" style="display:none">
+        <div class="card-pad">
+          {% if not mail_ready %}
+          <div class="hint" style="margin:0 0 10px;color:var(--warn)">邮件服务尚未启用：请先在下方（管理员）「邮件」配置里填好 SMTP，提醒才会真正发信。</div>
+          {% endif %}
+          <div class="hint" style="margin:0 0 10px">时间按服务器本地时区。到点后 3 小时内仍会补发一次；同一次触发只发一封。留空收件邮箱则发到账号邮箱。</div>
+          <div id="reminder-rows"></div>
+          <template id="reminder-row-tpl">
+            <div class="reminder-row" data-reminder-id="">
+              <div class="reminder-line1">
+                <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" data-r="enabled" checked style="width:auto"><span class="tiny">启用</span></label>
+                <input type="text" data-r="name" placeholder="提醒名称（如：每日进展）" maxlength="80">
+                <select data-r="frequency" aria-label="提醒频率">
+                  <option value="daily">每天</option>
+                  <option value="weekly">每周</option>
+                  <option value="once">仅一次</option>
+                </select>
+                <input type="time" data-r="time" value="09:00" aria-label="提醒时间">
+                <button type="button" class="btn ghost sm" data-r="remove">删除</button>
+              </div>
+              <div class="reminder-line2">
+                <label class="tiny" data-r-wrap="weekday">周几
+                  <select data-r="weekday">
+                    <option value="1">周一</option><option value="2">周二</option><option value="3">周三</option>
+                    <option value="4">周四</option><option value="5">周五</option><option value="6">周六</option><option value="7">周日</option>
+                  </select></label>
+                <label class="tiny" data-r-wrap="date">日期 <input type="date" data-r="date"></label>
+                <label class="tiny">范围
+                  <select data-r="project_id"><option value="0">全部项目</option></select></label>
+                <label class="tiny">收件邮箱 <input type="email" data-r="email" placeholder="留空=账号邮箱"></label>
+              </div>
+              <div class="reminder-line2">
+                <span class="tiny faint">内容</span>
+                <label class="tiny"><input type="checkbox" data-r="include" value="running" checked style="width:auto"> 进行中</label>
+                <label class="tiny"><input type="checkbox" data-r="include" value="finished" checked style="width:auto"> 最近完成</label>
+                <label class="tiny"><input type="checkbox" data-r="include" value="failed" checked style="width:auto"> 最近失败</label>
+              </div>
+            </div>
+          </template>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px">
+            <button class="btn sm" id="btn-reminder-add">+ 新增提醒</button>
+            <button class="btn primary sm" id="btn-reminder-save">保存提醒</button>
+            <button class="btn sm" id="btn-reminder-test">立即发送测试</button>
+            <span class="tiny faint">测试发到第一条启用提醒当前表单的邮箱；定时发送用保存后的设置</span>
+            <span class="tiny" id="reminder-result"></span>
           </div>
         </div>
       </div>
@@ -500,6 +585,39 @@
       </div>
     </section>
 
+    <section class="card work-card" data-work-card="data">
+      <div class="sec-head">
+        <div class="sec-title">数据与迁移</div>
+        <span class="badge idle">管理员</span>
+        <button class="work-toggle" data-work-toggle="data" aria-expanded="false">查看 →</button>
+      </div>
+      <div class="work-preview">
+        <span class="preview-tag">DATA</span>
+        {{ data_root_info.data_dir }}
+      </div>
+      <div class="work-body" data-work-body="data" style="display:none">
+        <div class="card-pad">
+          <div class="hint" style="margin:0 0 12px">
+            数据根来源：<code>{{ data_root_info.source }}</code>。搬家时整根打包，账号、配置、实验记录、产物与密钥都在包里。
+          </div>
+          <div id="data-usage" class="data-usage">加载中…</div>
+          <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:14px 0">
+            <button class="btn primary sm" id="btn-data-pack">打包导出</button>
+            <label class="tiny"><input type="checkbox" id="data-pack-workspace" checked> 含工作区</label>
+            <label class="tiny"><input type="checkbox" id="data-pack-secret" checked> 含密钥</label>
+            <span class="tiny" id="data-pack-result"></span>
+          </div>
+          <div class="hint" style="margin:0 0 6px">迁移快照与备份（迁移前自动生成，快照保留最近 3 份）</div>
+          <div id="data-snapshots" class="data-list"></div>
+          <div style="display:flex;gap:10px;align-items:center;margin-top:14px">
+            <button class="btn sm" id="btn-data-doctor">体检</button>
+            <span class="tiny" id="data-doctor-result"></span>
+          </div>
+          <div id="data-doctor-list" class="data-list"></div>
+        </div>
+      </div>
+    </section>
+
     <section class="card work-card" data-work-card="mail">
       <div class="sec-head">
         <div class="sec-title">邮件服务</div>
@@ -550,5 +668,10 @@
 {% endblock %}
 
 {% block scripts %}
+<script>
+  window.__REMINDERS__ = {{ reminders|tojson }};
+  window.__REMINDER_PROJECTS__ = {{ reminder_projects|tojson }};
+  window.__MAIL_READY__ = {{ 'true' if mail_ready else 'false' }};
+</script>
 <script src="{{ asset('js/settings.js') }}"></script>
 {% endblock %}

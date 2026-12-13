@@ -147,6 +147,18 @@ def attach(experiment_id, runs=None, uid=None):
             row = db.q1("SELECT user_id FROM experiments WHERE id=?", (int(experiment_id),))
             uid = (row or {}).get("user_id")
         runs = db.list_runs(experiment_id, uid=uid)
+    # E4：假设没写方向时，用指标字典里登记的方向；未登记仍按原来的 higher 处理
+    try:
+        from core.analysis import metric_defs
+        exp = db.get_experiment(int(experiment_id)) or {}
+        pid = exp.get("project_id") or 0
+        for h in hyps:
+            if not (h.get("direction") or "").strip() and h.get("metric"):
+                h["direction"] = metric_defs.direction(
+                    pid, h["metric"], experiment_id=int(experiment_id),
+                    default="higher")
+    except Exception:
+        pass
     items = [evaluate(h, runs) for h in hyps]
     counts = {"total": len(items), "supported": 0,
               "rejected": 0, "inconclusive": 0, "pending": 0, "suggested": 0}

@@ -50,5 +50,39 @@
   },
   "repro": {
     "max_bytes": 20971520
+  },
+  "reminders": {
+    "enabled": true,
+    "poll_seconds": 30,
+    "grace_minutes": 180,
+    "max_items": 10
+  },
+  "cloud_docs": {
+    "feishu": {
+      "enabled": false,
+      "app_id": "",
+      "app_secret": "",
+      "folder_token": ""
+    },
+    "tencent": {
+      "enabled": false,
+      "client_id": "",
+      "access_token": "",
+      "open_id": "",
+      "folder_id": ""
+    },
+    "wecom": {
+      "enabled": false,
+      "corp_id": "",
+      "corp_secret": "",
+      "doc_type": 3
+    },
+    "dingtalk": {
+      "enabled": false,
+      "app_key": "",
+      "app_secret": "",
+      "workspace_id": "",
+      "operator_id": ""
+    }
   }
 }

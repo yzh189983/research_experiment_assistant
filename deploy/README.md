@@ -62,6 +62,8 @@ macOS 上服务只在本地监听 `127.0.0.1:7788`；要对外访问，前面加
 | `REKIT_EXPECT_WORKER` | 空 | `1` 时执行器心跳超时 → `/healthz` 503（反代报警用） |
 | `REKIT_GUNICORN_WORKERS` / `_THREADS` | `4` / `8` | gunicorn 并发度（SSE 长连接占线程，别把 threads 调太小） |
 | `REKIT_MAX_ACTIVE_RUNS` | `2` | worker 同时跑几个 run |
+| `REKIT_MAX_PROJECT_RUNS` | `1` | 队列里同一项目同时最多几个 run；`0` 表示不做项目公平限制 |
+| `REKIT_QUEUE_PATROL_SEC` | `10` | 运行队列巡检间隔（按优先级取队首、检查时间窗） |
 | `REKIT_LEASE_PATROL_SEC` | `5` | 租约巡检间隔（租约 15s、续约 5s） |
 | `REKIT_LOG_FORMAT` | 文本 | `json` 输出结构化日志 |
 | `REKIT_LOG_LEVEL` | `INFO` | 日志级别 |

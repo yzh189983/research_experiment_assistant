@@ -51,7 +51,7 @@ class TestGuardRules(unittest.TestCase):
     def test_plan_heal_mapping(self):
         self.assertEqual(guard.plan_heal({"signature": "CUDA OOM"})["action"], "reallocate")
         self.assertEqual(guard.plan_heal({"signature": "timeout"})["action"], "retry")
-        self.assertEqual(guard.plan_heal({"signature": "SyntaxError"})["action"], "notify")
+        self.assertEqual(guard.plan_heal({"signature": "SyntaxError"})["action"], "repair")
         self.assertEqual(guard.plan_heal({})["action"], "notify")
 
 

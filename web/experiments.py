@@ -14,7 +14,9 @@ import config
 from core import auth, bus, crypto, db, gitlineage, stats as stats_mod, workspace
 from core.experiment_templates import BUILTIN_TEMPLATES, builtin_by_id, render_obj, render_text
 from core.experiment_templates import clean_params as tpl_clean_params
+from core.execution import remote_paths
 from core.infra import baseline_files
+from core.integration import download_check
 from web.constants import STATUS_MAP as _STATUS_MAP
 from web.deps import (
     _compare_ids,
@@ -31,7 +33,7 @@ from web.deps import (
     own_host_or_404_safe,
     own_project_or_404,
 )
-from web.jobs import _job_code, _job_plan
+from web.jobs import _job_code, _job_plan, _job_repair
 
 # 页面路由与 API 共用同一份模板清单
 EXPERIMENT_TEMPLATES = BUILTIN_TEMPLATES
@@ -127,8 +129,15 @@ def api_create_exp():
                 exec_target, default_host_id = "local", 0
     else:
         default_host_id = 0
+    # 数据/模型下载来源与代码在服务器上的父目录：创建时先定，之后可改
+    dl_source = download_check.normalize_source(d.get("download_source"))
+    try:
+        remote_subdir = remote_paths.clean_subdir(d.get("remote_subdir"))
+    except remote_paths.PathError as e:
+        return jsonify({"error": str(e)}), 400
     eid = db.create_experiment(title, innovation, template_id=tid, project_id=pid,
-                              exec_target=exec_target, default_host_id=default_host_id)
+                              exec_target=exec_target, default_host_id=default_host_id,
+                              download_source=dl_source, remote_subdir=remote_subdir)
     if not eid:
         return jsonify({"error": "当前项目角色无权创建实验"}), 403
     src_plan, src_code, src_criteria = _template_payloads(tpl, builtin, tpl_params)
@@ -197,6 +206,11 @@ def api_batch_exp():
                 return jsonify({"error": "选择的服务器不存在或不属于你"}), 400
             if db.is_local_host(h):
                 b_exec_target, b_default_host = "local", 0
+    b_dl_source = download_check.normalize_source(d.get("download_source"))
+    try:
+        b_remote_subdir = remote_paths.clean_subdir(d.get("remote_subdir"))
+    except remote_paths.PathError as e:
+        return jsonify({"error": str(e)}), 400
     prefix = (d.get("title_prefix")
               or (template["name"] if template else ((tpl_row or {}).get("name") or "批量实验"))).strip()
     # F21：模板占位符先由「填参数」小表单给默认值；参数矩阵里同名的键按组覆盖
@@ -209,7 +223,8 @@ def api_batch_exp():
             params, ensure_ascii=False, sort_keys=True)
         eid = db.create_experiment(
             render_text(f"{prefix} #{idx}", merged), text, template_id=tid, project_id=pid,
-            exec_target=b_exec_target, default_host_id=b_default_host)
+            exec_target=b_exec_target, default_host_id=b_default_host,
+            download_source=b_dl_source, remote_subdir=b_remote_subdir)
         src_plan, src_code, src_criteria = _template_payloads(tpl_row, template, merged)
         try:
             tpl_plan = json.loads(src_plan) if src_plan else {}
@@ -337,11 +352,15 @@ def api_exp_roi(eid):
 def api_exp_sensitivity(eid):
     """N4：参数敏感性（探索性相关）与下一轮建议网格；只读，不写库。"""
     own_exp_or_404(eid, "read")
-    from core.analysis import sensitivity
+    from core.analysis import metric_defs, sensitivity
+    metric = str(request.args.get("metric") or "")
+    direction = str(request.args.get("direction") or "")
+    if not direction and metric:
+        direction = metric_defs.direction_for_experiment(eid, metric, default="higher")
     return jsonify(sensitivity.build(
         eid,
-        metric=str(request.args.get("metric") or ""),
-        direction=str(request.args.get("direction") or "higher"),
+        metric=metric,
+        direction=direction or "higher",
         uid=g._auth_user["id"],
     ))
 
@@ -449,7 +468,21 @@ def api_list_exp():
     for r in rows:
         cls, label = _STATUS_MAP.get(r.get("status"), ("idle", r.get("status") or "未知"))
         r["status_cls"], r["status_label"] = cls, label
+    # R1：?with_total=1 时多返回总数与项目组头计数；默认仍返回数组，避免旧调用方回归
+    if request.args.get("with_total") in ("1", "true", "yes"):
+        summary = db.experiment_home_summary(
+            search=q, tags=tags, status=status, archived=archived,
+            project_id=project_id, include_archived_projects=inc_arch_project)
+        return jsonify({"items": rows, "total": summary["total"],
+                        "groups": summary["groups"]})
     return jsonify(rows)
+
+
+@bp.get("/api/experiments/<int:eid>/ai-outputs")
+def api_exp_ai_outputs(eid):
+    """R8：实验页「AI 可信」面板懒加载，不再把 80 条输出内联进首屏。"""
+    own_exp_or_404(eid, "read")
+    return jsonify(db.list_ai_outputs(experiment_id=eid, uid=g._auth_user["id"], limit=80))
 
 
 @bp.post("/api/experiments/<int:eid>/project")
@@ -694,6 +727,7 @@ def api_get_exp(eid):
     out["audits"] = db.list_audits(eid, 100)
     out["ai_outputs"] = db.list_ai_outputs(experiment_id=eid, uid=g._auth_user["id"], limit=80)
     out["usage"] = db.usage_summary(eid)
+    out["placement"] = remote_paths.placement(exp, latest)
     # 最近事件，供命令行判断任务是否失败
     evs = db.events_after(eid, 0, 500)[-25:]
     out["events"] = [{"kind": e["kind"], "level": e["level"],
@@ -748,8 +782,21 @@ def api_baseline_clear(eid):
 def api_plan(eid):
     own_exp_or_404(eid, "write")
     d = request.get_json(force=True) if request.data else {}
-    bg(eid, "plan", _job_plan, d.get("feedback"))
+    # code_error：上一次生成代码失败的原因。带上它就让方案针对缺失项补全，
+    # 而不是重新猜一个题目（前端「按报错补全方案」按钮走这条）。
+    code_error = str(d.get("code_error") or "").strip()[:1500]
+    bg(eid, "plan", _job_plan, d.get("feedback"), code_error or None)
     return jsonify({"ok": True, "job": "plan"})
+
+
+@bp.get("/api/experiments/<int:eid>/last-error")
+def api_last_error(eid):
+    """最近一次后台任务失败信息，页面刷新后用来恢复「按报错重做」入口。"""
+    own_exp_or_404(eid, "read")
+    kind = (request.args.get("kind") or "code").strip()
+    row = db.last_job_error(eid, kind) or {}
+    return jsonify({"ok": True, "kind": kind,
+                    "error": row.get("error", ""), "at": row.get("at")})
 
 
 @bp.post("/api/experiments/<int:eid>/code")
@@ -794,6 +841,82 @@ def api_save_file(eid):
                  {"path": path, "before": before[:300], "after": after[:300],
                   "bytes_before": len(before), "bytes_after": len(after)},
                  decision="已保存")
+    return jsonify({"ok": True})
+
+
+@bp.post("/api/experiments/<int:eid>/placement")
+def api_exp_placement(eid):
+    """改「代码放服务器哪个目录」与「数据/模型走哪个下载源」。
+
+    只影响后续运行：已经跑过的 run 保留原 remote_dir，不会把历史代码搬走。
+    """
+    exp = own_exp_or_404(eid, "write")
+    d = request.get_json(force=True) or {}
+    fields, changed = {}, {}
+    if "remote_subdir" in d:
+        try:
+            fields["remote_subdir"] = remote_paths.clean_subdir(d.get("remote_subdir"))
+        except remote_paths.PathError as e:
+            return jsonify({"error": str(e)}), 400
+        changed["remote_subdir"] = fields["remote_subdir"]
+    if "download_source" in d:
+        fields["download_source"] = download_check.normalize_source(d.get("download_source"))
+        changed["download_source"] = fields["download_source"]
+    if not fields:
+        return jsonify({"error": "没有可更新的内容"}), 400
+    db.update_experiment(eid, **fields)
+    db.add_audit(eid, "experiment", "更新运行位置与下载源", changed, decision="已保存")
+    db.add_event(eid, None, "运行位置 / 下载源已更新", kind="stage")
+    latest = db.latest_run(eid)
+    return jsonify({"ok": True, "placement": remote_paths.placement(
+        db.get_experiment(eid) or exp, latest)})
+
+
+@bp.post("/api/experiments/<int:eid>/repair")
+def api_exp_repair(eid):
+    """按某次失败运行的真实报错，让 AI 修代码；默认修完直接重跑。"""
+    own_exp_or_404(eid, "write")
+    d = request.get_json(silent=True) or {}
+    try:
+        rid = int(d.get("run_id") or 0)
+    except (TypeError, ValueError):
+        rid = 0
+    if not rid:
+        row = db.q1("""SELECT id FROM runs WHERE experiment_id=?
+                       AND status IN ('failed','lost','stopped')
+                       ORDER BY id DESC LIMIT 1""", (eid,))
+        rid = int(row["id"]) if row else 0
+    if not rid:
+        return jsonify({"error": "还没有失败的运行，不需要修复"}), 400
+    run = db.get_run(rid)
+    if not run or int(run.get("experiment_id") or 0) != eid:
+        return jsonify({"error": "运行记录不存在"}), 404
+    if str(run.get("status") or "") not in ("failed", "lost", "stopped"):
+        return jsonify({"error": "这次运行没有失败，不需要修复"}), 400
+    bg(eid, "repair", _job_repair, rid, bool(d.get("rerun", True)))
+    return jsonify({"ok": True, "job": "repair", "run_id": rid})
+
+
+@bp.get("/api/experiment-drafts")
+def api_draft_get():
+    """读当前用户创建到一半的草稿（一人一份）。"""
+    draft = db.get_experiment_draft()
+    return jsonify({"draft": draft})
+
+
+@bp.post("/api/experiment-drafts")
+def api_draft_save():
+    d = request.get_json(force=True) or {}
+    if len(str(d.get("innovation") or "").strip()) < 1 and not str(d.get("title") or "").strip():
+        return jsonify({"error": "草稿还是空的，至少写一句想法或标题"}), 400
+    did = db.save_experiment_draft(d)
+    return jsonify({"ok": True, "id": did,
+                    "draft": db.get_experiment_draft()})
+
+
+@bp.delete("/api/experiment-drafts")
+def api_draft_delete():
+    db.delete_experiment_draft()
     return jsonify({"ok": True})
 
 
