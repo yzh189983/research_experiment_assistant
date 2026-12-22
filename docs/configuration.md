@@ -1,6 +1,6 @@
 # Configuration (model endpoints · accounts · data storage)
 
-Three unrelated settings that all live on the Settings page or in `data/config.json`, collected here for convenience: model endpoint URLs, accounts and password reset, and the data storage backend. Deployment and access (ports, reverse proxy, certificates) are covered in [deployment.md](deployment.md).
+Several unrelated settings that all live on the Settings page or in `data/config.json`, collected here for convenience: model endpoint URLs, accounts and password reset, data storage, execution targets, notifications, compute/energy, cloud-doc export and scheduled reminders. Deployment and access (ports, reverse proxy, certificates) are covered in [deployment.md](deployment.md).
 
 > 中文版：[配置与运维.md](配置与运维.md)
 
@@ -152,7 +152,7 @@ Every experiment has an execution target; both paths share the same deploy / log
 
 ### SSH host
 
-- Add a host on the Servers page (address / port / auth / interpreter / workdir), then click "Test connection". See [deployment.md](deployment.md).
+- Add a host on the Servers page (address / port / auth / interpreter / workdir): the ▾ button next to the workdir tests the connection with the username / password or key currently in the form and lists remote directories; pick a directory or "choose current directory" to fill it in, or type the path manually. Click "Test connection" on the card afterwards to confirm the environment. See [deployment.md](deployment.md).
 - Each run records the git commit, `pip freeze` and `nvidia-smi` for reproducibility and artifact traceability.
 
 ### Choosing and switching
@@ -163,3 +163,71 @@ Every experiment has an execution target; both paths share the same deploy / log
 | Real GPU training | Pick an SSH host at creation; existing experiments can switch for one run via the badge at the top of the page |
 | Parameter grid on one experiment | The grid batch follows the experiment's target; no host picker for local experiments |
 | Change the default target | Switch via the badge and save, or recreate; stored as `experiments.exec_target` / `default_host_id` (migration v16; existing rows keep their SSH host) |
+
+---
+
+## 5. Compute & energy (electricity emission factor)
+
+Settings entry: **Settings → Compute & energy**. There is one field: **electricity emission factor (kgCO₂e/kWh)**.
+
+- Leave it empty to show GPU energy (kWh) only, without converting to carbon; `0` is treated as unset. Valid range is 0–1000; invalid values are rejected.
+- Stored per account in `data/users/<uid>/config.json` under `energy.emission_factor`, falling back to the global default in `data/config.json` (default `null`).
+- Only when an emission factor is set do experiment reports, the print page and the project stage report include carbon (kgCO₂e) in the "Compute & energy" section. The factor's source and value are the user's responsibility; no regional grid factor is built in.
+- Energy only covers GPU power samples of runs created by this app: adjacent power samples are integrated with the trapezoidal rule; when raw samples are compacted into `gpu_samples_daily` after 7 days, `energy_wh` is preserved. Missing samples show "—", never fabricated data, and CPU / storage / network / cooling are excluded.
+- A GPU driver that does not expose `power.draw` / `power.limit` falls back to the original util / memory query automatically; if power is estimated from util × power_limit it is explicitly labelled "estimated".
+
+---
+
+## 6. Notifications & literature radar
+
+Settings entry: **Settings → Notification alerts**. Global Webhook and per-user subscriptions are separate:
+
+- **Global Webhook**: enabled flag, URL (compatible with WeCom / DingTalk bots), event list (comma-separated; default `finished,failed,criteria_failed,regression`) and quiet hours (e.g. `22:00-08:00`). Configuration is per account; a failed send never affects the experiment.
+- **Literature radar new papers**: by default only an in-app notification is sent (bell), and papers are never auto-saved. To also send a Webhook, enable it and add `litwatch` to the event list; email requires opting in explicitly in the personal settings. Radar subscriptions are created / closed in the "Literature" tab of a project (at most 10 per project, at most 10 items pushed per run).
+- **Personal subscriptions (run events)**: choose finished / failed / guard-triggered or auto-remediated runs, optionally with email, plus an optional personal Webhook (empty falls back to the global URL). A given run is notified once.
+- **Mail channel**: SMTP is configured in "Settings → Mail" (see section 2 above); when mail is disabled, reminders and subscriptions do not send email.
+- **Run guardrails**: not configured here. They live on each experiment as run limits (`guard_json.limits`: `max_runtime_sec` / `max_cost` / `max_deadline`), set in the experiment page's "Cost & usage · Reproduction" guard section, off by default. See the J6 section of the [User guide](使用指南.html).
+
+---
+
+## 7. Cloud-doc export (Feishu / Tencent Docs / WeCom / DingTalk)
+
+Settings entry: **Settings → Cloud docs export**. Each platform is independent; configure one to enable it. Credentials are encrypted per account under `cloud_docs` in `data/users/<uid>/config.json`, shown only as a mask, and saving with a masked value keeps the original secret.
+
+| Platform | Required fields | Platform-side setup |
+|---|---|---|
+| Feishu | App ID, App Secret, target folder token | Create a custom app; grant `drive:drive` (or `docs:document.media:upload`); create a version and get admin approval. The folder token is the `fld...` id in the folder URL |
+| Tencent Docs | Client ID, Access Token, Open ID, folder ID (optional) | Create an app and obtain OAuth tokens; tokens expire after 30 days |
+| WeCom | Corp ID, app Secret | Create a self-built app with document permission; doc type 3=document, 4=spreadsheet |
+| DingTalk | AppKey, AppSecret, knowledge-base ID, operator userId | Create an internal app with knowledge-base / document permission |
+
+Notes:
+
+- Saving only checks that fields are filled; "Test credentials" calls each platform's auth API for real. Tencent Docs tokens are issued by Tencent, so the test only checks fields.
+- Feishu errors such as `91204` (no folder permission) or `99991672` (missing app permission) usually mean the app needs permission AND a newly published version; the UI translates them into actionable Chinese guidance.
+- The folder must be visible to the app; add the app as a group bot and share the folder with that group as editable, then copy the `fld...` token. See [配置与运维.md](配置与运维.md) for the full step-by-step Chinese guide.
+- Reports over 60,000 characters are truncated in cloud docs with a note; export Markdown from the experiment page for the full text.
+- To override a platform API base, set `cloud_docs.<provider>.api_base` in `data/config.json`; normally not needed.
+
+---
+
+## 8. Scheduled email reminders
+
+Settings entry: **Settings → Scheduled email reminders**. Up to 10 reminders per account:
+
+| Field | Meaning |
+|---|---|
+| Frequency | Daily / weekly (pick weekday) / once (pick date) |
+| Time | Server local time, `HH:MM` |
+| Scope | All projects or specific projects |
+| Recipient | Empty = the account email |
+| Content | Running / finished in last 24h / failed in last 24h, multi-select |
+
+Behaviour:
+
+- A background thread polls every 30 seconds (`reminders.poll_seconds`); a due reminder is still sent up to 3 hours late, then skipped so a restart never floods old reminders.
+- One trigger sends one email; after a successful send `last_sent_at` is recorded; a "once" reminder disables itself.
+- The email includes elapsed time of running experiments, recently finished / failed times and direct links to each experiment.
+- Depends on SMTP in **Settings → Mail**; when mail is disabled, reminders are not sent and the page shows a notice.
+- "Send test now" sends to the recipient in the current form; scheduled delivery still uses the saved settings.
+- Reminders live in `users.profile_json.reminders`; no new table, and accounts are isolated.

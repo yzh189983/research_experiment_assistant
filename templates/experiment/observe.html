@@ -10,7 +10,10 @@
       <h1 data-i18n-raw>{{ exp.title }}</h1>
       <p class="page-sub">由 {{ owner }} 分享的实验快照。{% if share %}该链接{% if share.expires_at %}于 {{ share.expires_at | timestamp }} 到期{% endif %}{% if share.max_views %} · 最多 {{ share.max_views }} 次访问（已用 {{ share.views }}）{% endif %}{% if share.redact %} · 已脱敏{% endif %}。{% else %}链接带签名，默认 7 天有效。{% endif %}本页不提供 shell 或写操作。</p>
     </div>
-    <span class="badge idle"><i class="dot"></i>只读快照</span>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      {% if pwd_ok %}<a class="btn sm" href="/observe/{{ token }}/present{% if request.args.get('p') %}?p={{ request.args.get('p') }}{% endif %}">组会汇报</a>{% endif %}
+      <span class="badge idle"><i class="dot"></i>只读快照</span>
+    </div>
   </div>
 
   {% if not pwd_ok %}

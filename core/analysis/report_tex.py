@@ -249,6 +249,86 @@ def latex(r, style="neurips", figures=None, main_table=False):
     if main_table:
         out += ["\\section{主结果表}", "\\input{tables/tab_main.tex}", ""]
 
+    reps = r.get("replication") or []
+    if reps:
+        out += ["\\section{重复与不确定性}"]
+        for item in reps:
+            out.append("重复组 #%s：n=%s（跑完 %s），seed 策略 %s。\\" % (
+                item.get("batch_id"), item.get("n"), item.get("finished_n"),
+                tex_escape(str(item.get("seed_policy") or ""))))
+            for name, st in (item.get("metrics") or {}).items():
+                ci = st.get("ci95")
+                ci_txt = ("，95\\%% CI [%s, %s]" % (ci[0], ci[1])) if ci else "，样本不足不给区间"
+                out.append("%s：均值 %s $\\pm$ %s%s\\" % (
+                    tex_escape(str(name)), st.get("mean"), st.get("std"), ci_txt))
+            out.append("{\\small %s}\\" % tex_escape(item.get("note") or ""))
+        out.append("")
+
+    # J3：消融表
+    abl = r.get("ablation") or []
+    if abl:
+        out += ["\\section{消融表}"]
+        for t in abl:
+            rows = []
+            for row in (t.get("rows") or []):
+                n = int(row.get("n") or 0)
+                val = ("%s $\\pm$ %s (n=%d)" % (row.get("mean"), row.get("std"), n)
+                       if n > 1 else ("%s (n=1)" % row.get("mean") if n else "--"))
+                if row.get("role") == "base":
+                    delta = "0 (baseline)"
+                elif not t.get("has_base"):
+                    delta = "no baseline"
+                elif row.get("delta") is None:
+                    delta = "--"
+                else:
+                    delta = "%+.6g" % float(row.get("delta"))
+                    if row.get("within_noise") is not None:
+                        delta += (" (within seed noise)" if row.get("within_noise")
+                                  else " (beyond seed noise)")
+                ci = row.get("ci95")
+                ci_txt = ("[%s, %s]" % (ci[0], ci[1])
+                          if isinstance(ci, (list, tuple)) else "n<3")
+                out.append("")
+                out.append(_tex_table(
+                    ["Variant", "Primary metric", "Delta", "95% CI", "Status"],
+                    [[row.get("variant"), val, delta, ci_txt,
+                      row.get("status_label") or row.get("status")]],
+                    "Ablation batch #%s (metric %s)" % (
+                        t.get("batch_id"), t.get("metric") or "--")))
+            out.append("{\\small %s}\\" % tex_escape(t.get("note") or ""))
+        out.append("")
+
+    # J2：错误分析（勾选附到报告时）
+    for it in (r.get("error_analysis") or []):
+        out += ["\\section{错误分析}",
+                "review #%s，来源 run %s。%s。" % (
+                    it.get("id"), ("#%s" % it["run_id"]) if it.get("run_id") else "--",
+                    tex_escape(it.get("sampling_rule") or ""))]
+        dist = (it.get("stats") or {}).get("tag_counts") or []
+        if dist:
+            out.append(_tex_table(
+                ["错误类型", "条数"], [[d["tag"], d["n"]] for d in dist],
+                "错误类型分布（review #%s）" % it.get("id")))
+        out.append("")
+
+    # J5：算力与能耗
+    en = r.get("energy") or {}
+    if en.get("runs"):
+        out += ["\\section{算力与能耗}"]
+        kwh = en.get("kwh") or 0
+        ktxt = ("%s kWh（%s）" % (kwh, en.get("primary_basis") or "--")
+                if kwh > 0 else "--（无功耗采样）")
+        out.append("GPU %s GPU·小时，能耗 %s，成本 %s。" % (
+            en.get("gpu_hours", 0), tex_escape(ktxt), en.get("cost", 0)))
+        if en.get("carbon_kg") is not None:
+            out.append("碳排约 %s kgCO2e（按 %s kgCO2e/kWh；因子来源由用户负责）。" % (
+                en.get("carbon_kg"), en.get("factor")))
+        else:
+            out.append("未配置电力排放因子，只显示 kWh。")
+        out.append("{\\small %s。外部导入 run 标「无采样」，缺功耗字段显示「—」。}\\" %
+                   tex_escape(en.get("boundary") or "仅 GPU 功耗采样"))
+        out.append("")
+
     out += ["\\section{数据与代码版本}",
             "代码快照 commit：%s\\\\" % tex_escape(r.get("code_sha") or "未记录")]
     ds = [d for d in (r.get("datasets") or []) if isinstance(d, dict)]

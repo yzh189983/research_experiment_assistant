@@ -49,6 +49,7 @@ BROADCAST_EVENTS = {
     "gpu_reservation_remind": "预约即将开始",   # F13：到点前 10 分钟提醒
     "gpu_reservation_started": "预约已自动启动",  # F13：到点自动起跑
     "gpu_reservation_noshow": "预约爽约",       # F13：超时未启动
+    "run_guard": "运行上限触发",                 # J6：超时 / 超支 / 最晚跑完自动停止
 }
 
 # 54.4 本地数据集目录：只收官方来源，未核实许可一律标注需人工确认

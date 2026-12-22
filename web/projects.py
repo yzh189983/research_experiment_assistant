@@ -792,6 +792,46 @@ def api_project_dataset_check_settings(pid):
 
 
 
+@bp.get("/api/projects/<int:pid>/run-settings")
+def api_project_run_settings(pid):
+    """第二十版：项目级运行开关（H3 必须试跑 / H4 ETA 提醒）。"""
+    own_project_or_404(pid, "read")
+    row = db.q1("SELECT COALESCE(require_smoke,0) AS require_smoke, "
+                "COALESCE(eta_alerts,1) AS eta_alerts FROM projects WHERE id=?",
+                (int(pid),)) or {}
+    return jsonify({"require_smoke": bool(row.get("require_smoke")),
+                    "eta_alerts": bool(row.get("eta_alerts", 1))})
+
+
+@bp.put("/api/projects/<int:pid>/run-settings")
+def api_project_run_settings_set(pid):
+    own_project_or_404(pid, "write")
+    d = request.get_json(force=True) or {}
+    fields, args = [], []
+    if "require_smoke" in d:
+        fields.append("require_smoke=?")
+        args.append(1 if d.get("require_smoke") else 0)
+    if "eta_alerts" in d:
+        fields.append("eta_alerts=?")
+        args.append(1 if d.get("eta_alerts") else 0)
+    if not fields:
+        return jsonify({"error": "没有要修改的开关"}), 400
+    args.append(int(pid))
+    db.ex("UPDATE projects SET %s WHERE id=?" % ", ".join(fields), tuple(args))
+    db.add_audit(0, "run", "项目运行开关",
+                 {k: bool(d.get(k)) for k in ("require_smoke", "eta_alerts")
+                  if k in d}, uid=g._auth_user["id"], project_id=pid)
+    return api_project_run_settings(pid)
+
+
+@bp.get("/api/projects/<int:pid>/eta-summary")
+def api_project_eta_summary(pid):
+    """H4：项目按月看「ETA 准不准」，只做参考，不参与自动决策。"""
+    own_project_or_404(pid, "read")
+    from core.analysis import eta as eta_mod
+    return jsonify(eta_mod.project_summary(pid, month=request.args.get("month")))
+
+
 # ---- 第十九版 G5：项目级阶段报告 ----
 
 def _report_range(args):

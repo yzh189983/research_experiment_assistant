@@ -9,12 +9,21 @@ SSH 机器用已保存的凭据连上去跑 `nvidia-smi`。
 """
 from core.execution import backend, ssh_runner
 
-# 一张卡输出一行：index, name, total MiB, used MiB, util %, driver
+# 一张卡输出一行：index, name, total MiB, used MiB, util %, driver[, power.draw, power.limit]
+# J5：优先带功耗查询；旧驱动不支持 power 字段时自动回退到原查询，不报错。
+_POWER_QUERY = (
+    "nvidia-smi --query-gpu=index,name,memory.total,memory.used,"
+    "utilization.gpu,driver_version,power.draw,power.limit "
+    "--format=csv,noheader,nounits 2>/dev/null"
+)
+_BASE_QUERY = (
+    "nvidia-smi --query-gpu=index,name,memory.total,memory.used,"
+    "utilization.gpu,driver_version --format=csv,noheader,nounits 2>&1"
+)
 QUERY = (
     "if command -v nvidia-smi >/dev/null 2>&1; then "
-    "nvidia-smi --query-gpu=index,name,memory.total,memory.used,"
-    "utilization.gpu,driver_version --format=csv,noheader,nounits 2>&1; "
-    "else echo __NO_GPU__; fi"
+    "(%s || %s); "
+    "else echo __NO_GPU__; fi" % (_POWER_QUERY, _BASE_QUERY)
 )
 
 NO_GPU = "__NO_GPU__"
@@ -47,6 +56,12 @@ def parse(output):
             util = float(parts[4])
         except (TypeError, ValueError):
             continue
+        def _opt(i):
+            try:
+                v = float(parts[i].strip())
+                return v if v == v else None
+            except (TypeError, ValueError, IndexError):
+                return None
         gpus.append({
             "index": index,
             "name": parts[1],
@@ -55,6 +70,8 @@ def parse(output):
             "memory_free_mb": max(0, int(total - used)),
             "util_percent": int(util),
             "driver": parts[5],
+            "power_w": _opt(6) if len(parts) >= 7 else None,
+            "power_limit_w": _opt(7) if len(parts) >= 8 else None,
         })
     if not gpus:
         low = text.lower()

@@ -344,14 +344,45 @@ ABLATION_CRITERIA = {
     "failure": [{"metric": "val/acc", "op": "<", "threshold": 0.65, "use": "last"}],
 }
 
-ABLATION_TRAIN = '''"""消融实验：逐项关闭模块，其余配置冻结。"""
+ABLATION_TRAIN = '''"""消融实验：一次 run 只跑一个变体，开关从 REKIT_PARAM_* / params.json 读取。"""
+import json
+import os
+
 import numpy as np
 
-USE_STANDARDIZE = True
-USE_CLASS_WEIGHT = True
-SEED = 42
-EPOCHS = 120
-LR = 0.1
+
+def _param(name, default):
+    """参数优先取 REKIT_PARAM_<NAME> 环境变量，其次 params.json（都不传保持默认）。"""
+    env = os.environ.get("REKIT_PARAM_" + name.upper())
+    if env is not None and str(env).strip() != "":
+        return env
+    try:
+        with open("params.json", "r", encoding="utf-8") as fh:
+            data = json.load(fh) or {}
+    except Exception:
+        data = {}
+    for key in (name, name.upper(), name.lower()):
+        if key in data and str(data[key]).strip() != "":
+            return data[key]
+    return default
+
+
+def _bool(value, default=True):
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on", "y", "t"):
+        return True
+    if text in ("0", "false", "no", "off", "n", "f"):
+        return False
+    return default
+
+
+USE_STANDARDIZE = _bool(_param("USE_STANDARDIZE", True))
+USE_CLASS_WEIGHT = _bool(_param("USE_CLASS_WEIGHT", True))
+SEED = int(float(_param("SEED", 42)))
+EPOCHS = int(float(_param("EPOCHS", 120)))
+LR = float(_param("LR", 0.1))
 
 
 def make_data(n=1600, d=16, seed=SEED):
@@ -385,22 +416,15 @@ def fit(Xtr, ytr, Xva, yva):
 
 
 def main():
-    global USE_STANDARDIZE, USE_CLASS_WEIGHT
     X, y = make_data()
     n = int(len(X) * 0.8)
     Xtr, ytr, Xva, yva = X[:n], y[:n], X[n:], y[n:]
-    groups = [
-        ("完整模型", True, True),
-        ("w/o 特征标准化", False, True),
-        ("w/o 类别加权", True, False),
-        ("w/o 两者", False, False),
-    ]
-    base = None
-    for name, std, cw in groups:
-        USE_STANDARDIZE, USE_CLASS_WEIGHT = std, cw
-        acc = fit(Xtr, ytr, Xva, yva)
-        base = base if base is not None else acc
-        print(f"{name}\\tval/acc={acc:.4f}\\tdelta={acc - base:+.4f}")
+    acc = fit(Xtr, ytr, Xva, yva)
+    label = ("standardize=%s class_weight=%s seed=%s"
+             % (USE_STANDARDIZE, USE_CLASS_WEIGHT, SEED))
+    print(f"{label}\tval/acc={acc:.4f}")
+    # 监控端按 @@METRIC 协议解析指标；一次 run 只报这一个变体的结果
+    print(f"@@METRIC name=val/acc value={acc:.4f} step=0")
 
 
 if __name__ == "__main__":
@@ -458,7 +482,12 @@ BUILTIN_TEMPLATES = [
         "code": _code("python3 ablation.py", [
             {"path": "ablation.py", "content": ABLATION_TRAIN},
             {"path": "README.md", "content": README.format(
-                title="消融实验", entry="python3 ablation.py")},
+                title="消融实验", entry="python3 ablation.py") + (
+                "\n## 消融批次参数\n\n本模板的 `ablation.py` 读取 "
+                "`REKIT_PARAM_USE_STANDARDIZE` / `REKIT_PARAM_USE_CLASS_WEIGHT` / "
+                "`REKIT_PARAM_SEED` 等参数（也支持 `params.json`），一次 run 只跑一个变体。\n"
+                "在实验页「批量运行」的消融面板里配置 `base` 与 `variants` 即可："
+                "每个变体独立 run、独立证据与成本。\n")},
         ]),
     },
 ]

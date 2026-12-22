@@ -41,8 +41,17 @@ def _get(url, params, timeout):
         raise RuntimeError(crypto.redact(str(e))[:200])
 
 
-def search_papers(query, limit=None, year_from=None, year_to=None):
-    """搜相关论文：[{title, authors, year, url, abstract, source, cited_by, venue, venue_tier}]。"""
+def search_papers(query, limit=None, year_from=None, year_to=None,
+                  authors=None, category=None):
+    """搜相关论文：[{title, authors, year, url, abstract, source, cited_by, venue, venue_tier}]。
+
+    J1：可选 authors（作者名过滤，取第一个作者名做检索）与 category（arXiv 分类，如 cs.CV）。
+    不传时行为与原来完全一致。
+    """
+    author_filter = str(authors or "").strip()
+    if author_filter:
+        # 允许 "A, B" / "A; B" 这类写法：取第一个作者名用于过滤
+        author_filter = re.split(r"[,;，；]", author_filter)[0].strip()
     cfg = _cfg()
     limit = int(limit or cfg["max_papers"])
     y0 = int(year_from or cfg["year_from"]) or 0
@@ -59,6 +68,8 @@ def search_papers(query, limit=None, year_from=None, year_to=None):
                 filters.append(f"from_publication_date:{y0}-01-01")
             if y1:
                 filters.append(f"to_publication_date:{y1}-12-31")
+            if author_filter:
+                filters.append(f"raw_author_name.search:{author_filter}")
             if filters:
                 params["filter"] = ",".join(filters)
             r = _get("https://api.openalex.org/works", params, cfg["timeout"])
@@ -84,8 +95,13 @@ def search_papers(query, limit=None, year_from=None, year_to=None):
             pass
     if len(out) < limit and "arxiv" in cfg["sources"]:
         try:
+            aq = f"all:{query}"
+            if author_filter:
+                aq += f" AND au:{author_filter}"
+            if category and str(category).strip():
+                aq += f" AND cat:{str(category).strip()}"
             r = _get("https://export.arxiv.org/api/query",
-                     {"search_query": f"all:{query}", "start": 0,
+                     {"search_query": aq, "start": 0,
                       "max_results": limit, "sortBy": "relevance"},
                      cfg["timeout"])
             root = ET.fromstring(r.content)

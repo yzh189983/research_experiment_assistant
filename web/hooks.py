@@ -206,6 +206,11 @@ def status_badge(st):
     return f'<span class="badge {cls}"><i class="dot"></i>{label}</span>'
 
 
+def status_label(st):
+    """F1：只取状态文案（不含徽章 HTML），首页卡片最近运行一行用。"""
+    return _STATUS_MAP.get(st, ("idle", st or "未知"))[1]
+
+
 def _inject_user():
     u = getattr(g, "_auth_user", None)
     avatar_url = ""
@@ -226,6 +231,14 @@ def _inject_user():
             "csrf_token": _csrf_token(),
             "asset": _asset_url,
             "active": getattr(g, "active_page", "")}
+
+
+def _too_large(e):
+    """J2：超过全局上传上限时返回可读 JSON（API）或普通文本，而不是默认 HTML 错误页。"""
+    msg = "上传内容超过大小上限（单个预测文件最多 32MB；模型文稿等其它上传上限 12MB）"
+    if request.path.startswith("/api/"):
+        return jsonify({"error": msg}), 413
+    return msg, 413
 
 
 def _ts_filter(value):
@@ -328,7 +341,9 @@ def register(app):
     app.errorhandler(Exception)(_unhandled_error)
     app.errorhandler(404)(_not_found)
     app.errorhandler(403)(_forbidden)
+    app.errorhandler(413)(_too_large)
     app.context_processor(_inject_user)
     app.template_filter("timestamp")(_ts_filter)
     app.template_filter("dataset_name")(_ds_filter)
     app.jinja_env.globals["statusBadge"] = status_badge
+    app.jinja_env.globals["statusLabel"] = status_label

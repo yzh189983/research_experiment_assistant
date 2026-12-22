@@ -1,12 +1,16 @@
 """服务器目录浏览：给「代码放哪个文件夹」提供可视化选择。
 
-只为拿「父目录」服务：用户在弹窗里逐级进入目标目录，点「选择此目录」，
-最终存下的仍然是 ``experiments.remote_subdir``。不在这里创建 run、不写业务表。
+两处使用：
+- /api/browse：已保存的主机（本机或 SSH），给「代码放哪个文件夹」弹窗逐级选择；
+- /api/hosts/probe：服务器页添加/编辑表单里的工作目录下拉框——用表单里
+  尚未保存的连接参数新开一条连接，自动测试凭据并列出候选目录。
+
+只为拿「父目录 / 工作目录」服务，不在这里创建 run、不写业务表。
 
 安全边界
 --------
-- 只能浏览当前用户自己的主机（路由层用 own_host_or_404 校验）；
-- 只返回目录，不返回文件内容；
+- 已保存主机只能浏览当前用户自己的（路由层用 own_host_or_404 校验）；
+- 表单探测只返回目录，不返回文件内容，也不落库；
 - 新建文件夹只允许单层、不能带 ``/`` 或 ``..``。
 """
 import os
@@ -14,7 +18,10 @@ import posixpath
 import stat as stat_mod
 
 from core import db
-from core.execution import backend, ssh_runner
+from core.execution import backend, local_runner, ssh_runner
+
+DEFAULT_WORKDIR = "~/research-runs"
+_PROBE_TIMEOUT = 10
 
 
 class BrowseError(Exception):
@@ -58,48 +65,40 @@ def _home(client, host):
     return _abs_path(client, host, "~")
 
 
-def browse(host_id=None, local=False, path=""):
-    """列出一层目录。返回 path/parent/dirs/home/workdir。
+def _list_dir(client, target):
+    sftp = client.open_sftp()
+    try:
+        return sftp.listdir_attr(target)
+    finally:
+        try:
+            sftp.close()
+        except Exception:
+            pass
+
+
+def _browse_client(client, host, path=""):
+    """在已连上的连接上列出一层目录（调用方负责建连与关连接）。
 
     path 为空时从主机 workdir 开始；workdir 还没建出来（新主机很常见）就退回
-    用户主目录，免得弹窗一打开就是「读取失败」。
+    用户主目录，免得一打开就是「读取失败」。fallback_from 记录被退回的原目录，
+    没发生退回时为空串。
     """
-    host = _host(host_id, local)
-    is_local = backend.is_local(host)
-    client = backend.connect(host, timeout=15)
-
-    def _list(target):
-        sftp = client.open_sftp()
-        try:
-            return sftp.listdir_attr(target)
-        finally:
-            try:
-                sftp.close()
-            except Exception:
-                pass
-
+    home = _home(client, host)
+    workdir = _abs_path(client, host, host.get("workdir") or "~")
+    cur = _abs_path(client, host, path) if str(path or "").strip() else workdir
+    fallback_from = ""
     try:
-        home = _home(client, host)
-        workdir = _abs_path(client, host, host.get("workdir") or "~")
-        cur = _abs_path(client, host, path)
+        entries = _list_dir(client, cur)
+    except (IOError, OSError) as e:
+        if str(path or "").strip() or cur == home:
+            raise BrowseError("目录不存在或没有权限：%s" % e)
+        # 默认路径（主机 workdir）还没创建：退回主目录，用户可以在里面新建 / 另选
+        fallback_from = cur
+        cur = home
         try:
-            entries = _list(cur)
-        except (IOError, OSError) as e:
-            if str(path or "").strip() or cur == home:
-                raise BrowseError("目录不存在或没有权限：%s" % e)
-            # 默认路径（主机 workdir）还没创建：退回主目录，用户可以在里面新建
-            cur = home
-            try:
-                entries = _list(cur)
-            except (IOError, OSError) as e2:
-                raise BrowseError("目录不存在或没有权限：%s" % e2)
-    finally:
-        # SSH 连接走缓存池，不能在这里关；本机 close 是空实现
-        if is_local:
-            try:
-                client.close()
-            except Exception:
-                pass
+            entries = _list_dir(client, cur)
+        except (IOError, OSError) as e2:
+            raise BrowseError("目录不存在或没有权限：%s" % e2)
     dirs = []
     for ent in entries or []:
         name = str(getattr(ent, "filename", "") or "")
@@ -116,8 +115,52 @@ def browse(host_id=None, local=False, path=""):
     return {"path": cur, "parent": parent, "dirs": dirs,
             "home": home, "workdir": workdir,
             "same_as_workdir": cur == workdir,
+            "fallback_from": fallback_from,
             "roots": [{"name": "主机工作目录", "path": workdir},
                       {"name": "用户主目录", "path": home}]}
+
+
+def browse(host_id=None, local=False, path=""):
+    """列出一层目录。返回 path/parent/dirs/home/workdir。"""
+    host = _host(host_id, local)
+    is_local = backend.is_local(host)
+    client = backend.connect(host, timeout=15)
+    try:
+        return _browse_client(client, host, path)
+    finally:
+        # SSH 连接走缓存池，不能在这里关；本机 close 是空实现
+        if is_local:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+
+def probe(host, path=""):
+    """表单里未保存（或刚改过）的主机：自动测试连接并列出工作目录。
+
+    返回 ``(data, info)``：data 与 browse() 结构相同，另带 default_path
+    （默认目录 ~/research-runs 的绝对路径）；info 与 test_connection 的环境信息一致。
+
+    不复用连接池：连接池按 host:port:username:auth_type 命中，改了密码 / 私钥
+    也会复用旧连接，测不出表单里的凭据是否真的能连上。
+    """
+    is_local = backend.is_local(host)
+    if is_local:
+        client = local_runner.connect(host)
+    else:
+        client = ssh_runner.connect(host, timeout=_PROBE_TIMEOUT)
+    try:
+        # 同一条连接上完成自检与列目录，避免两次握手
+        info = ssh_runner.connection_info(client, host)
+        data = _browse_client(client, host, path)
+        data["default_path"] = _abs_path(client, host, DEFAULT_WORKDIR)
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
+    return data, info
 
 
 def mkdir(host_id=None, local=False, parent="", name=""):

@@ -1,0 +1,74 @@
+/* 服务器表单「工作目录」下拉选择器：自动测试连接 + 目录候选 */
+.workdir-picker{position:relative}
+.workdir-box{display:flex; align-items:stretch}
+.workdir-box input[type=text]{
+  flex:1; min-width:0;
+  border-top-right-radius:0; border-bottom-right-radius:0;
+}
+.workdir-toggle{
+  flex:none; width:36px; padding:0;
+  border:1px solid var(--border-strong); border-left:0;
+  border-radius:0 var(--radius) var(--radius) 0;
+  background:var(--surface); color:var(--muted);
+  cursor:pointer; font-size:12px; line-height:1;
+  transition:border-color .15s, color .15s, background .15s;
+}
+.workdir-toggle:hover{color:var(--ink); background:var(--surface-2)}
+.workdir-toggle:focus-visible{outline:2px solid var(--accent); outline-offset:1px}
+.workdir-toggle[aria-expanded="true"]{color:var(--accent); border-color:var(--accent); background:var(--paper)}
+.workdir-menu{
+  position:absolute; z-index:60; top:calc(100% + 4px); left:0; right:0;
+  background:var(--paper); border:1px solid var(--border-strong);
+  border-radius:12px; box-shadow:0 16px 40px rgba(0,0,0,.16);
+  padding:10px; max-height:360px; overflow:auto;
+  font-size:13px;
+}
+.workdir-menu[hidden]{display:none}
+.workdir-menu .wd-head{
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  margin-bottom:8px;
+}
+.workdir-menu .wd-conn{font-size:12px; color:var(--muted); overflow-wrap:anywhere}
+.workdir-menu .wd-conn.ok{color:var(--accent)}
+.workdir-menu .wd-conn.err{color:var(--err)}
+.workdir-menu .wd-note{
+  font-size:12px; color:var(--warn); background:var(--warn-soft);
+  border-radius:8px; padding:6px 8px; margin-bottom:8px; overflow-wrap:anywhere;
+}
+.workdir-menu .wd-pathrow{
+  display:flex; align-items:center; gap:8px; margin-bottom:6px;
+}
+.workdir-menu .wd-path{
+  flex:1; min-width:0; font-size:12px; color:var(--ink);
+  overflow-wrap:anywhere; line-height:1.5;
+}
+.workdir-menu .wd-list{display:flex; flex-direction:column; gap:2px}
+.workdir-menu .wd-row{display:flex; align-items:center; gap:4px}
+.workdir-menu .wd-name{
+  flex:1; min-width:0; display:flex; align-items:center; gap:6px;
+  text-align:left; padding:6px 8px; border:0; border-radius:8px;
+  background:none; color:var(--ink); cursor:pointer; font-size:13px;
+}
+.workdir-menu .wd-name:hover, .workdir-menu .wd-name:focus-visible{background:var(--surface)}
+.workdir-menu .wd-ico{color:var(--accent); font-size:11px; flex:none}
+.workdir-menu .wd-nm{overflow-wrap:anywhere}
+.workdir-menu .wd-pick{
+  flex:none; border:1px solid var(--rule); background:var(--paper);
+  color:var(--muted); border-radius:7px; padding:4px 9px; font-size:12px;
+  cursor:pointer;
+}
+.workdir-menu .wd-pick:hover{color:var(--accent); border-color:var(--accent)}
+.workdir-menu .wd-empty{padding:10px 8px; font-size:12.5px; color:var(--muted); line-height:1.6}
+.workdir-menu .wd-foot{
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px;
+  margin-top:8px; padding-top:8px; border-top:1px solid var(--rule);
+}
+.workdir-menu .wd-quick{display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-left:auto}
+.workdir-menu .wd-chip{
+  border:1px dashed var(--border-strong); background:none; color:var(--muted);
+  border-radius:999px; padding:4px 10px; font-size:12px; cursor:pointer;
+}
+.workdir-menu .wd-chip:hover{color:var(--accent); border-color:var(--accent)}
+.workdir-status{margin-top:6px; min-height:16px; overflow-wrap:anywhere}
+.workdir-status-ok{color:var(--accent)}
+.workdir-status-err{color:var(--err)}

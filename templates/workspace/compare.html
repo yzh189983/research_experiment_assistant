@@ -88,6 +88,36 @@
     {% endfor %}
   </div>
 
+  {% if ablations %}
+  <section class="card cmp-table-card" id="cmp-ablation">
+    <div class="card-pad">
+      <h2>消融表</h2>
+      {% for eid, tables in ablations.items() %}
+        {% for t in tables %}
+          <h3>实验 #{{ eid }} · 消融批次 #{{ t.batch_id }} · 主指标 {{ t.get('metric') or '—' }}（{{ '越高越好' if t.get('direction') != 'lower' else '越低越好' }}）</h3>
+          <table class="mt cmp-table">
+            <thead><tr><th>变体</th><th>主指标（n / 均值 ± 标准差）</th><th>相对完整模型的 Δ</th><th>95% CI</th><th>成本 / 耗时 Δ</th><th>状态</th></tr></thead>
+            <tbody>
+            {% for row in (t.get('rows') or []) %}
+              {% set n = row.get('n') or 0 %}
+              <tr>
+                <td>{{ row.get('variant') }}</td>
+                <td>{% if n and n > 1 %}{{ row.get('mean') }} ± {{ row.get('std') }}（n={{ n }}）{% elif n %}{{ row.get('mean') }}（n=1）{% else %}—{% endif %}</td>
+                <td>{% if row.get('role') == 'base' %}0（基线）{% elif not t.get('has_base') %}无基线{% elif row.get('delta') is none %}—{% else %}{{ '%+.6g'|format(row.get('delta')) }}{% if row.get('within_noise') is not none %}（{{ '落在种子噪声内' if row.get('within_noise') else '超出种子噪声' }}）{% endif %}{% endif %}</td>
+                <td>{% if row.get('ci95') %}[{{ row.ci95[0] }}, {{ row.ci95[1] }}]{% else %}样本不足{% endif %}</td>
+                <td>{% set parts = [] %}{% if row.get('cost_delta') is not none %}{% set _ = parts.append('成本 %+.2f'|format(row.get('cost_delta'))) %}{% endif %}{% if row.get('duration_delta') is not none %}{% set _ = parts.append('耗时 %+.1fs'|format(row.get('duration_delta'))) %}{% endif %}{{ parts|join('；') or '—' }}</td>
+                <td>{{ row.get('status_label') or row.get('status') or '' }}</td>
+              </tr>
+            {% endfor %}
+            </tbody>
+          </table>
+          <p class="tiny faint">{{ t.get('note') }}</p>
+        {% endfor %}
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
   {% if cmp.metric_names %}
   <section class="card cmp-chart-card">
     <div class="card-pad">

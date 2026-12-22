@@ -2,6 +2,7 @@
 
 从 app.py 拆出的第一批：只依赖 core + web.deps，不需要 app 里的任何全局状态。
 """
+import json
 import posixpath
 from urllib.parse import quote
 
@@ -105,3 +106,115 @@ def api_artifact_download(aid):
     if art.get("size"):
         resp.headers["Content-Length"] = str(int(art["size"]))
     return resp
+
+
+# ---------- 第二十版 H5：检查点登记 ----------
+
+def _checkpoint_or_404(cid, action="read"):
+    from core.integration import checkpoints as ckpt_mod
+    c = ckpt_mod.db.get_checkpoint(cid)
+    if not c:
+        abort(404)
+    own_run_or_404(c["run_id"], action)
+    return c
+
+
+@bp.get("/api/runs/<int:rid>/checkpoints")
+def api_run_checkpoints(rid):
+    """run 详情的检查点小节。refresh=1 时先按远端刷新「已失效」。"""
+    own_run_or_404(rid, "read")
+    from core.integration import checkpoints as ckpt_mod
+    if request.args.get("refresh") in ("1", "true", "yes"):
+        try:
+            ckpt_mod.refresh_stale(rid)
+        except Exception:
+            pass
+    return jsonify(ckpt_mod.run_view(rid))
+
+
+@bp.post("/api/runs/<int:rid>/checkpoints/scan")
+def api_run_checkpoints_scan(rid):
+    """按需扫描远端产物目录并重新识别检查点。"""
+    own_run_or_404(rid, "write")
+    from core.integration import checkpoints as ckpt_mod
+    n, err = ckpt_mod.scan_remote(rid, uid=g._auth_user["id"])
+    if err:
+        return _fail(err, 502)
+    return jsonify({"ok": True, "count": n,
+                    "view": ckpt_mod.run_view(rid)})
+
+
+@bp.post("/api/checkpoints/<int:cid>/role")
+def api_checkpoint_role(cid):
+    """标记 best / last / 取消标记。"""
+    _checkpoint_or_404(cid, "write")
+    d = request.get_json(force=True) or {}
+    try:
+        role = db.set_checkpoint_role(cid, d.get("role") or "")
+    except ValueError as exc:
+        return _fail(str(exc), 400)
+    return jsonify({"ok": True, "role": role})
+
+
+@bp.post("/api/checkpoints/<int:cid>/update")
+def api_checkpoint_update(cid):
+    """识别不出时人工补 step / epoch / 备注（不猜）。"""
+    _checkpoint_or_404(cid, "write")
+    d = request.get_json(force=True) or {}
+    fields = {}
+    for key in ("step", "epoch"):
+        if key in d:
+            if d.get(key) in (None, ""):
+                fields[key] = None
+            else:
+                try:
+                    fields[key] = float(d[key])
+                except (TypeError, ValueError):
+                    return _fail("%s 需要是数字" % key, 400)
+    if "note" in d:
+        fields["note"] = str(d.get("note") or "")[:500]
+    if "role" in d:
+        fields["role"] = str(d.get("role") or "")
+    fields["source"] = "manual"
+    db.update_checkpoint(cid, **fields)
+    return jsonify({"ok": True, "checkpoint": db.get_checkpoint(cid)})
+
+
+@bp.get("/api/checkpoints/<int:cid>/model-card")
+def api_checkpoint_model_card(cid):
+    """模型卡 Markdown / JSON（含哈希、run、commit、数据版本、seed 与标签）。"""
+    _checkpoint_or_404(cid, "read")
+    from core.integration import checkpoints as ckpt_mod
+    fmt = "json" if (request.args.get("format") or "").lower() == "json" else "md"
+    text, err = ckpt_mod.model_card(cid, fmt=fmt)
+    if err:
+        return _fail(err, 404)
+    if fmt == "json":
+        return Response(text, mimetype="application/json")
+    return Response(text, mimetype="text/markdown; charset=utf-8")
+
+
+@bp.get("/api/checkpoints/<int:cid>/resume-plan")
+def api_checkpoint_resume_plan(cid):
+    """「用此检查点评估 / 续跑」的表单预填：不改任何数据，等用户确认后启动。"""
+    c = _checkpoint_or_404(cid, "read")
+    from core.integration import checkpoints as ckpt_mod
+    run = db.get_run(c["run_id"]) or {}
+    exp = db.get_experiment(c["experiment_id"]) or {}
+    try:
+        ds_ids = [int(d.get("id") or 0) for d in json.loads(run.get("dataset_json") or "[]")
+                  if isinstance(d, dict) and int(d.get("id") or 0)]
+    except Exception:
+        ds_ids = []
+    return jsonify({
+        "ok": True,
+        "checkpoint": {"id": c["id"], "name": c.get("name"),
+                       "abs_path": ckpt_mod._abs_path(run, c.get("path")),
+                       "role": c.get("role") or "", "stale": bool(c.get("stale"))},
+        "run_id": int(run.get("id") or 0),
+        "experiment_id": int(exp.get("id") or 0),
+        "host_id": int(run.get("host_id") or 0),
+        "dataset_ids": ds_ids,
+        "resume_ckpt": ckpt_mod._abs_path(run, c.get("path")),
+        "note": "预填现有运行表单；代码与数据版本沿用原 run，仍需你确认后启动。",
+    })

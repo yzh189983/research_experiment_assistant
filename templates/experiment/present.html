@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{ csrf_token }}">
+<title>{{ data.title }} · 组会汇报</title>
+<style>{{ css|safe }}</style>
+</head>
+<body class="{% if can_edit %}p-edit p-ai-open{% endif %}">
+{% if not data.slides %}
+<div class="p-empty">这个{% if data.kind == 'project' %}项目{% else %}实验{% endif %}还没有可演示的数据。先完成一次运行并生成报告再回来。</div>
+{% endif %}
+<div class="p-progress" id="p-progress"></div>
+<div class="p-deck" id="p-deck" data-exit="{{ exit_url }}" data-editable="{{ '1' if can_edit else '0' }}" data-kind="{{ data.kind }}" data-id="{{ data.id }}" data-api="{{ api_base }}" role="main" aria-label="{{ data.title }} 组会汇报">
+{% if can_edit %}
+<div class="p-fmtbar" id="p-fmtbar" role="toolbar" aria-label="文字格式">
+  <button type="button" class="p-fmt-btn p-fmt-icon" id="p-undo" title="撤销 (Ctrl/⌘+Z)" aria-label="撤销" disabled>↶</button>
+  <button type="button" class="p-fmt-btn p-fmt-icon" id="p-redo" title="重做 (Ctrl/⌘+Shift+Z)" aria-label="重做" disabled>↷</button>
+  <span class="p-fmt-sep"></span>
+  <select id="p-fmt-font" title="先选中文字后设置字体" aria-label="字体" disabled>
+    <option value="">字体</option>
+    <option value="PingFang SC">苹方 / 默认</option>
+    <option value="Songti SC">宋体</option>
+    <option value="KaiTi">楷体</option>
+    <option value="Microsoft YaHei">微软雅黑</option>
+    <option value="SimSun">SimSun</option>
+    <option value="Arial">Arial</option>
+    <option value="Times New Roman">Times New Roman</option>
+  </select>
+  <input type="number" id="p-fmt-size" min="8" max="96" step="0.5" list="p-fmt-size-list" placeholder="字号" title="先选中文字后设置字号（8–96）" aria-label="字号" disabled>
+  <datalist id="p-fmt-size-list">
+    <option value="12"></option>
+    <option value="14"></option>
+    <option value="16"></option>
+    <option value="18"></option>
+    <option value="20"></option>
+    <option value="24"></option>
+    <option value="28"></option>
+    <option value="32"></option>
+    <option value="40"></option>
+    <option value="48"></option>
+    <option value="56"></option>
+  </datalist>
+  <span class="p-fmt-sep"></span>
+  <button type="button" class="p-fmt-btn" id="p-fmt-bold" title="加粗 (Ctrl/⌘+B) · 先选中文字" aria-label="加粗" disabled><b>B</b></button>
+  <button type="button" class="p-fmt-btn" id="p-fmt-italic" title="斜体 (Ctrl/⌘+I) · 先选中文字" aria-label="斜体" disabled><i>I</i></button>
+  <button type="button" class="p-fmt-btn" id="p-fmt-underline" title="下划线 (Ctrl/⌘+U) · 先选中文字" aria-label="下划线" disabled><u>U</u></button>
+  <button type="button" class="p-fmt-btn" id="p-fmt-strike" title="删除线 · 先选中文字" aria-label="删除线" disabled><s>S</s></button>
+  <span class="p-fmt-sep"></span>
+  <label class="p-fmt-color disabled" title="先选中文字后设置文字颜色"><span class="sw" id="p-fmt-fore-sw"></span>A<input type="color" id="p-fmt-fore" value="#1b1b16" aria-label="文字颜色" disabled></label>
+  <label class="p-fmt-color disabled" title="先选中文字后设置高亮颜色"><span class="sw hl" id="p-fmt-hilite-sw"></span>高亮<input type="color" id="p-fmt-hilite" value="#fff3a3" aria-label="高亮颜色" disabled></label>
+  <span class="p-fmt-sep"></span>
+  <button type="button" class="p-fmt-btn" id="p-fmt-align-left" title="左对齐 · 先选中文字" aria-label="左对齐" disabled>左</button>
+  <button type="button" class="p-fmt-btn" id="p-fmt-align-center" title="居中对齐 · 先选中文字" aria-label="居中对齐" disabled>中</button>
+  <button type="button" class="p-fmt-btn" id="p-fmt-align-right" title="右对齐 · 先选中文字" aria-label="右对齐" disabled>右</button>
+  <span class="p-fmt-sep"></span>
+  <button type="button" class="p-fmt-btn" id="p-fmt-clear" title="清除所选文字的格式 · 先选中文字" disabled>清除</button>
+  <span class="p-fmt-sep"></span>
+  <button type="button" class="p-fmt-btn" id="p-insert-text" title="插入文本框">＋ 文本框</button>
+  <button type="button" class="p-fmt-btn" id="p-insert-image" title="插入图片">＋ 图片</button>
+  <input type="file" id="p-img-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+  <span class="p-fmt-tip" id="p-fmt-tip" role="status">先选中文字后可设置格式</span>
+</div>
+{% endif %}
+{{ slides_html|safe }}
+</div>
+
+<div class="p-help" id="p-help" role="dialog" aria-label="快捷键">
+  <b>快捷键</b>
+  <div class="p-help-grid">
+    <span><kbd>←</kbd> / <kbd>→</kbd> / <kbd>空格</kbd></span><span>翻页</span>
+    <span><kbd>Home</kbd> / <kbd>End</kbd></span><span>首页 / 末页</span>
+    <span><kbd>Esc</kbd></span><span>退出全屏 / 关闭面板 / 返回</span>
+    <span><kbd>?</kbd></span><span>快捷键</span>
+    <span><kbd>n</kbd></span><span>临时讲稿备注（不落库）</span>
+    <span><kbd>p</kbd></span><span>打印 / 另存 PDF</span>
+    <span><kbd>Ctrl/⌘+Z</kbd></span><span>撤销</span>
+    <span><kbd>Ctrl/⌘+Shift+Z</kbd></span><span>重做</span>
+    <span><kbd>Ctrl/⌘+B / I / U</kbd></span><span>加粗 / 斜体 / 下划线（先选中文字）</span>
+  </div>
+  <div class="p-help-note">选中可编辑文字后，可在顶部设置字体、字号、颜色与对齐；把鼠标移到任意元素左上角出现 ✥ 手柄，拖动手柄即可移动标题、正文、要点、表格、图表、指标卡或页脚；拖动文本框或图片可移动，拖右下角可缩放。</div>
+</div>
+<div class="p-notes" id="p-notes" role="dialog" aria-label="讲稿备注">
+  <p class="hint">本场演示的临时讲稿备注，只留在当前页面状态，不落库。</p>
+  <textarea id="p-note-input" placeholder="写几句讲稿…"></textarea>
+</div>
+
+{% if can_edit %}
+<aside class="p-ai" id="p-ai" aria-label="AI 优化与动画窗格">
+  <div class="p-ai-head">
+    <div class="p-ai-tabs" role="tablist" aria-label="侧边栏">
+      <button type="button" class="p-ai-tab on" id="p-tab-ai" role="tab" aria-selected="true" aria-controls="p-ai-pane" tabindex="0">AI 优化</button>
+      <button type="button" class="p-ai-tab" id="p-tab-anim" role="tab" aria-selected="false" aria-controls="p-anim-pane" tabindex="-1">动画窗格</button>
+    </div>
+    <button type="button" class="p-ai-icon" id="p-ai-close" aria-label="收起侧边栏" title="收起">×</button>
+  </div>
+  <div class="p-ai-pane ai-empty" id="p-ai-pane" role="tabpanel" aria-labelledby="p-tab-ai" tabindex="0">
+    <div class="p-ai-context">
+      <span class="p-ai-badge">固定模板</span>
+      <span class="p-ai-sub" id="p-ai-slide">当前：第 1 页</span>
+    </div>
+    <div class="p-ai-msgs" id="p-ai-msgs" aria-live="polite" aria-label="AI 对话">
+      <div class="p-ai-empty" id="p-ai-empty">
+        {% if not ai_ready %}<div class="p-ai-warn">还没有配置模型 API Key，AI 暂时不可用。请先到 <a href="/settings" target="_blank" rel="noopener">设置</a> 配置模型。</div>{% endif %}
+        <b>让 AI 帮你优化这一页</b>
+        <p class="p-ai-empty-desc">直接说想要的改法，AI 只改写当前页已有内容。</p>
+        <div class="p-ai-chips" role="group" aria-label="常用优化指令">
+          <button type="button" class="p-ai-chip" data-prompt="更简洁有力，适合口头汇报" title="填入输入框，可修改后发送">更简洁</button>
+          <button type="button" class="p-ai-chip" data-prompt="突出核心结论与证据" title="填入输入框，可修改后发送">突出结论</button>
+          <button type="button" class="p-ai-chip" data-prompt="改得更学术严谨，保留关键数字和限定条件" title="填入输入框，可修改后发送">更严谨</button>
+          <button type="button" class="p-ai-chip" data-prompt="压缩要点，改成更口语化的表达" title="填入输入框，可修改后发送">口语化</button>
+        </div>
+        <div class="p-ai-empty-tip">点击建议会填入输入框，可修改后再发送</div>
+      </div>
+    </div>
+    <div class="p-ai-proposal" id="p-ai-proposal" hidden></div>
+    <div class="p-ai-info" id="p-ai-info" hidden>
+      <div><b>发送给模型的内容</b>：演示标题、当前页标题、正文、要点、表格文字，以及你的指令和对话历史；不会发送其他页面、图片、图表、页脚或账号信息。模型服务由你在「设置」中配置。</div>
+      <div><b>使用规则</b>：只改写当前页已有内容，不改固定模板结构、不编造数字；生成建议后由你确认再应用；修改自动保存到你的个人演示，可撤销。</div>
+    </div>
+    <form class="p-ai-form" id="p-ai-form">
+      <textarea id="p-ai-input" placeholder="告诉 AI 怎么优化当前页，例如：更简洁，突出方法 A 的优势…" aria-label="给 AI 的优化指令"></textarea>
+      <div class="row">
+        <span class="hint">Enter 发送 · Shift+Enter 换行</span>
+        <button type="submit" class="p-ai-send" id="p-ai-send">发送</button>
+      </div>
+    </form>
+    <div class="p-ai-foot">
+      <button type="button" class="p-ai-info-btn" id="p-ai-info-btn" aria-expanded="false" aria-controls="p-ai-info">ⓘ 数据范围与使用说明</button>
+    </div>
+  </div>
+  <div class="p-ai-pane" id="p-anim-pane" role="tabpanel" aria-labelledby="p-tab-anim" tabindex="0" hidden>
+    <div class="p-anim-top">
+      <span class="p-anim-count" id="p-anim-count">当前页动画（0）</span>
+      <button type="button" class="p-anim-btn primary" id="p-anim-add" title="为选中的页面部分添加动画">＋ 添加动画</button>
+      <button type="button" class="p-anim-btn" id="p-anim-play" title="播放当前页动画">播放</button>
+    </div>
+    <div class="p-anim-hint" id="p-anim-hint">先点击页面中的标题、段落、要点、表格、文本框或图片，再点「添加动画」。</div>
+    <div class="p-anim-list" id="p-anim-list"></div>
+    <div class="p-anim-edit" id="p-anim-edit" hidden>
+      <div class="p-anim-edit-title">修改所选动画</div>
+      <div class="p-anim-field"><label for="p-anim-effect">效果</label>
+        <select id="p-anim-effect">
+          <option value="fade">淡入</option>
+          <option value="up">上浮</option>
+          <option value="left">从左滑入</option>
+          <option value="right">从右滑入</option>
+          <option value="zoom">缩放</option>
+          <option value="wipe">擦除</option>
+        </select>
+      </div>
+      <div class="p-anim-field"><label for="p-anim-start">开始</label>
+        <select id="p-anim-start">
+          <option value="onClick">单击时</option>
+          <option value="withPrevious">与上一动画同时</option>
+          <option value="afterPrevious">上一动画之后</option>
+        </select>
+      </div>
+      <div class="p-anim-field"><label for="p-anim-duration">时长</label>
+        <input type="number" id="p-anim-duration" min="0.2" max="5" step="0.1" value="0.5"><span>秒</span>
+        <button type="button" class="p-anim-btn danger" id="p-anim-delete" title="删除所选动画">删除动画</button>
+      </div>
+    </div>
+    <div class="p-anim-foot">动画按列表顺序播放：同一部分可单独设置效果、开始方式与时长；列表可用 ↑ ↓ 调整顺序。</div>
+  </div>
+</aside>
+
+<div class="p-modal" id="p-reset-modal" hidden role="dialog" aria-modal="true" aria-labelledby="p-reset-title" aria-describedby="p-reset-desc">
+  <div class="p-modal-back" id="p-reset-back"></div>
+  <div class="p-modal-card">
+    <h2 id="p-reset-title">重置演示模板</h2>
+    <p id="p-reset-desc"></p>
+    <div class="p-modal-actions">
+      <button type="button" class="p-btn" id="p-reset-cancel">取消</button>
+      <button type="button" class="p-btn danger" id="p-reset-page">仅重置本页</button>
+      <button type="button" class="p-btn danger solid" id="p-reset">重置整份演示模板</button>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+<div class="p-bar" id="p-bar" role="toolbar" aria-label="演示控制">
+  <button type="button" id="p-prev" title="上一页 (←)">‹ 上一页</button>
+  <button type="button" id="p-next" title="下一页 (→)">下一页 ›</button>
+  <span id="p-counter" class="p-counter" role="status" aria-live="polite" aria-atomic="true">1 / 1</span>
+  <span class="p-dots" id="p-dots"></span>
+  <div class="p-toc-wrap" id="p-toc-wrap">
+    <button type="button" id="p-toc-btn" class="p-toc-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="p-toc-menu" title="页面目录">目录<span id="p-toc-current" class="p-toc-current"></span></button>
+    <div class="p-toc-menu" id="p-toc-menu" role="menu" aria-label="页面目录" hidden></div>
+  </div>
+  <span class="grow"></span>
+  {% if can_edit %}
+    <span class="p-save-wrap" role="status" aria-live="polite" aria-atomic="true"><button type="button" id="p-save" class="p-save" tabindex="-1" title="修改会自动保存到我的演示">✓ 已保存</button></span>
+    <button type="button" id="p-edit-toggle" class="primary" title="切换编辑与预览" aria-pressed="false">预览</button>
+    <button type="button" id="p-ai-toggle" title="打开或收起 AI 优化侧边栏" aria-controls="p-ai" aria-expanded="true">AI 优化</button>
+  {% endif %}
+  {% if share %}
+    {% set q = ('?p=' ~ request.args.get('p', '')) if request.args.get('p') else '' %}
+    {% set export_html_href = '/observe/' ~ token ~ '/present/offline.html' ~ q %}
+    {% set export_pptx_href = '/observe/' ~ token ~ '/present.pptx' ~ q %}
+  {% else %}
+    {% set export_base = ('/project/' ~ data.id) if data.kind == 'project' else ('/exp/' ~ data.id) %}
+    {% set export_html_href = export_base ~ '/present/offline.html' %}
+    {% set export_pptx_href = export_base ~ '/present.pptx' %}
+  {% endif %}
+  <div class="p-export" id="p-export">
+    <button type="button" class="p-export-btn" id="p-export-btn" aria-haspopup="true" aria-expanded="false" aria-controls="p-export-menu" title="导出为其他格式">导出 ▾</button>
+    <div class="p-export-menu" id="p-export-menu" role="menu" aria-label="导出格式" hidden>
+      <a class="p-link p-export-item" id="p-export-html" role="menuitem" href="{{ export_html_href }}" download>离线 HTML<span>单文件，断网可播放</span></a>
+      {% if pptx_available %}
+        <a class="p-link p-export-item" id="p-export-pptx" role="menuitem" href="{{ export_pptx_href }}">PPTX<span>可继续编辑的演示文稿</span></a>
+      {% else %}
+        <button type="button" class="p-export-item p-export-disabled" role="menuitem" disabled title="未安装 python-pptx">PPTX 不可用（未安装 python-pptx）<span>安装 python-pptx 后可导出</span></button>
+      {% endif %}
+      <button type="button" class="p-export-item" id="p-export-print" role="menuitem">PDF / 打印<span>浏览器打印或另存为 PDF</span></button>
+    </div>
+  </div>
+  <div class="p-more" id="p-more">
+    <button type="button" class="p-more-btn" id="p-more-btn" aria-haspopup="true" aria-expanded="false" aria-controls="p-more-menu" title="更多操作">更多 ▾</button>
+    <div class="p-more-menu" id="p-more-menu" role="menu" aria-label="更多操作" hidden>
+      <button type="button" class="p-more-item" id="p-notes-btn" role="menuitem" title="临时讲稿备注（不落库）">备注<span>临时讲稿，不落库</span></button>
+      <button type="button" class="p-more-item" id="p-help-btn" role="menuitem" title="快捷键">快捷键<span>键盘与编辑说明</span></button>
+      <button type="button" class="p-more-item" id="p-fullscreen" role="menuitem" title="全屏">全屏<span>演示时隐藏浏览器界面</span></button>
+      {% if can_edit %}
+      <span class="p-more-sep" role="separator"></span>
+      <button type="button" class="p-more-item" id="p-more-reset-page" role="menuitem">仅重置本页…<span>丢弃当前页已保存的修改</span></button>
+      <button type="button" class="p-more-item" id="p-more-reset-all" role="menuitem">重置整份演示模板…<span>丢弃整份演示已保存的修改</span></button>
+      {% endif %}
+    </div>
+  </div>
+  <button type="button" id="p-exit" title="退出演示">退出</button>
+</div>
+<script>{{ js|safe }}</script>
+</body>
+</html>

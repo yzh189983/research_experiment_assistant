@@ -204,11 +204,13 @@ def _max_active_runs():
         return 2
 
 
-def _job_run(exp_id, run_id, host_id, code, seed=42, params=None):
+def _job_run(exp_id, run_id, host_id, code, seed=42, params=None, purpose="full"):
     """A1：抢到租约才执行；租约随监控线程一直续到 run 结束。
 
     抢不到说明另一个进程（或另一个 worker）已经在跑这个 run，
     这里直接放弃，不重复部署、不覆盖别人的状态。
+
+    H3：purpose='smoke' 表示试跑，会注入 REKIT_SMOKE=1 并走短超时。
     """
     from core.execution import monitor, worker
     owner = worker.owner_id()
@@ -220,7 +222,8 @@ def _job_run(exp_id, run_id, host_id, code, seed=42, params=None):
     monitor.set_lease(run_id, owner, fencing)
     worker.start_heartbeat(run_id, owner, fencing)
     try:
-        ssh_runner.deploy_and_launch(run_id, host_id, exp_id, code, seed=seed, params=params)
+        ssh_runner.deploy_and_launch(run_id, host_id, exp_id, code, seed=seed,
+                                     params=params, purpose=purpose)
     except Exception:
         db.release_lease(run_id, owner, fencing)
         monitor.revoke_lease(run_id, owner, fencing)

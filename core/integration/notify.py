@@ -25,6 +25,7 @@ _EVENT_LABELS = {
     "gpu_offline": "GPU 掉线",
     "share_comment": "收到访客批注",
     "regression": "回归看护",
+    "litwatch": "文献雷达",
 }
 
 

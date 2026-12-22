@@ -35,6 +35,7 @@
   <nav class="settings-toc" aria-label="设置分组导航">
     <a href="#set-llm" data-settings-group="model">模型与智能体</a>
     <a href="#set-dataset-search" data-settings-group="search">检索与数据源</a>
+    <a href="#set-energy" data-settings-group="infra">算力与能耗</a>
     <a href="#set-monitor" data-settings-group="infra">服务器与连接</a>
     <a href="#set-notify" data-settings-group="collab">协作与通知</a>
     <a href="#set-cloud-docs" data-settings-group="collab">云文档导出</a>
@@ -180,6 +181,33 @@
               <span>—</span>
               <input type="number" id="ds-year-to" min="0" max="2100" value="{{ cfg.dataset_search.year_to }}" placeholder="结束年">
             </div></label>
+        </div>
+      </div>
+    </section>
+
+    <section class="card work-card" data-work-card="energy" id="set-energy">
+      <div class="sec-head">
+        <div class="sec-title">算力与能耗</div>
+        <button class="work-toggle" data-work-toggle="energy" aria-expanded="false">配置 →</button>
+      </div>
+      <div class="work-preview">
+        <span class="preview-tag">ENERGY</span>
+        {% if cfg.get('energy', {}).get('emission_factor') %}
+        电力排放因子 {{ cfg.energy.emission_factor }} kgCO₂e/kWh
+        {% else %}
+        未配置排放因子（只显示 kWh）
+        {% endif %}
+      </div>
+      <div class="work-body" data-work-body="energy" style="display:none">
+        <div class="card-pad">
+          <div class="hint" style="margin:0 0 12px">报告里的「算力与能耗」只统计本应用创建的 run 的 GPU 功耗采样（kWh，标实测 / 估算）。填了排放因子才换算碳排（kgCO₂e）；留空只显示 kWh，不替用户猜因子，因子来源与取值由用户负责。</div>
+          <label class="field"><span>电力排放因子（kgCO₂e/kWh，留空 = 不换算碳排）</span>
+            <input type="number" id="en-emission" min="0" max="1000" step="0.001"
+                   value="{{ cfg.get('energy', {}).get('emission_factor') if cfg.get('energy', {}).get('emission_factor') is not none else '' }}"
+                   placeholder="例如 0.4"></label>
+          <div class="tiny faint" style="margin:-8px 0 12px">只算 GPU，不含 CPU / 存储 / 网络 / 冷却；缺采样显示「—」，不补造数据。</div>
+          <button class="btn primary sm" id="btn-energy-save">保存算力设置</button>
+          <span class="tiny" id="en-result" style="align-self:center;margin-left:8px"></span>
         </div>
       </div>
     </section>

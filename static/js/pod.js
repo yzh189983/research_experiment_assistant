@@ -70,6 +70,13 @@
     if (target) target.click();
   });
 
+  const skinsBtn = document.getElementById('pod-skins');
+  if (skinsBtn) skinsBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    setOpen(false);
+    document.dispatchEvent(new CustomEvent('kaka:open-skins'));
+  });
+
   const kakaBtn = document.getElementById('pod-kaka');
   if (kakaBtn) kakaBtn.addEventListener('click', e => {
     e.stopPropagation();

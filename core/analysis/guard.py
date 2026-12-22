@@ -125,3 +125,125 @@ def plan_heal(diagnosis):
     action, note = _HEAL_MAP.get(sig, ("notify", "未识别的失败原因，仅通知人工处理"))
     return {"action": action, "note": note, "signature": sig,
             "cause": dg.get("cause") or ""}
+
+
+# ==================== 第二十二版 J6：运行上限（自动止损） ====================
+
+LIMIT_KINDS = ("runtime", "cost", "deadline")
+LIMIT_LABELS = {"runtime": "超时", "cost": "超支", "deadline": "到达最晚跑完时间"}
+LIMIT_MESSAGES = {
+    "runtime": "达到运行上限：超时，已自动停止",
+    "cost": "达到运行上限：超支，已自动停止",
+    "deadline": "达到运行上限：到达最晚跑完时间，已自动停止",
+}
+LIMIT_EVENT_PREFIX = {
+    "runtime": "达到运行上限：超时",
+    "cost": "达到运行上限：超支",
+    "deadline": "达到运行上限：到达最晚跑完时间",
+}
+
+
+def normalize_limits(limits):
+    """limits 段默认空 / 0 / False = 不启用；非法值忽略，保持现有护栏不变。"""
+    raw = limits if isinstance(limits, dict) else {}
+    out = {"max_runtime_sec": 0, "max_cost": 0.0, "max_deadline": False}
+    try:
+        v = float(raw.get("max_runtime_sec") or 0)
+        out["max_runtime_sec"] = int(v) if v > 0 else 0
+    except (TypeError, ValueError):
+        pass
+    try:
+        v = float(raw.get("max_cost") or 0)
+        out["max_cost"] = v if v > 0 else 0.0
+    except (TypeError, ValueError):
+        pass
+    out["max_deadline"] = bool(raw.get("max_deadline"))
+    return out
+
+
+def limits_enabled(limits):
+    lim = normalize_limits(limits)
+    return bool(lim["max_runtime_sec"] or lim["max_cost"] or lim["max_deadline"])
+
+
+def limits_warnings(limits, price=None):
+    """保存前 / 界面提示：max_cost 在主机单价为 0 时不生效并明确提示。"""
+    lim = normalize_limits(limits)
+    out = []
+    if lim["max_cost"] > 0 and price is not None and float(price or 0) <= 0:
+        out.append("主机单卡单价为 0，max_cost 不会生效（先给主机设置 GPU 单价，或改用运行时长上限）")
+    return out
+
+
+def check_limits(limits, run, now_ts=None, cost=None, price=None, fired=None):
+    """评估运行上限（复用监控每 5 tick 的同一处检查）。
+
+    run: runs 行 dict；now_ts 默认当前时间；cost 为按现有成本口径算出的
+    已发生估算成本（None 时由调用方按需传入）；price 为主机单卡单价
+    （0 / None 时 max_cost 不生效并返回 skip 原因）；fired 为已触发过的类集合
+    （避免同一 run 每类重复杀）。返回 {"triggered": bool, ...}。
+    """
+    import time
+    lim = normalize_limits(limits)
+    fired = set(fired or [])
+    now_ts = float(now_ts if now_ts is not None else time.time())
+    out = {"triggered": False, "limits": lim, "skips": []}
+    if not (lim["max_runtime_sec"] or lim["max_cost"] or lim["max_deadline"]):
+        return out
+    run = run or {}
+    if str(run.get("source") or "native") == "imported":
+        out["skips"].append("外部导入 run 不自动停止")
+        return out
+    rst = str(run.get("status") or "")
+    if rst in ("finished", "failed", "stopped", "lost", "cancelled", "canceled"):
+        return out
+
+    # 1) 运行时长（从 run 启动起算；重启恢复后仍按 started_at 判断）
+    if lim["max_runtime_sec"] > 0 and "runtime" not in fired:
+        try:
+            started = float(run.get("started_at") or 0)
+        except (TypeError, ValueError):
+            started = 0
+        if started > 0:
+            elapsed = max(0.0, now_ts - started)
+            if elapsed >= lim["max_runtime_sec"]:
+                return {"triggered": True, "kind": "runtime",
+                        "reason": "已运行 %d 秒，达到上限 %d 秒" % (
+                            int(elapsed), lim["max_runtime_sec"]),
+                        "message": LIMIT_MESSAGES["runtime"],
+                        "elapsed_sec": int(elapsed), "limits": lim, "skips": out["skips"]}
+
+    # 2) 成本（按现有成本口径估算；主机单价为 0 时不启用并提示）
+    if lim["max_cost"] > 0 and "cost" not in fired:
+        try:
+            p = float(price) if price is not None else 0.0
+        except (TypeError, ValueError):
+            p = 0.0
+        if p <= 0:
+            out["skips"].append("主机单卡单价为 0，max_cost 不生效")
+        elif cost is not None:
+            try:
+                spent = float(cost)
+            except (TypeError, ValueError):
+                spent = 0.0
+            if spent >= lim["max_cost"]:
+                return {"triggered": True, "kind": "cost",
+                        "reason": "已发生成本约 ¥%.2f（估算），达到上限 ¥%.2f" % (
+                            spent, lim["max_cost"]),
+                        "message": LIMIT_MESSAGES["cost"],
+                        "cost": round(spent, 4), "limits": lim, "skips": out["skips"]}
+
+    # 3) 最晚跑完时间（opt-in：只有显式 max_deadline=true 才停，否则沿用只提醒）
+    if lim["max_deadline"] and "deadline" not in fired:
+        try:
+            deadline = float(run.get("deadline_at") or 0)
+        except (TypeError, ValueError):
+            deadline = 0
+        if deadline > 0 and now_ts >= deadline:
+            return {"triggered": True, "kind": "deadline",
+                    "reason": "已到最晚跑完时间（%s）" % time.strftime(
+                        "%Y-%m-%d %H:%M", time.localtime(deadline)),
+                    "message": LIMIT_MESSAGES["deadline"],
+                    "deadline_at": deadline, "limits": lim, "skips": out["skips"]}
+
+    return out

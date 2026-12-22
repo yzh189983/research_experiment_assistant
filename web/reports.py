@@ -57,6 +57,14 @@ def api_export_cloud_doc(eid):
     return jsonify({"ok": True, **result})
 
 
+@bp.get("/api/experiments/<int:eid>/energy")
+def api_experiment_energy(eid):
+    """J5：算力账（GPU 时 / kWh 实测或估算 / 成本 / 可选碳排）。只读。"""
+    exp = own_exp_or_404(eid, "read")
+    from core.analysis import energy as energy_mod
+    return jsonify(energy_mod.experiment_energy(eid, uid=exp.get("user_id")))
+
+
 @bp.get("/api/experiments/<int:eid>/metrics")
 def api_metrics(eid):
     own_exp_or_404(eid, "read")
@@ -243,7 +251,8 @@ def api_global_search():
     except (TypeError, ValueError):
         offset = 0
     typ = (request.args.get("type") or "").strip()
-    if typ not in ("", "experiment", "project", "conclusion", "run"):
+    if typ not in ("", "experiment", "project", "conclusion", "run",
+                   "host", "dataset", "idea", "ref"):
         typ = ""
     if not keyword:
         # 空串不报错，给最近的实验，方便直接回车进入
@@ -273,6 +282,30 @@ def api_global_search():
         items.append({"type": "run", "icon": "▶", "id": x["id"],
                       "title": "run #%d" % x["id"], "sub": x["exp_title"] or "",
                       "href": "/exp/%d" % x["experiment_id"]})
+    # F2：新四类排在旧四类之后，结构保持 {type, icon, id, title, sub, href}
+    for x in data["hosts"]:
+        items.append({"type": "host", "icon": "🖥", "id": x["id"],
+                      "title": x["name"] or x["host"], "sub": x.get("host") or "",
+                      "href": "/hosts"})
+    for x in data["datasets"]:
+        sub = " · ".join(v for v in (x.get("project_name"), x.get("version"),
+                                     (x.get("paper") or "")[:60]) if v)
+        items.append({"type": "dataset", "icon": "🗃", "id": x["id"],
+                      "title": x["name"], "sub": sub,
+                      "href": "/project/%d?tab=datasets" % x["project_id"]})
+    for x in data["ideas"]:
+        sub = " · ".join(v for v in (x.get("project_name"),
+                                     (x.get("pitch") or "")[:60],
+                                     x.get("status")) if v)
+        items.append({"type": "idea", "icon": "🌱", "id": x["id"],
+                      "title": x["title"], "sub": sub,
+                      "href": "/project/%d?tab=ideas" % x["project_id"]})
+    for x in data["refs"]:
+        sub = " · ".join(v for v in ((x.get("authors") or "")[:60], x.get("venue"),
+                                     str(x.get("year") or "")) if v)
+        items.append({"type": "ref", "icon": "📚", "id": x["id"],
+                      "title": x["title"], "sub": sub,
+                      "href": "/project/%d?tab=refs" % x["project_id"]})
     payload = {"q": keyword, "items": items,
                "counts": {k: len(v) for k, v in data.items()}}
     if request.args.get("with_total") in ("1", "true", "yes"):

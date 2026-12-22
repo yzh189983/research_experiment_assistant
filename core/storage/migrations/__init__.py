@@ -69,9 +69,26 @@
       逐轮建议 / 决定 / 审计。
 - v31：队列优先级与时间窗（第十九版 G6）—— run_queue.priority/not_before/
       deadline/window_json，排序改按优先级。
+- v32：研究想法池（第二十版 H1）—— research_ideas 想法表 + idea_refs 文献关联。
+- v33：数据集同步（第二十版 H2）—— data_transfers 传输任务表（进度 / 清单 / 校验）。
+- v34：开跑前试跑（第二十版 H3）—— runs.purpose/smoke_json、projects.require_smoke。
+- v35：运行进度预测（第二十版 H4）—— runs.eta_json/deadline_at/eta_notified_json、
+      projects.eta_alerts。
+- v36：检查点登记（第二十版 H5）—— checkpoint_meta 元数据表（step / epoch / 指标 / 标签）。
+- v37：多种子重复（第二十版 H6）—— run_batches.kind='replication' 的
+      source_run_id / n / seed_policy + runs.replicate_of_run_id。
+- v38：文件助手合并问答与任务 —— agent_tasks.context（派任务时的当前文件等现场）
+      与 agent_tasks.model（对话里选的模型，重排继续沿用）。
+- v39：消融批次（第二十二版 J3）—— run_batches.variants_json、runs.ablation_json。
+- v40：错误分析台（第二十二版 J2）—— error_reviews / error_cases。
+- v41：文献雷达（第二十二版 J1）—— ref_watches / ref_feed_items。
+- v42：算力账（第二十二版 J5）—— gpu_samples.power_w / power_limit_w、
+      gpu_samples_daily.energy_wh。
+- v43：组会汇报编辑（第22版 J4 延伸）—— present_decks 保存每个用户对固定模版
+      演示内容的个性化修改（按 user_id + kind + target_id 唯一）。
 """
 
-CURRENT_VERSION = 31
+CURRENT_VERSION = 43
 
 
 class SchemaTooNew(RuntimeError):

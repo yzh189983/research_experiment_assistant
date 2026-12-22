@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="csrf-token" content="{{ csrf_token }}">
+<script>/* 卡卡皮肤尽早挂到 <html> 上，避免刷新时先闪一下经典皮肤 */
+try{var _ks=localStorage.getItem('rekit-kaka-skin');if(_ks==='christmas'||_ks==='newyear')document.documentElement.setAttribute('data-kaka-skin',_ks);}catch(e){}</script>
 <title>{% block title %}科研实验助手{% endblock %}</title>
 <link rel="stylesheet" href="{{ asset('css/app.css') }}">
 <link rel="stylesheet" href="{{ asset('css/pages.css') }}">
@@ -13,10 +15,9 @@
 <body class="{% block body_class %}{% endblock %}" data-page="{{ active }}">
 <a class="skip-link" href="#main-content" data-i18n="a11y.skip">跳到主要内容</a>
 <header class="nav">
-  <a class="brand" href="/" aria-label="rekit home">
+  <a class="brand" href="/" aria-label="科研实验助手首页">
     <span class="brand-mark" aria-hidden="true"></span>
     <span data-i18n="brand.name">科研实验助手</span>
-    <small>rekit</small>
   </a>
   <nav class="nav-links" aria-label="Primary">
     <a href="/" class="{{ 'on' if active=='exp' }}" data-i18n="nav.experiments" {% if active=='exp' %}aria-current="page"{% endif %}>实验</a>
@@ -35,17 +36,17 @@
       <span id="nav-dm-badge" class="nav-dm-badge" aria-hidden="true" hidden>0</span>
     </a>{% endif %}
     <div class="nav-notify" id="nav-notify">
-      <button type="button" class="nav-bell" id="nav-bell" aria-label="通知" aria-expanded="false" title="通知中心">
+      <button type="button" class="nav-bell" id="nav-bell" aria-label="通知" aria-expanded="false" aria-controls="notify-panel" title="通知中心">
         <span aria-hidden="true">🔔</span>
         <span class="nav-bell-dot" id="nav-bell-dot" hidden>0</span>
       </button>
-      <div class="notify-panel" id="notify-panel" hidden>
+      <div class="notify-panel" id="notify-panel" role="dialog" aria-label="通知" hidden>
         <div class="notify-head"><b>通知</b><button type="button" id="notify-read-all">全部已读</button></div>
         <div class="notify-body" id="notify-body"><p class="notify-empty">暂无通知</p></div>
         <div class="notify-foot" id="notify-foot" hidden><a href="/notifications">查看全部通知 →</a></div>
       </div>
     </div>
-    <button type="button" class="lang-toggle" data-i18n-toggle aria-label="切换语言 / Switch language" title="切换语言 / Switch language">文/A</button>
+    <button type="button" class="lang-toggle" data-i18n-toggle aria-label="切换语言 / Switch language" title="切换语言 / Switch language" data-i18n-title="a11y.langSwitch">文/A</button>
     <div class="account" id="account">
       <button type="button" class="nav-profile-btn{{ ' on' if active in ('profile','settings','security','trash','admin') }}"
               id="account-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="account-menu"
@@ -79,7 +80,7 @@
 </main>
 {% if not no_footer %}
 <footer class="foot">
-  <span data-i18n="brand.name">科研实验助手</span> · rekit
+  <span data-i18n="brand.name">科研实验助手</span>
   <span data-i18n="footer.local">本地运行 · 仅监听 127.0.0.1 · 数据存于 data/</span>
 </footer>
 {% endif %}
@@ -110,45 +111,57 @@
     <span class="sa-av" data-eye-track aria-hidden="true">
       <i class="sa-av-antenna sa-av-antenna-l"></i><i class="sa-av-antenna sa-av-antenna-r"></i>
       <i class="sa-av-eye sa-av-eye-l" data-eye></i><i class="sa-av-eye sa-av-eye-r" data-eye></i>
+      <i class="sa-av-pom"></i>
     </span>
     <div class="sa-id">
       <b>SuperAgent</b>
       <span>自动归类话题 · 上下文续接</span>
     </div>
-    <button type="button" id="sa-trash-btn" class="sa-icon-btn" title="查看 / 返回垃圾箱"
-            aria-label="垃圾箱">垃圾箱</button>
+    <button type="button" id="sa-sessions-btn" class="sa-sessions-btn" aria-expanded="false"
+            aria-controls="sa-sessions" title="打开最近一周会话">
+      <span>最近一周会话</span><b class="sa-sessions-count" id="sa-sessions-count" hidden>0</b>
+    </button>
     <button type="button" id="sa-close" class="sa-icon-btn sa-close" aria-label="关闭">×</button>
   </div>
   <div class="sa-body">
-    <div class="sa-desc">直接问一句就行：相同话题自动续接，新话题自动开。点下方会话可进入该会话内提问。</div>
-    <div class="sa-ask">
-      <div class="composer">
-        <textarea id="sa-input" rows="1" placeholder="直接问 SuperAgent，一句也行…"
-                  aria-label="直接询问 SuperAgent"></textarea>
-        <div class="composer-bar">
-          <select id="sa-model" class="model-pick" data-model-pick aria-label="选择对话模型"
-                  title="选择模型" style="display:none"></select>
-          <span class="composer-hint">Enter 发送 · Shift+Enter 换行</span>
-          <button type="button" id="sa-send" class="composer-send" aria-label="发送" title="发送">
-            <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-              <path d="M10 16V4M5 9l5-5 5 5" fill="none" stroke="currentColor"
-                    stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </button>
+    <div class="sa-dialog">
+      <div class="sa-desc">直接问一句就行：相同话题自动续接，新话题自动开。点上方「最近一周会话」可进入某个会话继续提问。</div>
+      <div class="sa-ask">
+        <div class="composer">
+          <textarea id="sa-input" rows="1" data-no-grow placeholder="直接问 SuperAgent，一句也行…"
+                    aria-label="直接询问 SuperAgent"></textarea>
+          <div class="composer-bar">
+            <select id="sa-model" class="model-pick" data-model-pick aria-label="选择对话模型"
+                    title="选择模型" style="display:none"></select>
+            <span class="composer-hint">Enter 发送 · Shift+Enter 换行</span>
+            <button type="button" id="sa-send" class="composer-send" aria-label="发送" title="发送">
+              <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                <path d="M10 16V4M5 9l5-5 5 5" fill="none" stroke="currentColor"
+                      stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+          </div>
         </div>
       </div>
+      <div class="sa-topic" id="sa-topic" style="display:none"></div>
     </div>
-    <div class="sa-section-row">
-      <div class="sa-section-title" id="sa-section-title">最近一周会话</div>
-      <button type="button" id="sa-box-back" class="sa-mini" style="display:none">返回会话</button>
-    </div>
-    <div class="sa-list" id="sa-list">
-      <div class="sa-skel" aria-hidden="true">
-        <div class="sa-skel-line"></div><div class="sa-skel-line"></div><div class="sa-skel-line"></div>
+    <!-- 最近一周会话：默认收起，点标题栏的按钮再弹出来，把面板留给提问框 -->
+    <div class="sa-sessions" id="sa-sessions" hidden>
+      <div class="sa-sessions-head">
+        <div class="sa-section-title" id="sa-section-title">最近一周会话</div>
+        <button type="button" id="sa-box-back" class="sa-mini" style="display:none">返回会话</button>
+        <button type="button" id="sa-trash-btn" class="sa-icon-btn" title="查看 / 返回垃圾箱"
+                aria-label="垃圾箱">垃圾箱</button>
+        <button type="button" id="sa-sessions-close" class="sa-icon-btn sa-close"
+                aria-label="收起会话列表" title="收起">×</button>
       </div>
-      <span class="sr-only" role="status" data-i18n="common.loading">加载中…</span>
+      <div class="sa-list" id="sa-list">
+        <div class="sa-skel" aria-hidden="true">
+          <div class="sa-skel-line"></div><div class="sa-skel-line"></div><div class="sa-skel-line"></div>
+        </div>
+        <span class="sr-only" role="status" data-i18n="common.loading">加载中…</span>
+      </div>
     </div>
-    <div class="sa-topic" id="sa-topic" style="display:none"></div>
   </div>
 </aside>
 
@@ -162,6 +175,7 @@
   <div class="pod-body" id="pod-body">
     <div class="pod-head">
       <b data-i18n="pod.titleFull">好友 · SuperAgent · 卡卡</b>
+      <button type="button" id="pod-skins" class="pod-skins" title="切换节日皮肤">换肤</button>
       <button type="button" id="pod-collapse" class="pod-collapse" aria-label="收起" data-i18n="pod.collapse">收起</button>
     </div>
     <div class="pod-grid">
@@ -249,9 +263,29 @@
       <span>科研副驾 · 随时待命</span>
     </div>
     <div class="kaka-head-ops">
+      <button type="button" id="kaka-skin-btn" class="kaka-icon-btn kaka-skin-trigger"
+              title="切换好友 / SuperAgent / 卡卡的节日皮肤"
+              aria-expanded="false" aria-controls="kaka-skins">换肤</button>
       <button type="button" id="kaka-skills-btn" class="kaka-icon-btn" title="选择本次对话使用的技能">技能</button>
       <button type="button" id="kaka-clear" class="kaka-icon-btn" title="清空对话">清空</button>
       <button type="button" id="kaka-pop-close" class="kaka-icon-btn kaka-close" aria-label="关闭">×</button>
+    </div>
+  </div>
+  <div class="kaka-skins" id="kaka-skins" hidden>
+    <div class="kaka-skins-head"><b>助手皮肤</b><span>好友 / SuperAgent / 卡卡一起换</span></div>
+    <div class="kaka-skin-grid" role="group" aria-label="助手皮肤">
+      <button type="button" class="kaka-skin-opt" data-kaka-skin-opt="classic" aria-pressed="true">
+        <span class="kaka-skin-swatch sk-classic" aria-hidden="true"></span>
+        <span class="kaka-skin-name">经典</span>
+      </button>
+      <button type="button" class="kaka-skin-opt" data-kaka-skin-opt="christmas" aria-pressed="false">
+        <span class="kaka-skin-swatch sk-christmas" aria-hidden="true"></span>
+        <span class="kaka-skin-name">圣诞</span>
+      </button>
+      <button type="button" class="kaka-skin-opt" data-kaka-skin-opt="newyear" aria-pressed="false">
+        <span class="kaka-skin-swatch sk-newyear" aria-hidden="true"></span>
+        <span class="kaka-skin-name">新年</span>
+      </button>
     </div>
   </div>
   <div class="kaka-skills" id="kaka-skills" style="display:none"></div>
@@ -294,7 +328,7 @@
   <div class="cmdk-box">
     <div class="cmdk-head">
       <span class="cmdk-glyph" aria-hidden="true">⌕</span>
-      <input id="cmdk-input" type="text" placeholder="搜索实验、项目、结论、run…" autocomplete="off"
+      <input id="cmdk-input" type="text" placeholder="搜索页面、动作、实验、项目、结论、run…" autocomplete="off"
              role="combobox" aria-expanded="true" aria-controls="cmdk-list" aria-autocomplete="list">
       <kbd>Esc</kbd>
     </div>

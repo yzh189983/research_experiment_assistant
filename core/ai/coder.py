@@ -6,6 +6,7 @@
 3. 必须自动检测 GPU，没有就用 CPU；默认小规模，可用环境变量放大。
 4. 数据拿不到时必须降级到合成数据继续跑完，不能直接崩。
 5. 异常要打印完整 traceback 并以非零码退出，方便判失败。
+6. 支持 REKIT_SMOKE=1 的试跑契约：1–2 步、小 batch、输出到 smoke/、结束打印 @@SMOKE_OK。
 """
 import json
 import re
@@ -45,7 +46,12 @@ PROMPT = """请把下面这份实验方案实现成**一个**可执行的 Python
 5. 每算出一个指标立刻 print("@@METRIC name=<指标名> value=<数值> step=<整数>", flush=True)，
    指标名与方案 metrics.name 一致；关键阶段打印 [stage] xxx 便于监控。
 6. 从环境变量 SEED 读随机种子并打印 [env] seed=...；主流程用 try/except 包住，异常打印 traceback 后 sys.exit(1)。
-7. 不要输出解释、不要输出思考过程、不要分步说明，只输出最终 JSON。
+7. 必须支持试跑契约：读环境变量 REKIT_SMOKE，等于 1 时把训练 / 评估步数截到 1–2 步、
+   batch size 取小值（如 2）、数据只取一个 batch，跳过 wandb / HF 上传 / 长耗时评估等外部副作用，
+   输出目录切到 smoke/（可用 REKIT_SMOKE_OUTPUT，默认 smoke），不覆盖正式产物；
+   正常结束先 print("@@SMOKE_OK", flush=True) 再退出 0，失败时非零退出并保留可读错误。
+   环境变量不存在时行为与原来完全一致。
+8. 不要输出解释、不要输出思考过程、不要分步说明，只输出最终 JSON。
 
 输出 JSON：
 {{
@@ -309,14 +315,17 @@ def fallback_code(plan):
 """
 import os, sys, random, math, traceback
 
+SMOKE = os.environ.get("REKIT_SMOKE") == "1"
 random.seed(42)
-STEPS = int(os.environ.get("STEPS", 30))
+STEPS = 2 if SMOKE else int(os.environ.get("STEPS", 30))
 SCALE = os.environ.get("SCALE", "small")
+OUTPUT_DIR = os.environ.get("REKIT_SMOKE_OUTPUT", "smoke") if SMOKE else "outputs"
 
 
 def main():
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
     print("[stage] 初始化", flush=True)
-    print(f"[init] scale={{SCALE}} steps={{STEPS}}", flush=True)
+    print(f"[init] scale={{SCALE}} steps={{STEPS}} smoke={{SMOKE}}", flush=True)
 
     print("[stage] 训练", flush=True)
     best = 0.0
@@ -333,6 +342,8 @@ def main():
     print(f"[result] best_{m0}={{best:.6f}}", flush=True)
     print("=== 结果汇总 ===", flush=True)
     print(f"best_{m0}: {{best:.6f}}", flush=True)
+    if SMOKE:
+        print("@@SMOKE_OK", flush=True)
 
 
 if __name__ == "__main__":

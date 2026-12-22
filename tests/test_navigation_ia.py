@@ -156,26 +156,46 @@ class NavigationIATest(unittest.TestCase):
             self.assertEqual(self._get(path).status_code, 200, path)
 
     def test_hosts_page_has_terminal_and_observe_entries(self):
-        db.ex("DELETE FROM hosts WHERE name='ia-test-ssh'")
+        db.ex("DELETE FROM hosts WHERE name IN ('ia-test-ssh', 'ia-test-ssh-2')")
         hid = db.ex("INSERT INTO hosts(user_id,name,host,port,username,auth_type,password,"
                     "workdir,python_bin,gpu,kind,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                     (U_MEMBER, "ia-test-ssh", "127.0.0.1", 2222, "u", "password", "p",
                      "/tmp", "python3", 0, "ssh", db.now()))
+        hid2 = db.ex("INSERT INTO hosts(user_id,name,host,port,username,auth_type,password,"
+                     "workdir,python_bin,gpu,kind,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                     (U_MEMBER, "ia-test-ssh-2", "127.0.0.2", 2223, "u2", "password", "p",
+                      "/tmp", "python3", 0, "ssh", db.now()))
         try:
             html = self._get("/hosts").get_data(as_text=True)
             self.assertIn('href="/terminal/%s"' % hid, html)
             self.assertIn('href="/terminal/%s/observe"' % hid, html)
 
-            # 终端页顶栏高亮「服务器」、换服务器回 /hosts、且不显示页脚（占满视口）
+            # 终端页顶栏高亮「服务器」、不再有「换服务器」按钮，点左侧主机名展开下拉直接切换
             term = self._get("/terminal/%s" % hid)
             self.assertEqual(term.status_code, 200)
             thtml = term.get_data(as_text=True)
             self.assertIn('data-page="hosts"', thtml)
-            self.assertIn('href="/hosts"', thtml)
+            self.assertNotIn('data-i18n="terminal.switchHost"', thtml)
+            self.assertNotIn('<a class="btn" href="/hosts"', thtml)
+            self.assertIn('id="host-switch-btn"', thtml)
+            self.assertIn('aria-haspopup="menu"', thtml)
+            self.assertIn('id="host-menu"', thtml)
+            self.assertIn('href="/terminal/%s"' % hid2, thtml)
+            # 左上角只显示服务器名称，不再附带 用户名@地址:端口；下拉里仍保留地址便于区分
+            trigger = re.search(r'<button[^>]*id="host-switch-btn".*?</button>', thtml, re.S).group(0)
+            self.assertIn('ia-test-ssh', trigger)
+            self.assertNotIn('u@127.0.0.1', trigger)
+            self.assertNotIn('class="addr"', trigger)
+            self.assertIn('u2@127.0.0.2:2223', thtml)
             self.assertNotIn('<footer class="foot">', thtml)
-            self.assertEqual(self._get("/terminal/%s/observe" % hid).status_code, 200)
+
+            # 只读观察页切换服务器时保持只读模式
+            obs = self._get("/terminal/%s/observe" % hid)
+            self.assertEqual(obs.status_code, 200)
+            ohtml = obs.get_data(as_text=True)
+            self.assertIn('href="/terminal/%s/observe"' % hid2, ohtml)
         finally:
-            db.ex("DELETE FROM hosts WHERE name='ia-test-ssh'")
+            db.ex("DELETE FROM hosts WHERE name IN ('ia-test-ssh', 'ia-test-ssh-2')")
         # 不存在的主机回服务器页
         r = self._get("/terminal/999999")
         self.assertEqual(r.status_code, 302)

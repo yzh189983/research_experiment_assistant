@@ -268,6 +268,11 @@ DEFAULTS = {
         "monthly_cost": 0,
         "notify_admins": True,
     },
+    "energy": {
+        # J5：电力排放因子（kgCO2e/kWh）。默认留空：留空只显示 kWh，不替用户猜；
+        # 填了才换算碳排，因子来源与取值由用户负责。
+        "emission_factor": None,
+    },
     "trash": {
         # E5：回收站保留天数，到期由后台线程物理清理。
         "keep_days": 30,

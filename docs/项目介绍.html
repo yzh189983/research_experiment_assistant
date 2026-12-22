@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>科研实验助手 rekit · 项目介绍</title>
+<title>科研实验助手 · 项目介绍</title>
 <style>
 :root{
   --paper:#FFFFFF; --bg:#F5F7FA; --text:#1A1A18; --muted:#666B78;
@@ -241,7 +241,7 @@ body{padding-left:var(--nav-w)}
 <div class="paper">
 
   <div class="topbar">
-    <div class="brand"><span class="brand-mark"></span>科研实验助手 <span style="color:var(--muted);font-weight:400">/ rekit</span></div>
+    <div class="brand"><span class="brand-mark"></span>科研实验助手</div>
     <nav>
       <a href="#overview">概述</a>
       <a href="#workflow">流程</a>
@@ -256,15 +256,15 @@ body{padding-left:var(--nav-w)}
   </div>
 
   <header class="masthead">
-    <div class="eyebrow">Project Brief · v1.1 · 2026</div>
+    <div class="eyebrow">Project Brief · v1.10 · 2026-12</div>
     <h1>科研实验助手</h1>
     <div class="sub">从一个研究想法，到一份跑完的实验报告。</div>
     <div class="meta">
       <span><b>形态</b>　本地优先 · Web + CLI 双入口</span>
-      <span><b>规模</b>　约 4,500 行核心代码</span>
-      <span><b>入口</b>　https://127.0.0.1:7788 · rekit</span>
+      <span><b>规模</b>　约 10.5 万行代码（core / web + 模板 + 前端）</span>
+      <span><b>入口</b>　https://127.0.0.1:7788</span>
       <span><b>源码</b>　<a href="https://github.com/yzh189983/research_experiment_assistant" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;border-bottom:1px dashed var(--accent)">github.com/yzh189983/research_experiment_assistant</a></span>
-      <span><b>状态</b>　账号 / 个人主页 / 服务器运行态 / HTTPS 安全加固已上线</span>
+      <span><b>状态</b>　第 22 版已上线 · 组会汇报 / 消融 / 算力账 / 运行止损 / 界面打磨</span>
     </div>
     <div class="tags">
       <span class="tag">Flask</span>
@@ -279,7 +279,11 @@ body{padding-left:var(--nav-w)}
       <span class="tag blue">结果核验 / 审计轨迹</span>
       <span class="tag violet">副驾驶 checkpoint</span>
       <span class="tag blue">事件日志 / 断点恢复</span>
-      <span class="tag violet">自动化测试 35 项</span>
+      <span class="tag violet">自动化测试 980+ 项</span>
+      <span class="tag blue">想法池 / 数据同步 / 多种子重复</span>
+      <span class="tag blue">文献雷达 / 错误分析 / 消融表</span>
+      <span class="tag violet">组会汇报编辑</span>
+      <span class="tag violet">算力账 / 运行止损</span>
       <span class="tag amber">期刊风实验档案</span>
     </div>
   </header>
@@ -288,11 +292,12 @@ body{padding-left:var(--nav-w)}
     <div class="lbl">核心结论速览 / ABSTRACT</div>
     <p>这是一个把科研想法<strong>落地为可复现实验并自动收尾</strong>的本地工作台。它不替你做科研判断，而是把「写代码、连服务器、盯日志、汇总结果、管理账号与查看运行态」这些重复劳动接管掉。</p>
     <ul>
-      <li>全链路自动化：创新点 → 方案 → 代码 → SSH 部署 → 监控 → 总结</li>
-      <li>本地可控：数据、代码、密钥都留在自己机器上，自带网页终端工作台（七标签侧栏）</li>
+      <li>全链路自动化：创新点 → 方案 → 代码 → 本机 / SSH 部署 → 监控 → 总结（含多种子重复与消融）</li>
+      <li>本地可控：数据、代码、密钥都留在自己机器上，自带网页终端工作台（七标签 + 文件模式 + 文件助手）</li>
       <li>多账号协作：自助注册、登录改密、个人主页保存科研工作者档案</li>
       <li>运行态可视：服务器任务 step 进度 + SSH 扫描手动 Python 脚本</li>
-      <li>人机协作：每个阶段都能介入修改，方案与代码均可编辑</li>
+      <li>人机协作：每个阶段都能介入修改，方案、代码、演示页均可编辑</li>
+      <li>交付与复盘：组会汇报、项目阶段报告、论文素材包、算力账与运行止损</li>
       <li>定位错位竞争：不做“通用 AI 科学家”，做“个人科研者的中文 AI 实验台”</li>
     </ul>
   </div>
@@ -342,7 +347,7 @@ body{padding-left:var(--nav-w)}
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg></div>
-        <h3>网页终端工作台</h3><p>xterm.js + WebSocket + paramiko 真 PTY，自动注入 UTF-8 locale，中文不乱码。右侧七个标签把远程主机变成工作台：文件浏览、预览与就地编辑、SFTP 上传与下载、删除（默认上锁，开启后可用，目录递归删除需确认两次）、进程与显存归属、日志尾随、环境快照与 diff、端口转发、会话录制与检索，外加自然语言转命令。</p>
+        <h3>网页终端工作台</h3><p>xterm.js + WebSocket + paramiko 真 PTY，自动注入 UTF-8 locale，中文不乱码。右侧七个标签把远程主机变成工作台：资源监控、进程与显存归属、命令片段与自然语言转命令、实验联动、环境快照与 diff、端口转发、会话录制与检索；顶部可切到「文件」模式：目录搜索与可拖拽分栏、代码 / Markdown / CSV / 图片 / PDF 预览、就地编辑、SFTP 上传下载与受保护的删除，右侧卡卡结合当前文件回答并给出待确认的分步命令卡片。</p>
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg></div>
@@ -359,6 +364,18 @@ body{padding-left:var(--nav-w)}
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 5h16v14H4z"/><path d="M4 10h16M9 5v14"/><path d="M13 14l2 2 3-4"/></svg></div>
         <h3>实验台账</h3><p>从「一次跑完」到「一组实验看得懂」：假设台账给出建议判定（采纳才落审计）、项目级组合矩阵一屏看 Δ / 判据 / 假设 / 花费、失败按签名聚类可批量重排、参数敏感性指出下一轮往哪收缩、有依赖的步骤串成流水线、两次 run 按数据 &gt; 代码 &gt; 超参归因、多实验同组对比可固定效应合并（附 I²）、每点成本排序。只摆事实与建议，不替人下结论。</p>
+      </div>
+      <div class="card">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19V9m5 10V5m5 14v-8m5 8V7"/><path d="M3 21h18"/></svg></div>
+        <h3>分析、汇报与运行护栏（第二十二版）</h3><p>文献雷达保存检索条件，首次只建基线，新论文进「待读」且不自动收藏；错误分析台从 CSV / JSONL 抽样错例，打自由标签、复核，并按 <code>sample_id</code> 对齐两次 review 看「修好 / 新坏」；消融批次让基线与每个变体各自独立 run，消融表固定输出 Δ / 95% CI / 成本耗时；组会汇报从已有报告组页，支持就地编辑、富文本格式、分项入场动画、插入文本框 / 图片、AI 侧边栏与离线 HTML / PPTX / 打印导出；算力账按 GPU 功率采样做梯形积分，可选排放因子换算碳排；运行止损按最长时长 / 花费 / 最晚跑完自动停止跑飞的 run，停止失败有上限重试并留事件与审计。</p>
+      </div>
+      <div class="card">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg></div>
+        <h3>界面与体验打磨（第二十一版）</h3><p>首页实验卡直接显示最近一次正式运行与主指标；新建实验把 baseline、执行位置、目录、下载源收进可折叠的「高级设置」并就地表单校验；全局搜索能直达页面与动作，并扩展到服务器、数据集、想法、文献；代码编辑器自动保存并带离开保护；实验页提供「精简模式 / 完整模式」。对比度、原生控件、字号下限、窄屏与长文本溢出、通知 / ⌘K 焦点、减少动效与英文覆盖一并收口，项目页标签栏在当前标签滚入视野。</p>
+      </div>
+      <div class="card">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19V9m5 10V5m5 14v-8m5 8V7"/><path d="M3 21h18"/></svg></div>
+        <h3>从想法到重复（第二十版）</h3><p>补上实验两端的六个断点：研究想法池让「还没决定做不做」的题目也有地方待（查重只提示、评分只作参考、转实验只预填）；数据集同步把目录在本机与执行机之间搬运，带进度、断点与 sha256 校验，传完可登记为数据版本；开跑前试跑先把 1–2 步跑通，试跑不进统计与报告，baseline 代码只做静态检查不冒充通过；运行进度预测给剩余时间与花费区间，按「最晚跑完 / 剩余预算 / 停滞 / 即将完成」各提醒一次、只提醒不杀 run；检查点登记把哪一版权重是 best、对应什么 step 与指标讲清，可导模型卡、可带路径去评估 / 续跑；多种子重复用同配置换 seed 跑 N 次，直接给 n、均值 ± 标准差与「差值是否落在种子噪声内」，把提升与种子噪声分开。</p>
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19V9m5 10V5m5 14v-8m5 8V7"/><path d="M3 21h18"/></svg></div>
@@ -382,7 +399,7 @@ body{padding-left:var(--nav-w)}
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18z"/></svg></div>
-        <h3>可访问性与国际化</h3><p>右上角一键切换中英文（按钮随语言显示「文」/「EN」，534 个 i18n key（模板里用到 300+ 处），动态串走千余条整句映射且只在英文界面按需下载，用户创建内容保持原文）；后端错误统一带 <code>E_*</code> 错误码再按语言翻译，英文界面不会弹中文报错。skip link、焦点描边、Esc 关弹窗与 Tab 焦点陷阱、表单 label 与图标 aria-label 让键盘与读屏用户可用；配色对比度全部达到 WCAG AA，列表加载用骨架屏避免跳动。</p>
+        <h3>可访问性与国际化</h3><p>右上角一键切换中英文（按钮随语言显示「文」/「EN」，555 个界面 key + 近 1900 条整句映射且只在英文界面按需下载，用户创建内容保持原文；英文模式已覆盖八个主要页面，运营看板长尾与部分通知正文仍为中文并以 EN (beta) 标注）；后端错误统一带 <code>E_*</code> 错误码再按语言翻译。skip link、可见焦点环、Esc 关弹窗与 Tab 焦点陷阱、表单 label 与图标 aria-label 让键盘与读屏用户可用；配色对比度达到 WCAG AA，系统开启「减少动效」时装饰动画统一停用，列表加载用骨架屏避免跳动，窄屏与长文本溢出已治理。</p>
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18M7 15l4-4 3 3 5-6"/></svg></div>
@@ -394,11 +411,11 @@ body{padding-left:var(--nav-w)}
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg></div>
-        <h3>缩略卡片工作台</h3><p>首页、项目、设置与个人主页都收成缩略卡片：默认只显示摘要，点开看详情，信息密度更低。实验页更克制：只留创新点、实验方案、代码、实验结论四张主线卡，AI 可信、预注册判据、过程审计、成本与复现改成按钮弹出查看——主线四步先看完，需要证据时再点开。</p>
+        <h3>缩略卡片工作台</h3><p>首页、项目、设置与个人主页都收成缩略卡片：默认只显示摘要，点开看详情，信息密度更低。实验页更克制：只留创新点、实验方案、代码、实验结论四张主线卡，AI 可信、预注册判据、过程审计、成本与复现改成按钮弹出查看；另可切「精简模式」，只保留当前阶段与下一步，其余卡片收成一行，偏好记在本地并可随时切回完整模式。</p>
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="8" width="16" height="12" rx="4"/><path d="M12 4v4M9 14h.01M15 14h.01M9 17h6"/></svg></div>
-        <h3>卡卡智能体</h3><p>右下角的卡卡会眨眼、点头、浮动；实验页工作台按阶段给出阻塞项与下一步，能写实验脚本、盯运行异常、总结结果并播报到项目群。左下角独立的 SuperAgent 侧边栏按话题管理最近一周会话，可直接问或进入会话内问，过时会话可移入垃圾箱并恢复 / 彻底删除。对话可勾选本次使用的技能（支持从 ClawHub 官方技能市场搜索导入），每条回答都能「看依据」，顶部还有 <code>15K / 128K</code> 式的上下文用量条。模型与上下文窗口可在设置页单独配置。</p>
+        <h3>卡卡智能体</h3><p>右下角的卡卡会眨眼、点头、浮动；实验页工作台按阶段给出阻塞项与下一步，能写实验脚本、盯运行异常、总结结果并播报到项目群。左下角独立的 SuperAgent 侧边栏以提问框为主体；标题栏的「最近一周会话」按钮可弹出会话列表，点某个会话就能进入其中继续问，过时会话可移入垃圾箱并恢复 / 彻底删除。对话可勾选本次使用的技能（支持从 ClawHub 官方技能市场搜索导入），每条回答都能「看依据」，顶部还有 <code>15K / 128K</code> 式的上下文用量条。终端文件模式的卡卡结合当前主机、目录与正在看的文件回答问题，需要操作机器时拆成待确认的命令卡片。模型与上下文窗口可在设置页单独配置。</p>
       </div>
       <div class="card">
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 5h16v14H4zM4 10h16M10 10v9"/></svg></div>
@@ -570,8 +587,8 @@ body{padding-left:var(--nav-w)}
     <div class="layers">
       <div class="layer"><div class="lh">表现层</div><div class="chips"><span class="chip">Jinja 模板 · 期刊风 CSS</span><span class="chip">个人主页 / 服务器运行态</span><span class="chip">xterm.js（本地副本）</span><span class="chip">SSE 实时推送 · Last-Event-ID 断线补发</span><span class="chip">canvas 折线图</span><span class="chip">rekit CLI（doctor --fix）</span></div></div>
       <div class="layer"><div class="lh">应用层</div><div class="chips"><span class="chip">app.py · 页面路由 / 全局钩子 / WebSocket</span><span class="chip">web.api_bp · 201 个 API 路由（Blueprint）</span><span class="chip">实验 / 判据 / 审计 / 用量 API</span><span class="chip">资产 / 统计 / 护栏 / 复现包 / 对账 API</span><span class="chip">报告导出 API + 打印页</span><span class="chip">后台任务调度 · 僵尸任务巡检</span><span class="chip">bootstrap 重启恢复</span></div></div>
-      <div class="layer"><div class="lh">核心层</div><div class="chips"><span class="chip">auth 鉴权</span><span class="chip">crypto 加密 / 脱敏</span><span class="chip">planner 方案生成</span><span class="chip">coder 代码生成</span><span class="chip">ssh_runner 部署 / 环境快照</span><span class="chip">monitor 监控 · 心跳</span><span class="chip">guard 指标护栏 / 自动处置</span><span class="chip">stats 校正 / 效应量</span><span class="chip">repro 复现包</span><span class="chip">subscriptions 邮件 / Webhook 订阅</span><span class="chip">bus 事件日志</span><span class="chip">summarizer 总结</span><span class="chip">verify 结果核验</span><span class="chip">report 报告导出</span><span class="chip">gitlineage 快照谱系</span><span class="chip">terminal 会话</span></div></div>
-      <div class="layer"><div class="lh">数据层</div><div class="chips"><span class="chip">SQLite：users / hosts / experiments / runs / metrics / events / stream_events / audit_log / usage_log</span><span class="chip">project_datasets / conclusions / conclusion_refs / project_templates</span><span class="chip">project_gpu_resources / project_gpu_reservations</span><span class="chip">runs.heartbeat_at / env_json / git_sha / dataset_json / stats_json / notified_at</span><span class="chip">stream_events 事件日志（重启可补发）</span><span class="chip">experiments.criteria_json / mode / checkpoint / guard_json</span><span class="chip">users.profile_json / notify_json</span><span class="chip">data/config.json 集中配置 + config.example</span><span class="chip">本地 git 工作区</span></div></div>
+      <div class="layer"><div class="lh">核心层</div><div class="chips"><span class="chip">auth 鉴权</span><span class="chip">crypto 加密 / 脱敏</span><span class="chip">planner 方案生成</span><span class="chip">coder 代码生成</span><span class="chip">ssh_runner 部署 / 环境快照</span><span class="chip">monitor 监控 · 心跳</span><span class="chip">guard 指标护栏 / 运行止损 / 自动处置</span><span class="chip">stats 校正 / 效应量</span><span class="chip">replication 多种子重复 / ablation 消融</span><span class="chip">eta 进度预测 / energy 算力账 / litwatch 文献雷达</span><span class="chip">present / present_edit 组会汇报</span><span class="chip">error_analysis 错误分析 / smoke 试跑</span><span class="chip">repro 复现包</span><span class="chip">subscriptions 邮件 / Webhook 订阅</span><span class="chip">bus 事件日志</span><span class="chip">summarizer 总结</span><span class="chip">verify 结果核验</span><span class="chip">report 报告导出</span><span class="chip">gitlineage 快照谱系</span><span class="chip">terminal / term_assistant 终端与文件助手</span></div></div>
+      <div class="layer"><div class="lh">数据层</div><div class="chips"><span class="chip">SQLite：users / hosts / experiments / runs / metrics / events / stream_events / audit_log / usage_log</span><span class="chip">project_datasets / conclusions / conclusion_refs / project_templates</span><span class="chip">project_gpu_resources / project_gpu_reservations</span><span class="chip">ideas / data_transfers / checkpoint_meta / run_batches</span><span class="chip">ref_watches / ref_feed_items / error_reviews / error_cases / present_decks</span><span class="chip">runs.heartbeat_at / env_json / git_sha / dataset_json / stats_json / eta_json / ablation_json</span><span class="chip">gpu_samples.power_w / gpu_samples_daily.energy_wh</span><span class="chip">stream_events 事件日志（重启可补发）</span><span class="chip">experiments.criteria_json / mode / checkpoint / guard_json</span><span class="chip">users.profile_json / notify_json / present_decks 个人演示覆盖层</span><span class="chip">data/config.json 集中配置 + config.example</span><span class="chip">本地 git 工作区</span></div></div>
     </div>
   </section>
 
@@ -595,13 +612,13 @@ body{padding-left:var(--nav-w)}
 
   <section id="roadmap">
     <div class="sec-head"><span class="sec-num">07</span><h2>优化路线与落地情况</h2><span class="en">Roadmap</span></div>
-    <p class="lead">按优先级分组。下面只列要点，完整的背景、做法与收益见配套文档《07-项目优化建议-第7版》（质量层 T1–T36、功能层 F1–F24 已全部落地，历史建议见 <code>docs/需求文档/已完成/</code>）；好友与协作域 H1–H7 见《08-项目优化建议-第8版》，2026-11-26 全部落地。</p>
+    <p class="lead">按优先级分组。下面只列要点，完整的背景、做法与收益见 <code>docs/需求文档/已完成/</code>：已归档第 1–22 版产品路线图与 5 份专题建议，最近落地的是第 20 版「从想法到重复」、第 21 版「界面与体验打磨」、第 22 版「分析、汇报与运行护栏」以及组会汇报编辑页体验优化（2026-12-22）。</p>
     <div class="road">
       <div class="rgroup p0 road-full">
         <div class="rank">P0 · 工程地基（2026-11-18 已完成）</div>
         <h3>可靠性与可维护性</h3>
         <ul>
-          <li><b style="color:var(--accent)">✓ 自动化测试 + CI（已完成）</b>：124 项单测覆盖 crypto / verify / db / report / stats / guard / repro / api，临时 data 目录隔离，零依赖可运行</li>
+          <li><b style="color:var(--accent)">✓ 自动化测试 + CI（已完成）</b>：980+ 项自动化测试覆盖 crypto / verify / db / report / stats / guard / repro / api 与各版新能力，临时 data 目录隔离；CI 跑语法检查、ruff 与覆盖率地板</li>
           <li><b style="color:var(--accent)">✓ 事件持久化与任务恢复（已完成）</b>：SSE 事件落库、断线按游标补发、重启不丢；运行带心跳、僵尸任务自动巡检恢复</li>
           <li><b style="color:var(--accent)">✓ 依赖 / 配置规范（已完成）</b>：pyproject 与 requirements 对齐、`.gitignore` 防凭据误提交、`config.example`、`doctor --fix` 一键补装</li>
           <li><b style="color:var(--accent)">✓ app.py Blueprint 拆分（已完成）</b>：54 个 API 路由归入 api_bp，页面路由与 WebSocket 保留，零行为变化</li>
@@ -664,7 +681,7 @@ body{padding-left:var(--nav-w)}
           <li><b style="color:var(--accent)">✓ 任务模板与批量实验（已完成）</b>：4 个模板 + JSON 参数矩阵批量创建 + 对比表 + 失败项断点续跑</li>
           <li><b style="color:var(--accent)">✓ 成本与用量统计（已完成）</b>：LLM token 账本 + 预算告警</li>
           <li><b style="color:var(--accent)">✓ 交互细节（已完成）</b>：换文稿 / 日志搜索折叠 / 移动端 / 首页最近运行告警</li>
-          <li><b style="color:var(--accent)">✓ 可访问性与国际化（已完成）</b>：中英文一键切换（534 个 key，映射按需下载）、键盘可达（skip link / 焦点描边 / Esc / 焦点陷阱）、表单 label 全覆盖、对比度达 WCAG AA</li>
+          <li><b style="color:var(--accent)">✓ 可访问性与国际化（已完成）</b>：中英文一键切换（555 个界面 key + 近 1900 条整句映射，映射按需下载）、键盘可达（skip link / 焦点描边 / Esc / 焦点陷阱）、表单 label 全覆盖、对比度达 WCAG AA；第 21 版补齐通知与 ⌘K 焦点陷阱、减少动效兜底与八个主要页面的英文覆盖（EN beta）</li>
           <li><b>垂直领域包 / 收尾清理（暂不实现）</b>：医学 VQA 实验包与依赖、示例工程收尾</li>
         </ul>
       </div>
@@ -781,13 +798,61 @@ body{padding-left:var(--nav-w)}
           <li><b style="color:var(--accent)">✓ G6 队列优先级与运行时间窗（已完成）</b>：运行 / 批量提交可勾「排队运行」、选优先级与最早开始时间；巡检按「优先级降序、id 升序」取队首，时间窗到点才拉起；同项目默认同时 1 个（<code>REKIT_MAX_PROJECT_RUNS</code>，空闲自动放开），队列面板说明「为什么还没跑」；不设优先级 / 时间时排序与升级前一致</li>
         </ul>
       </div>
+      <div class="rgroup p2 road-full">
+        <div class="rank">P0 · 从想法到重复（2026-12-10 已完成）</div>
+        <h3>第二十版 H1–H6</h3>
+        <ul>
+          <li><b style="color:var(--accent)">✓ H1 研究想法池（已完成）</b>：项目页「想法」标签，收件箱 / 评估中 / 已转实验 / 已放弃四态；四项人工评分可留空、只作排序参考；录入做归一化查重只提示不合并；放弃必须写原因并进审计；转实验只预填标题 / 正文，创建成功后回填 <code>promoted_experiment_id</code> 并把关联文献挂到实验；viewer 只读，非成员 404，不创建想法时项目页与旧流程一致</li>
+          <li><b style="color:var(--accent)">✓ H2 数据集同步（已完成）</b>：<code>data_transfers</code> 记方向 / 两端路径 / 状态 / 进度 / 清单 / 校验；后台线程搬运，页面 2 秒轮询进度、可取消、分片保留；有 rsync 且密钥登录走 rsync，否则 SFTP 断点续传，本机到本机直接复制；传完按数据清单同一口径校验（大文件采样标 <code>sampled</code>），缺失 / 大小 / 哈希分开列；默认不删多余文件、覆盖前确认、拒绝 <code>..</code> 与越权主机；校验通过后可登记为版本，内容一致复用、不一致新建且不改旧 URL</li>
+          <li><b style="color:var(--accent)">✓ H3 开跑前试跑（已完成）</b>：<code>runs.purpose=smoke</code> + <code>smoke_json</code>，生成代码读 <code>REKIT_SMOKE</code> 截短步数、跳过外部副作用、输出 smoke/、结束打印 <code>@@SMOKE_OK</code>；试跑走现有 runner 与队列，但指标不落 metrics、不进台账 / 统计 / 对比 / 报告、不触发结论失效；超时 10 分钟、预算 1/10 预扣、单实验单试跑；无契约代码只做静态检查并明确写「未实际启动」；项目可配置「正式运行前必须试跑」，默认关</li>
+          <li><b style="color:var(--accent)">✓ H4 运行进度预测（已完成）</b>：<code>core/analysis/eta.py</code> 按指标 step + 日志总步数外推，缺总步数时退回同实验 / 同主机历史并标「样本不足」；每 60 秒写 <code>eta_json</code>，只给区间与依据，不给精确假象；超期 / 超预算 / 停滞 / 即将完成四类提醒每类每 run 一次，只提醒不自动停；队列页给「预计开始」区间，项目设置按月看预计 vs 实际误差</li>
+          <li><b style="color:var(--accent)">✓ H5 检查点登记（已完成）</b>：<code>checkpoint_meta</code> 按 <code>(run_id, path)</code> 唯一登记 step / epoch / 指标 / best / last / 来源；文件名与日志双通道识别，识别不出留「待确认」可手填，指标取该 step 最近值、取不到留空不冒充；可标 best / last、导出模型卡（哈希 / run / commit / 数据版本 / seed）、用此检查点预填评估或续跑；只存元数据与哈希，远端文件消失或大小变化标「已失效」</li>
+          <li><b style="color:var(--accent)">✓ H6 多种子重复（已完成）</b>：<code>run_batches.kind='replication'</code> 带 <code>source_run_id / n / seed_policy</code>，<code>runs.replicate_of_run_id</code> 串组；复用源 run 代码快照 / 数据版本 / 参数 / 主机，seed 不重复；汇总 n、均值、标准差、95% t 区间（样本 &lt; 3 不给区间）；与对照 run 比差值，落在种子噪声内标「不结论」；提交前 n × 单次预估预扣、预算不足 402；报告（HTML / Markdown / Word / TeX）出现「重复与不确定性」，不做重复时报告不变；外部导入 run 不能作源</li>
+        </ul>
+      </div>
+      <div class="rgroup p1 road-full">
+        <div class="rank">P1 · 界面与体验打磨（2026-12-22 已完成）</div>
+        <h3>第二十一版 F1–F4、V1–V5、I1–I8</h3>
+        <ul>
+          <li><b style="color:var(--accent)">✓ F1 首页实验卡补最近运行与主指标（已完成）</b>：卡片直接显示最近一次正式 run 的时间 / 状态与主指标（判据主指标优先，回退方案首个指标）；试跑不覆盖正式 run，没有 run 显示「还没有运行」；查询次数不随卡片数增加</li>
+          <li><b style="color:var(--accent)">✓ F2 全局搜索扩展（已完成）</b>：⌘K 增加「页面与动作」分组（新建实验、设置、服务器、回收站、通知、账号安全、运营、使用指南），并可搜服务器 / 数据集 / 想法 / 文献；沿用现有权限过滤，搜索页同步类型筛选与分页</li>
+          <li><b style="color:var(--accent)">✓ F3 新建实验分层（已完成）</b>：所属项目 / 标题 / 创新点 / 模板常驻，baseline、执行位置、目录、下载源、GPU 检测与批量参数收进可折叠「高级设置」，标题行显示当前选择摘要；主按钮固定在面板底部，校验就地提示；自动存草稿未启用，保留手动「存为草稿」</li>
+          <li><b style="color:var(--accent)">✓ F4 代码编辑自动保存与离开保护（已完成）</b>：输入停顿后自动保存并显示「未保存 / 保存中 / 已保存 / 保存失败」，保存串行化；切文件、运行前先落盘；存在未保存修改时离开页面或站内跳转需确认</li>
+          <li><b style="color:var(--accent)">✓ V1–V5 视觉与可访问性收口（已完成）</b>：强调色文字与主按钮达到 WCAG AA；补齐 search / date / time / datetime-local 等原生控件样式；承载信息的中文字号不低于 12px；圆角 / 阴影 / 颜色 token 收敛；补全 Windows / Linux 中文衬线字体回退（Windows 实机字体截图待补验）</li>
+          <li><b style="color:var(--accent)">✓ I1–I8 交互、响应式与英文覆盖（已完成）</b>：修复重复 id 导致「AI 自审」错绑；390 / 768 / 1440 宽度下治理横向溢出与长文本撑破；首页删除入口聚焦 / 触屏可见；通知面板与 ⌘K 补齐 Esc、方向键、焦点陷阱与焦点归还；项目页标签栏在窄屏可发现并自动滚入当前标签；减少动效全局兜底；英文覆盖回归并以 EN (beta) 标注未覆盖范围；实验页新增「精简 / 完整模式」</li>
+        </ul>
+      </div>
+      <div class="rgroup p0 road-full">
+        <div class="rank">P0 · 分析、汇报与运行护栏（2026-12-22 已完成）</div>
+        <h3>第二十二版 J1–J6</h3>
+        <ul>
+          <li><b style="color:var(--accent)">✓ J1 文献雷达（已完成）</b>：项目「文献」折叠区保存检索条件（关键词 / 可选作者 / 起始年 / 每天或每周）；首次只建基线不推送历史论文，之后只把新命中写入待读候选（DOI / arXiv id / 标题去重，已收藏与已有候选跳过）；单次最多推 10 条、每项目最多 10 条订阅，默认只发站内通知、不自动收藏；候选可收藏 / 转想法 / 忽略；外部检索关闭或超时静默降级并保留上次成功时间；viewer 只读</li>
+          <li><b style="color:var(--accent)">✓ J2 错误分析台（已完成）</b>：实验页「更多 → 错误分析…」从已登记 CSV / JSONL 产物或上传文件读取预测，显式选列映射（不猜列），默认按 <code>label != prediction</code> 或分数阈值 / top-k 筛选；服务端随机抽样与分页；自由标签（补全）、备注、待复核 / 已复核 / 已修复 / 不修状态与批量操作；两个 review 按 <code>sample_id</code> 对齐给「两次都错 / 修好 / 新坏 / 两次都对」四类计数与标签汇总（缺 id 或重复 id 明确报错）；导出 Markdown / CSV，勾选后才进报告与论文素材包；不调用 LLM</li>
+          <li><b style="color:var(--accent)">✓ J3 消融批次与消融表（已完成）</b>：<code>run_batches.kind='ablation'</code>，<code>base</code> 合并 <code>variants[].params</code>，同组共用 seed、代码快照与数据版本；每个变体独立 run（<code>runs.ablation_json</code>）；取消与矩阵一致；消融表固定列（变体 / 主指标 / Δ / 95% CI / 成本耗时 Δ / 状态），失败 / 缺失 / 无基线行保留并标状态，n&lt;3 不给 CI；报告、对比与论文素材包带表；内置消融模板改为一次 run 只跑一个变体并读取 <code>REKIT_PARAM_*</code> / <code>params.json</code></li>
+          <li><b style="color:var(--accent)">✓ J4 组会汇报模式（已完成，含固定模版编辑与 AI 侧边栏）</b>：<code>/exp/&lt;eid&gt;/present</code> 与 <code>/project/&lt;pid&gt;/present</code> 按固定大纲从已有报告组页；页面内可直接编辑标题 / 正文 / 要点 / 表格并自动保存为个人覆盖层（<code>present_decks</code>，按用户隔离，不改报告数据），顶部所见即所得格式栏支持字体、字号（预设或直接输入 8–96）、加粗 / 斜体 / 下划线 / 删除线、文字颜色、高亮、左 / 中 / 右对齐与清除格式（格式随保存 / 离线导出 / 打印保留），可为每个部分（标题 / 段落 / 要点 / 表格 / 图表 / 文本框 / 图片）单独设置入场动画（淡入 / 上浮 / 左右滑入 / 缩放 / 擦除），通过右侧「动画窗格」管理顺序、效果、开始方式与时长并预览，可插入可编辑文本框与图片并拖拽移动 / 缩放 / 删除（操作条带文字标签），「预览」进入只读播放态，「更多」里的重置弹窗可选仅重置本页或整份演示模板；AI 侧边栏对当前页对话优化，建议先预览后应用、可撤销，强制保持固定模版结构与表格行列、不编造数字；键盘翻页 / 首尾 / 退出 / 快捷键 / 打印、页码 / 进度点 / 页面目录、浏览器全屏、减少动效；底部单一「导出」下拉提供离线单文件 HTML（内联 CSS / SVG / JS，无外链）、可选 PPTX 与 PDF / 打印，导出带已保存修改；空数据给空状态；viewer / 只读分享按权限可看（<code>/observe/&lt;token&gt;/present</code>，沿用密码 / 有效期 / 次数 / 脱敏）；临时讲稿不落库</li>
+          <li><b style="color:var(--accent)">✓ J5 算力账（已完成）</b>：监控与 GPU 探测追加 <code>power.draw,power.limit</code>（旧驱动自动回退原查询）；<code>gpu_samples.power_w / power_limit_w</code>、<code>gpu_samples_daily.energy_wh</code>；梯形积分 Wh，空功率不参与、缺口不跨接；驱动不报功率时才显式估算并标「估算」；归档后保留能耗；实验页「算力账」、报告 / 打印页 / 阶段报告「算力与能耗」；外部导入 run 标「无采样」、缺字段显示「—」；电力排放因子默认留空，填了才换算碳排并注明来源由用户负责；只算 GPU</li>
+          <li><b style="color:var(--accent)">✓ J6 运行止损（已完成）</b>：<code>guard_json.limits</code> 增加 <code>max_runtime_sec</code> / <code>max_cost</code> / <code>max_deadline</code>（默认关闭）；监控在现有护栏同处每 5 tick 评估，触发走现有停止路径（Slurm cancel / kill），写 <code>stopped</code>、审计、事件、通知与卡卡播报，文案为「达到运行上限：超时 / 超支 / 到达最晚跑完时间」；每类每 run 只触发一次，重启恢复后继续判断；停止失败记事件并最多重试 3 次，不误报已停止；单价为 0 时 <code>max_cost</code> 不生效并提示；未启用时指标护栏与 ETA 提醒不变</li>
+        </ul>
+      </div>
+      <div class="rgroup p2 road-full">
+        <div class="rank">P2 · 组会汇报编辑页体验优化（2026-12-22 已完成）</div>
+        <h3>演示编辑页优化清单</h3>
+        <ul>
+          <li><b style="color:var(--accent)">✓ 工具栏与翻页（已完成）</b>：格式栏保持单行；未选中可编辑文字时格式控件禁用并显示情境提示，选中后同步字体 / 字号 / 粗细等状态；底部补齐「下一页」，与「上一页」成对出现</li>
+          <li><b style="color:var(--accent)">✓ 重置范围与入口收敛（已完成）</b>：「重置演示模板」从 AI 面板移到「更多」菜单；弹窗说明总页数与当前页是否可重置，提供「仅重置本页 / 重置整份演示模板」；动画窗格只保留侧栏标签一个主入口，统一称「模板」「AI 优化」，格式栏专注格式与插入</li>
+          <li><b style="color:var(--accent)">✓ 画布层级与内容清洗（已完成）</b>：浅灰工作区衬托 16:9 白纸页面并加边界；工具栏与侧栏清晰分隔；自动生成内容统一状态映射为中英文标签、指标补全称（如验证集准确率 val_acc）、去掉标题里的「演示 ·」前缀；稀疏封面页采用更均衡的版式；正文与点击目标放大</li>
+          <li><b style="color:var(--accent)">✓ 底部操作栏与快捷键（已完成）</b>：保存状态改为安静的状态文本，仅失败时提供重试；「退出」降为次级按钮，主色留给预览 / 应用 / 发送；备注、快捷键、全屏收进「更多」；新增通用撤销 / 重做（工具栏 + Ctrl/⌘+Z / Shift+Z），覆盖文本修改、要点增删、元素移动缩放与 AI 应用</li>
+          <li><b style="color:var(--accent)">✓ 长演示导航与可访问性（已完成）</b>：新增页面目录下拉显示每页标题与当前页，圆点过多时折叠为紧凑指示器；保存状态、页码、AI 状态加 aria-live 播报，侧栏 tab 支持方向键切换，补齐 focus-visible 样式</li>
+          <li><b style="color:var(--accent)">✓ AI 侧栏与数据范围（已完成）</b>：空态说明与输入区成组居中、重复规则收进「ⓘ」；明确写出会发送给模型的当前页内容与不会发送的内容；快捷提示胶囊改为填入输入框并聚焦，可修改后再发送</li>
+        </ul>
+      </div>
     </div>
-    <p class="note">※ 完整优化清单（含现状、问题、具体做法、预期收益与参考竞品）见 <code>docs/需求文档/已完成/产品路线图/07-项目优化建议-第7版-工程韧性.md</code>：质量层 T1–T36 与功能层 F1–F24 均已落地并附验收记录；第 9 版同行协作 R1–R7 见 <code>docs/需求文档/已完成/产品路线图/09-项目优化建议-第9版-可信协作.md</code>；执行位置与产物相关的 16 项见 <code>docs/需求文档/已完成/专题建议/功能优化与新功能建议.md</code>；第 13 版实验台账 N1–N8 见 <code>docs/需求文档/已完成/产品路线图/13-项目优化建议-第13版-从单次运行到实验台账.md</code>；第 19 版效率、证据与交付 G1–G6 见 <code>docs/需求文档/已完成/产品路线图/19-项目优化建议-第19版-效率证据与交付.md</code>；更早的建议同样归档在 <code>docs/需求文档/已完成/</code>。</p>
+    <p class="note">※ 完整优化清单（含现状、问题、具体做法、预期收益与参考竞品）见 <code>docs/需求文档/已完成/产品路线图/07-项目优化建议-第7版-工程韧性.md</code>：质量层 T1–T36 与功能层 F1–F24 均已落地并附验收记录；第 9 版同行协作 R1–R7 见 <code>docs/需求文档/已完成/产品路线图/09-项目优化建议-第9版-可信协作.md</code>；执行位置与产物相关的 16 项见 <code>docs/需求文档/已完成/专题建议/功能优化与新功能建议.md</code>；第 13 版实验台账 N1–N8 见 <code>docs/需求文档/已完成/产品路线图/13-项目优化建议-第13版-从单次运行到实验台账.md</code>；第 19 版效率、证据与交付 G1–G6 见 <code>docs/需求文档/已完成/产品路线图/19-项目优化建议-第19版-效率证据与交付.md</code>；第 20 版从想法到重复 H1–H6 见 <code>docs/需求文档/已完成/产品路线图/20-项目优化建议-第20版-从想法到重复.md</code>；第 21 版界面与体验打磨见 <code>docs/需求文档/已完成/产品路线图/21-项目优化建议-第21版-界面与体验打磨.md</code>；第 22 版分析、汇报与运行护栏 J1–J6 见 <code>docs/需求文档/已完成/产品路线图/22-项目优化建议-第22版-分析汇报与运行护栏.md</code>；更早的建议同样归档在 <code>docs/需求文档/已完成/</code>。</p>
   </section>
 
   <footer class="foot">
-    <span>科研实验助手 · rekit　|　项目介绍 v1.9</span>
-    <span class="mono">Updated 2026-12-09 · 本地优先 · 数据不出机</span>
+    <span>科研实验助手　|　项目介绍 v1.10</span>
+    <span class="mono">Updated 2026-12-22 · 本地优先 · 数据不出机</span>
   </footer>
 
 </div>

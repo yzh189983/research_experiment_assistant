@@ -39,7 +39,7 @@ document.querySelectorAll('.settings-toc a').forEach(a => {
     if (!card) return;
     const name = card.dataset.workCard;
     if (!card.classList.contains('open')) setSettingOpen(name, true);
-    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    card.scrollIntoView({ behavior: scrollAnim(), block: 'start' });
   };
 });
 (function () {
@@ -117,6 +117,20 @@ document.getElementById('btn-save').onclick = async () => {
     const r = await api('/api/settings', { method: 'POST', body });
     toast('已保存');
     if (r.llm_configured) setTimeout(() => reloadPreservingScroll(), 600);
+  } catch (e) { toast(e.message, true); }
+};
+
+/* J5：算力与能耗（电力排放因子，默认留空） */
+const btnEnergySave = document.getElementById('btn-energy-save');
+if (btnEnergySave) btnEnergySave.onclick = async () => {
+  const raw = (document.getElementById('en-emission').value || '').trim();
+  const val = raw === '' ? null : Number(raw);
+  if (val !== null && (!Number.isFinite(val) || val < 0)) return toast('排放因子需为非负数字，或留空', true);
+  try {
+    await api('/api/settings', { method: 'POST', body: { energy: { emission_factor: val } } });
+    const el = document.getElementById('en-result');
+    if (el) el.textContent = val === null ? '已保存：留空（只显示 kWh）' : '已保存';
+    toast('算力设置已保存');
   } catch (e) { toast(e.message, true); }
 };
 
@@ -1137,3 +1151,10 @@ if (reminderRows) {
     if (btn) btn.click();
   });
 })();
+
+/* F2：设置页也记入最近访问（⌘K 空态 / 搜索页共用） */
+try {
+  if (window.rekitRecordVisit) {
+    window.rekitRecordVisit({ id: 'settings', title: '设置', href: '/settings' });
+  }
+} catch (e) { /* 忽略 */ }

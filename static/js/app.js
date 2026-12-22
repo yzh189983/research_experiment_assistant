@@ -443,6 +443,14 @@ function trapDrawerFocus(panel, e) {
   else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
 }
 
+/* I6：与 CSS prefers-reduced-motion 保持一致，JS 平滑滚动走同一判定 */
+function scrollAnim() {
+  try {
+    return (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+      ? 'auto' : 'smooth';
+  } catch (e) { return 'smooth'; }
+}
+
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => (
     { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
@@ -864,6 +872,72 @@ function exportCanvasPng(canvas, name) {
   const topicBar = document.getElementById('kaka-topic-bar');
   const ctxPanel = document.getElementById('kaka-ctx-panel');
 
+  // 卡卡皮肤：经典 / 圣诞 / 新年。存本机 localStorage，所有页面共用同一套。
+  const SKIN_KEY = 'rekit-kaka-skin';
+  const SKIN_NAMES = { classic: '经典', christmas: '圣诞', newyear: '新年' };
+  const skinBtn = document.getElementById('kaka-skin-btn');
+  const skinPanel = document.getElementById('kaka-skins');
+  const skinOpts = skinPanel ? Array.from(skinPanel.querySelectorAll('[data-kaka-skin-opt]')) : [];
+
+  function activeSkin() {
+    const v = document.documentElement.getAttribute('data-kaka-skin');
+    return SKIN_NAMES[v] ? v : 'classic';
+  }
+  function paintSkinChoice(name) {
+    skinOpts.forEach(btn => {
+      btn.setAttribute('aria-pressed', btn.getAttribute('data-kaka-skin-opt') === name ? 'true' : 'false');
+    });
+  }
+  function applySkin(name) {
+    name = SKIN_NAMES[name] ? name : 'classic';
+    const changed = name !== activeSkin();
+    document.documentElement.setAttribute('data-kaka-skin', name);
+    try { localStorage.setItem(SKIN_KEY, name); } catch (e) { /* 隐私模式忽略 */ }
+    paintSkinChoice(name);
+    if (changed) toast('已切换为「' + SKIN_NAMES[name] + '」皮肤');
+  }
+  function toggleSkins(show) {
+    if (!skinPanel) return;
+    const open = show === undefined ? skinPanel.hidden : !!show;
+    skinPanel.hidden = !open;
+    if (skinBtn) {
+      skinBtn.classList.toggle('on', open);
+      skinBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+    if (open) paintSkinChoice(activeSkin());
+  }
+  // 底部卡片 / 其它入口可直接唤出「换肤」面板，不用先找按钮
+  document.addEventListener('kaka:open-skins', () => {
+    setOpen(true);
+    setTimeout(() => toggleSkins(true), 80);
+  });
+  if (skinPanel && skinBtn) {
+    paintSkinChoice(activeSkin());
+    skinBtn.addEventListener('click', () => {
+      const willOpen = skinPanel.hidden;
+      if (willOpen) {
+        if (skillsBox) skillsBox.style.display = 'none';
+        if (sessionsBox) sessionsBox.style.display = 'none';
+      }
+      toggleSkins(willOpen);
+    });
+    skinOpts.forEach(btn => btn.addEventListener('click', () => {
+      applySkin(btn.getAttribute('data-kaka-skin-opt'));
+    }));
+    document.addEventListener('click', e => {
+      if (skinPanel.hidden) return;
+      if (skinPanel.contains(e.target) || skinBtn.contains(e.target)) return;
+      toggleSkins(false);
+    });
+    // 多标签页同步：另一个标签换了皮肤，这里也立刻跟上
+    window.addEventListener('storage', e => {
+      if (e.key !== SKIN_KEY) return;
+      const next = SKIN_NAMES[e.newValue] ? e.newValue : 'classic';
+      document.documentElement.setAttribute('data-kaka-skin', next);
+      paintSkinChoice(next);
+    });
+  }
+
   function say(text) {
     bubble.textContent = text;
     buddy.classList.add('speaking');
@@ -880,6 +954,7 @@ function exportCanvasPng(canvas, name) {
     buddy.setAttribute('aria-expanded', open ? 'true' : 'false');
     pop.setAttribute('aria-hidden', open ? 'false' : 'true');
     buddy.classList.toggle('active', open);
+    if (!open) toggleSkins(false);
     // 与左侧 SuperAgent 互斥：打开卡卡时隐藏 SA 入口，关闭时恢复
     const saBuddy = document.getElementById('sa-buddy');
     if (saBuddy) { saBuddy.classList.toggle('inactive', open); saBuddy.inert = open; saBuddy.title = open ? '已切换到卡卡对话' : 'SuperAgent · 会话管理'; }
@@ -1125,6 +1200,7 @@ function exportCanvasPng(canvas, name) {
     } catch (e) { skillsBox.innerHTML = '<div class="tiny" style="color:var(--err)">' + esc(e.message) + '</div>'; }
   }
   if (skillsBtn) skillsBtn.addEventListener('click', () => {
+    toggleSkins(false);
     if (sessionsBox) sessionsBox.style.display = 'none';
     skillsBox.style.display = skillsBox.style.display === 'none' ? '' : 'none';
     if (skillsBox.style.display !== 'none') renderSkillsPanel();
@@ -1143,6 +1219,11 @@ function exportCanvasPng(canvas, name) {
   });
   document.addEventListener('keydown', e => {
     trapDrawerFocus(pop, e);
+    if (e.key === 'Escape' && skinPanel && !skinPanel.hidden) {
+      toggleSkins(false);
+      if (skinBtn) skinBtn.focus();
+      return;
+    }
     if (e.key === 'Escape' && pop.classList.contains('open')) setOpen(false);
   });
   sendBtn.addEventListener('click', send);
@@ -1192,7 +1273,35 @@ function exportCanvasPng(canvas, name) {
   const trashBtn = document.getElementById('sa-trash-btn');
   const sectionTitle = document.getElementById('sa-section-title');
   const boxBack = document.getElementById('sa-box-back');
+  const sessionsBtn = document.getElementById('sa-sessions-btn');
+  const sessionsBox = document.getElementById('sa-sessions');
+  const sessionsClose = document.getElementById('sa-sessions-close');
+  const sessionsCount = document.getElementById('sa-sessions-count');
+  const dialogBox = panel.querySelector('.sa-dialog');
   let trashMode = false;
+
+  // 最近一周会话默认收起：标题栏按钮弹出 / 收回，问答区因此能占满整个抽屉
+  function setSessionsOpen(open) {
+    if (!sessionsBox || !sessionsBtn) return;
+    const wasOpen = !sessionsBox.hidden;
+    sessionsBox.hidden = !open;
+    sessionsBtn.classList.toggle('on', open);
+    sessionsBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    // 列表盖住问答区时，把底下的输入框移出 Tab 顺序与读屏
+    if (dialogBox) dialogBox.inert = !!open;
+    if (open) {
+      loadSessions();
+      if (sessionsClose) setTimeout(() => { if (!sessionsBox.hidden) sessionsClose.focus(); }, 40);
+    } else if (wasOpen) {
+      // 收起来下次还是先看最近一周会话，不带上次的垃圾箱状态
+      trashMode = false;
+      if (sessionsBtn && panel.classList.contains('open')
+          && (document.activeElement === sessionsClose
+              || (sessionsBox && sessionsBox.contains(document.activeElement)))) {
+        sessionsBtn.focus();
+      }
+    }
+  }
 
   function setOpen(open) {
     const wasOpen = panel.classList.contains('open');
@@ -1218,6 +1327,10 @@ function exportCanvasPng(canvas, name) {
       loadSessions();
       if (window.__growComposers) window.__growComposers();
       setTimeout(() => { if (panel.classList.contains('open') && input) input.focus(); }, 200);
+    } else {
+      // 关抽屉时把弹出的会话列表一起收回，下次打开回到问答为主的状态
+      setSessionsOpen(false);
+      trashMode = false;
     }
   }
 
@@ -1250,6 +1363,11 @@ function exportCanvasPng(canvas, name) {
     try {
       const r = await api('/api/kaka/conversations?days=7' + (trashMode ? '&status=trash' : ''));
       const items = r.items || [];
+      // 标题栏按钮上的数量：垃圾箱模式下不显示（那个数字只代表最近一周会话）
+      if (sessionsCount) {
+        sessionsCount.textContent = String(items.length);
+        sessionsCount.hidden = trashMode || !items.length;
+      }
       if (!items.length) {
         listBox.innerHTML = '<div class="tiny faint">' + (trashMode
           ? '垃圾箱是空的。会话移到垃圾箱后可以在这里恢复或彻底删除。'
@@ -1324,6 +1442,8 @@ function exportCanvasPng(canvas, name) {
 
   if (trashBtn) trashBtn.onclick = () => { trashMode = !trashMode; loadSessions(); };
   if (boxBack) boxBack.onclick = () => { trashMode = false; loadSessions(); };
+  if (sessionsBtn) sessionsBtn.addEventListener('click', () => setSessionsOpen(sessionsBox ? sessionsBox.hidden : true));
+  if (sessionsClose) sessionsClose.addEventListener('click', () => setSessionsOpen(false));
 
   async function ask() {
     const q = String(input ? input.value : '').trim();
@@ -1352,7 +1472,10 @@ function exportCanvasPng(canvas, name) {
   overlay.addEventListener('click', () => setOpen(false));
   document.addEventListener('keydown', e => {
     trapDrawerFocus(panel, e);
-    if (e.key === 'Escape' && panel.classList.contains('open')) setOpen(false);
+    if (e.key !== 'Escape' || !panel.classList.contains('open')) return;
+    // 会话列表弹出时，Esc 先收列表，再按一次才关抽屉
+    if (sessionsBox && !sessionsBox.hidden) setSessionsOpen(false);
+    else setOpen(false);
   });
   window.__saRefresh = () => { if (panel.classList.contains('open')) loadSessions(); };
   window.__saSetOpen = setOpen;
@@ -1448,7 +1571,9 @@ function exportCanvasPng(canvas, name) {
    所以暴露 __growComposers()，发送清空后手动调一次。 */
 (function initComposers() {
   const MAX = 132;
-  const boxes = Array.prototype.slice.call(document.querySelectorAll('.composer textarea'));
+  // data-no-grow：抽屉里的主提问框由 CSS 撑满剩余高度，不参与「最多 5 行」的自动高度
+  const boxes = Array.prototype.slice.call(
+    document.querySelectorAll('.composer textarea:not([data-no-grow])'));
   if (!boxes.length) return;
   const grow = ta => {
     ta.style.height = 'auto';

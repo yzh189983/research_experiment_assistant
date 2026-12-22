@@ -40,7 +40,6 @@
     <h1 data-i18n-raw>{{ exp.title }}</h1>
     <div class="exp-meta">
       <span>No. {{ '%03d' % exp.id }}</span>
-      <span>项目：<a href="{% if project %}/project/{{ project.id }}{% else %}/projects{% endif %}" style="color:var(--accent)" {% if project %}data-i18n-raw{% endif %}>{{ project.name if project else '个人项目' }}</a></span>
       <span class="badge {{ 'ok' if perm.role == 'owner' else 'run' if perm.role == 'editor' else 'idle' }}">{{ perm.role }}</span>
       <span id="meta-status">{{ exp.status }}</span>
       <span id="meta-run"></span>
@@ -52,16 +51,37 @@
   </div>
   <div class="exp-actions">
     <button class="btn sm" id="btn-mode" title="自主模式一键跑到底；副驾驶模式在阶段间等待你的确认">自主模式</button>
+    <button class="btn ghost sm" id="btn-exec-target"
+            title="这次运行落在哪台机器，点一下可以临时切换">跑在本机</button>
+    <details class="action-more" id="run-options">
+      <summary class="btn sm" id="run-options-summary"
+               title="排队开关、队列优先级与最早开始时间">运行选项</summary>
+      <div class="action-more-menu run-options-menu">
+        <label class="run-opt"><input type="checkbox" id="run-queue-toggle"> 排队运行</label>
+        <label class="run-opt"><span>优先级</span>
+          <select id="run-priority" aria-label="队列优先级">
+            <option value="0">普通</option><option value="1">高</option><option value="-1">低</option>
+          </select></label>
+        <label class="run-opt"><span>最早开始</span>
+          <input type="time" id="run-window-start" aria-label="最早开始时间"></label>
+        <label class="run-opt"><span>最晚跑完</span>
+          <input type="datetime-local" id="run-deadline" aria-label="最晚跑完时间"
+                 title="预计完成时间超过它时提醒一次；只提醒，不自动停止"></label>
+        <div class="run-opt-hint">全局并发到上限时排队，有空位自动启动；开始时间留空则立即。</div>
+      </div>
+    </details>
     <details class="action-more">
       <summary class="btn sm">更多</summary>
       <div class="action-more-menu">
         <a class="action-item" id="btn-observe" href="{{ url_for('pages.observe_page', token=observe_token) }}" title="快速只读分享链接，7 天有效">只读观察</a>
-        <a class="action-item" id="btn-review" href="/review/new?exp={{ exp.id }}" target="_blank"
+        <a class="action-item" id="btn-go-review" href="/review/new?exp={{ exp.id }}" target="_blank"
            title="请好友看判据 / 统计 / 复现，意见会写进报告">请好友复核…</a>
         <button class="action-item" id="btn-envcheck" title="开跑前检查依赖 / 磁盘 / 显存 / 数据路径">环境体检…</button>
         <button class="action-item" id="btn-import-ext" title="把 W&B / MLflow / TensorBoard / CSV 的旧 run 读进同一台账">导入外部 run…</button>
         <button class="action-item" id="btn-regression" title="关键实验定时重跑，跑完自动和基线比">回归看护…</button>
         <button class="action-item" id="btn-humaneval" title="主观结果的多评者盲评与一致性">人工评估…</button>
+        <button class="action-item" id="btn-error-analysis" title="从预测文件抽样错误样本、打标签、跨 run 对比" data-i18n-raw>错误分析…</button>
+        <a class="action-item" href="/exp/{{ exp.id }}/present" target="_blank" rel="noopener" title="把已有报告讲成一页页（组会演示）">组会汇报…</a>
         <button class="action-item" id="btn-metric-def" title="登记指标的单位 / 方向 / 别名 / 聚合口径">指标口径…</button>
         <button class="action-item" id="btn-share-settings" title="设置带密码/有效期/批注的分享链接">分享设置…</button>
         <button class="action-item" id="btn-tags" title="编辑标签（逗号分隔）">标签</button>
@@ -69,19 +89,9 @@
         <button class="action-item danger" id="btn-delete-exp" title="移到回收站，30 天内可恢复">删除</button>
       </div>
     </details>
+    <button class="btn ghost sm" id="btn-smoke"
+            title="先用 1–2 步验证能启动：维度 / 路径 / 依赖错误在几分钟内暴露，不进统计与报告">先试跑</button>
     <button class="btn sm btn-primary-action" id="btn-run">运行实验</button>
-    <button class="btn ghost sm" id="btn-exec-target"
-            title="这次运行落在哪台机器，点一下可以临时切换">跑在本机</button>
-    <label class="tiny faint" style="margin-left:8px;display:inline-flex;align-items:center;gap:4px"
-           title="全局并发到上限时排队，有空位会自动启动">
-      <input type="checkbox" id="run-queue-toggle"> 排队运行
-    </label>
-    <select id="run-priority" title="队列优先级" aria-label="队列优先级"
-            style="margin-left:6px">
-      <option value="0">普通</option><option value="1">高</option><option value="-1">低</option>
-    </select>
-    <input type="time" id="run-window-start" title="最早开始时间；留空立即（排队时生效）"
-           aria-label="最早开始时间" style="margin-left:6px;width:110px">
   </div>
 </div>
 
@@ -91,6 +101,15 @@
 
 <div id="checkpoint-banner" class="checkpoint-banner" style="display:none"></div>
 
+<section class="card smoke-card" id="smoke-card" style="display:none" aria-live="polite">
+  <div class="sec-head">
+    <div class="sec-title">开跑前试跑</div>
+    <span class="eyebrow">Smoke run</span>
+    <span id="smoke-badge"></span>
+  </div>
+  <div class="card-pad" id="smoke-body"></div>
+</section>
+
 <div id="job-progress" class="job-progress" style="display:none" role="status" aria-live="polite">
   <div class="job-progress-head"><b id="job-title">正在处理…</b><span><span class="mono" id="job-elapsed">0s</span><button type="button" class="btn sm" id="job-view-log" style="display:none;margin-left:8px">查看日志</button></span></div>
   <div class="job-progress-track"><div class="job-progress-fill" id="job-fill"></div></div>
@@ -98,7 +117,7 @@
 </div>
 
 <section class="card kaka-workbench" id="sec-kaka">
-  <div class="kaka-mini" aria-hidden="true"></div>
+  <div class="kaka-mini" aria-hidden="true"><span class="kaka-mini-hat"></span></div>
   <div class="kaka-wb-main">
     <div class="kaka-wb-top">
       <span class="kaka-wb-stage" id="kaka-stage">卡卡正在了解这个实验…</span>
@@ -131,13 +150,10 @@
 </nav>
 
 <div class="work-toolbar">
-  <span class="tiny faint">主线四步直接看；证据、判据、审计、成本点右侧按钮弹出查看。</span>
+  <span class="tiny faint">证据、判据、审计与成本收在导航「证据与设置」里；这里只放主线四步。</span>
   <div class="work-toolbar-actions">
-    <button class="btn ghost sm" data-panel="hypotheses" title="这条假设被支持了吗">假设台账</button>
-    <button class="btn ghost sm" data-panel="criteria" title="先锁定的通过标准">预注册判据</button>
-    <button class="btn ghost sm" data-panel="trust" title="AI 每条输出的可信分级与依据">AI 可信</button>
-    <button class="btn ghost sm" data-panel="audit" title="关键动作的时间线记录">过程审计</button>
-    <button class="btn ghost sm" data-panel="usage" title="模型调用成本与复现环境">成本与复现</button>
+    <button class="btn ghost sm" id="btn-focus-mode" type="button" aria-pressed="false"
+            title="精简模式只保留当前阶段与下一步；其他卡片收成一行，可随时切回完整模式">精简模式</button>
     <button class="btn ghost sm" id="btn-expand-all">展开主流程</button>
     <button class="btn ghost sm" id="btn-collapse-all">收起</button>
   </div>
@@ -151,10 +167,14 @@
       <div class="sec-head">
         <div class="sec-title"><span class="sec-num done">1</span>创新点</div>
         <div style="display:flex;gap:8px;align-items:center">
-          <button class="btn ghost sm" id="btn-baseline-code"
-                  title="上传/追加 baseline 代码文件，重新生成方案与代码时会以它为改造起点">baseline 代码<span class="tiny" id="baseline-count"></span></button>
-          <button class="btn ghost sm" id="btn-baseline-dir"
-                  title="选整个 baseline 文件夹，保留子目录结构">文件夹</button>
+          <details class="card-menu" id="baseline-menu">
+            <summary class="btn ghost sm"
+                     title="上传 baseline 代码，重新生成方案与代码时会以它为改造起点">baseline 代码<span class="tiny" id="baseline-count"></span> ▾</summary>
+            <div class="card-menu-body">
+              <button class="action-item" id="btn-baseline-code">上传代码文件</button>
+              <button class="action-item" id="btn-baseline-dir">上传整个文件夹</button>
+            </div>
+          </details>
           <input type="file" id="baseline-file" hidden multiple aria-label="上传 baseline 代码文件"
                  accept=".py,.ipynb,.zip,.md,.txt,.json,.yaml,.yml,.toml,.cfg,.sh,.r,.cpp,.h,.java,.js,.ts">
           <input type="file" id="baseline-dir" hidden multiple webkitdirectory directory
@@ -238,92 +258,150 @@
           <div id="lineage-graph" class="lineage-graph"></div>
           <div id="lineage-git"></div>
         </div>
-        <div id="batch-panel" class="lineage-panel batch-panel">
-          <div class="lp-head">
-            <span class="lp-title">参数网格批量运行</span>
-            <span class="tiny faint">一次提交多组参数，串行跑完自动汇总对比</span>
-          </div>
-          <textarea id="batch-matrix" class="batch-matrix" rows="3"
-                    placeholder='{"lr": ["1e-3", "1e-4"], "batch_size": [32, 64]}'></textarea>
-          <div class="batch-actions">
-            <button class="btn sm" id="btn-batch-run">提交批量运行</button>
-            <select id="batch-priority" title="本批优先级" aria-label="本批优先级">
-              <option value="0">普通</option><option value="1">高</option><option value="-1">低</option>
-            </select>
-            <input type="time" id="batch-window-start" title="最早开始时间；留空立即"
-                   aria-label="本批最早开始时间" style="width:110px">
-            <span class="tiny faint">最多 24 组；参数按 REKIT_PARAM_&lt;KEY&gt; 注入运行环境</span>
-          </div>
-          <div id="batch-list" class="batch-list"></div>
-          <!-- N5 步骤流水线：预处理 → 训练 → 评测这类有依赖的链路（最多 5 步） -->
-          <details id="pipeline-panel" class="pipeline-panel" style="margin-top:10px">
-            <summary class="plan-label" style="cursor:pointer">步骤流水线（run 依赖）</summary>
-            <textarea id="pipeline-steps" class="batch-matrix" rows="4"
-                      placeholder='[{"name":"prepare","entry":"prepare.py"},{"name":"train","entry":"train.py","depends_on":["prepare"]},{"name":"eval","entry":"eval.py","depends_on":["train"]}]'></textarea>
-            <div class="batch-actions">
-              <button class="btn sm" id="btn-pipeline-run">提交流水线</button>
-              <span class="tiny faint">缺 depends_on 时按输入顺序串起来；前一步失败，后面标「跳过」且不产生 run</span>
-            </div>
-          </details>
-          <!-- G1 自适应参数搜索：只提交参数空间，系统挑着跑、按指标剪枝 -->
-          <details id="hpo-panel" class="pipeline-panel" style="margin-top:10px">
-            <summary class="plan-label" style="cursor:pointer">自适应参数搜索（HPO）</summary>
-            <textarea id="hpo-space" class="batch-matrix" rows="3"
-                      placeholder='{"lr": {"type": "float", "low": 0.0001, "high": 0.01, "log": true}, "batch_size": [32, 64, 128]}'></textarea>
-            <div class="batch-actions" style="flex-wrap:wrap;gap:8px">
-              <input id="hpo-metric" class="log-tool" placeholder="目标指标，如 val/acc" style="width:170px">
-              <select id="hpo-direction" class="log-tool" aria-label="目标方向">
-                <option value="higher">越高越好</option>
-                <option value="lower">越低越好</option>
-              </select>
-              <input id="hpo-trials" class="log-tool" type="number" min="1" max="24" value="12"
-                     style="width:78px" aria-label="trial 数">
-              <button class="btn sm" id="btn-hpo-run">提交 HPO</button>
-              <span class="tiny faint">最多 24 个 trial，默认 12</span>
-            </div>
-            <div class="tiny faint">目标指标留空则用实验判据的主指标；剪枝默认「连续 20 步不提升」；每个 trial 仍走预算预扣。</div>
-          </details>
-          <!-- N4 参数敏感性：哪个参数在起作用、下一轮往哪收缩（只给建议，不自动提交） -->
-          <div id="sensitivity-panel" class="sensitivity-panel">
+        <details class="code-fold" id="batch-fold">
+          <summary><b>批量运行 · 流水线 · 参数搜索</b><span class="tiny faint">多组参数 / 步骤依赖 / 自动挑参</span></summary>
+          <div id="batch-panel" class="lineage-panel batch-panel">
             <div class="lp-head">
-              <span class="lp-title">参数敏感性</span>
-              <span class="tiny faint">相关性，不是因果；样本 ≥ 6 组才给建议</span>
-              <button class="btn ghost sm" id="btn-sensitivity">分析</button>
+              <span class="lp-title">参数网格批量运行</span>
+              <span class="tiny faint">一次提交多组参数，串行跑完自动汇总对比</span>
             </div>
-            <div id="sensitivity-body"><div class="tiny faint">点「分析」看哪个参数在起作用。</div></div>
+            <textarea id="batch-matrix" class="batch-matrix" rows="3"
+                      placeholder='{"lr": ["1e-3", "1e-4"], "batch_size": [32, 64]}'></textarea>
+            <div class="batch-actions">
+              <button class="btn sm" id="btn-batch-run">提交批量运行</button>
+              <select id="batch-priority" title="本批优先级" aria-label="本批优先级">
+                <option value="0">普通</option><option value="1">高</option><option value="-1">低</option>
+              </select>
+              <input type="time" id="batch-window-start" title="最早开始时间；留空立即"
+                     aria-label="本批最早开始时间" style="width:110px">
+              <span class="tiny faint">最多 24 组；参数按 REKIT_PARAM_&lt;KEY&gt; 注入运行环境</span>
+            </div>
+            <div id="batch-list" class="batch-list"></div>
+            <!-- N5 步骤流水线：预处理 → 训练 → 评测这类有依赖的链路（最多 5 步） -->
+            <details id="pipeline-panel" class="pipeline-panel" style="margin-top:10px">
+              <summary class="plan-label" style="cursor:pointer">步骤流水线（run 依赖）</summary>
+              <textarea id="pipeline-steps" class="batch-matrix" rows="4"
+                        placeholder='[{"name":"prepare","entry":"prepare.py"},{"name":"train","entry":"train.py","depends_on":["prepare"]},{"name":"eval","entry":"eval.py","depends_on":["train"]}]'></textarea>
+              <div class="batch-actions">
+                <button class="btn sm" id="btn-pipeline-run">提交流水线</button>
+                <span class="tiny faint">缺 depends_on 时按输入顺序串起来；前一步失败，后面标「跳过」且不产生 run</span>
+              </div>
+            </details>
+            <!-- G1 自适应参数搜索：只提交参数空间，系统挑着跑、按指标剪枝 -->
+            <details id="hpo-panel" class="pipeline-panel" style="margin-top:10px">
+              <summary class="plan-label" style="cursor:pointer">自适应参数搜索（HPO）</summary>
+              <textarea id="hpo-space" class="batch-matrix" rows="3"
+                        placeholder='{"lr": {"type": "float", "low": 0.0001, "high": 0.01, "log": true}, "batch_size": [32, 64, 128]}'></textarea>
+              <div class="batch-actions" style="flex-wrap:wrap;gap:8px">
+                <input id="hpo-metric" class="log-tool" placeholder="目标指标，如 val/acc" style="width:170px">
+                <select id="hpo-direction" class="log-tool" aria-label="目标方向">
+                  <option value="higher">越高越好</option>
+                  <option value="lower">越低越好</option>
+                </select>
+                <input id="hpo-trials" class="log-tool" type="number" min="1" max="24" value="12"
+                       style="width:78px" aria-label="trial 数">
+                <button class="btn sm" id="btn-hpo-run">提交 HPO</button>
+                <span class="tiny faint">最多 24 个 trial，默认 12</span>
+              </div>
+              <div class="tiny faint">目标指标留空则用实验判据的主指标；剪枝默认「连续 20 步不提升」；每个 trial 仍走预算预扣。</div>
+            </details>
+            <!-- H6 多种子重复：同配置、不同 seed 重复 N 次并汇总 -->
+            <div id="replication-panel" class="sensitivity-panel">
+              <div class="lp-head">
+                <span class="lp-title">多种子重复</span>
+                <span class="tiny faint">一次结果不算数：同配置换 seed 重复 N 次，给出 n 与离散度</span>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                <select id="repl-source" aria-label="复制哪个 run" style="min-width:220px"></select>
+                <input id="repl-n" type="number" min="2" max="9" value="3" style="width:64px" aria-label="重复次数">
+                <select id="repl-seed-policy" aria-label="seed 策略">
+                  <option value="random">随机 seed</option>
+                  <option value="fixed_list">手填 seed 列表</option>
+                </select>
+                <input id="repl-seeds" class="log-tool" placeholder="固定 seed，逗号分隔" style="width:180px;display:none">
+                <button class="btn sm" id="btn-repl-run">提交重复验证</button>
+              </div>
+              <div class="tiny faint">默认 n=3、上限 9；提交前按 n × 单次预估预扣，预算不足会直接拒绝。</div>
+              <div id="repl-list"></div>
+            </div>
+            <!-- J3 消融批次：完整模型 = 基线，逐项移除 = 变体；每个变体独立 run / 证据 / 成本 -->
+            <details id="ablation-panel" class="pipeline-panel" style="margin-top:10px">
+              <summary class="plan-label" style="cursor:pointer">消融批次（基线与逐项移除）</summary>
+              <div class="tiny faint" style="margin:6px 0">脚本需读取 <span class="mono">REKIT_PARAM_*</span> / <span class="mono">params.json</span>（内置「消融实验」模板已支持）；最多 24 个 run，每个变体独立 run、独立证据与成本。</div>
+              <label class="field"><span>基线参数 base（完整模型，JSON 对象）</span>
+                <textarea id="ablation-base" class="batch-matrix" rows="2" placeholder='{"USE_STANDARDIZE": true, "USE_CLASS_WEIGHT": true}'></textarea></label>
+              <label class="field"><span>变体 variants（JSON 数组：name / params / note）</span>
+                <textarea id="ablation-variants" class="batch-matrix" rows="3" placeholder='[{"name": "w/o 特征标准化", "params": {"USE_STANDARDIZE": false}}, {"name": "w/o 类别加权", "params": {"USE_CLASS_WEIGHT": false}}]'></textarea></label>
+              <div class="batch-actions">
+                <label class="tiny faint">seeds <input id="ablation-seeds" type="number" min="1" max="9" value="1" style="width:64px" aria-label="种子数"></label>
+                <button class="btn sm" id="btn-ablation-run">提交消融批次</button>
+                <span class="tiny faint">seeds=1 时基线与变体用同一 seed；seeds&gt;1 时每个变体重复同一组 seed</span>
+              </div>
+            </details>
+            <!-- N4 参数敏感性：哪个参数在起作用、下一轮往哪收缩（只给建议，不自动提交） -->
+            <div id="sensitivity-panel" class="sensitivity-panel">
+              <div class="lp-head">
+                <span class="lp-title">参数敏感性</span>
+                <span class="tiny faint">相关性，不是因果；样本 ≥ 6 组才给建议</span>
+                <button class="btn ghost sm" id="btn-sensitivity">分析</button>
+              </div>
+              <div id="sensitivity-body"><div class="tiny faint">点「分析」看哪个参数在起作用。</div></div>
+            </div>
           </div>
-        </div>
-        <div id="artifacts-panel" class="lineage-panel artifacts-panel">
-          <div class="lp-head">
-            <span class="lp-title">产物</span>
-            <span class="tiny faint">run 结束后自动登记远端输出目录里的模型 / 图表 / 数据</span>
-            <button class="btn ghost sm" id="btn-artifact-rescan">重新扫描</button>
+        </details>
+        <details class="code-fold" id="artifacts-fold">
+          <summary><b>运行产物</b><span class="tiny faint">模型 / 图表 / 数据</span></summary>
+          <div id="artifacts-panel" class="lineage-panel artifacts-panel">
+            <div class="lp-head">
+              <span class="lp-title">产物</span>
+              <span class="tiny faint">run 结束后自动登记远端输出目录里的模型 / 图表 / 数据</span>
+              <button class="btn ghost sm" id="btn-artifact-rescan">重新扫描</button>
+            </div>
+            <div id="artifact-list" class="artifact-list"><div class="tiny faint">暂无产物</div></div>
           </div>
-          <div id="artifact-list" class="artifact-list"><div class="tiny faint">暂无产物</div></div>
+        </details>
+        <details class="code-fold" id="checkpoints-fold">
+          <summary><b>检查点</b><span class="tiny faint">哪一版权重值得留</span></summary>
+          <div id="checkpoints-panel" class="lineage-panel">
+            <div class="lp-head">
+              <span class="lp-title">检查点</span>
+              <span class="tiny faint">只登记元数据与哈希，权重仍留在执行机</span>
+              <button class="btn ghost sm" id="btn-ckpt-scan">扫描</button>
+            </div>
+            <div id="ckpt-list" class="artifact-list"><div class="tiny faint">打开后加载…</div></div>
+          </div>
+        </details>
         </div>
-      </div>
-    </section>
+      </section>
 
-    <!-- 4 结论 -->
-    <section class="card work-card" id="sec-summary" data-work-card="summary">
-      <div class="sec-head">
-        <div class="sec-title"><span class="sec-num" id="num-sum">4</span>实验结论</div>
-        <div class="sec-actions">
-          <button class="btn ghost sm" id="btn-summarize" style="display:none">重新总结</button>
-          <button class="btn ghost sm" id="btn-review" style="display:none">AI 自审</button>
-          <button class="btn ghost sm" id="btn-save-conclusion" style="display:none">存为结论卡</button>
-          <a class="btn ghost sm" id="btn-export-runs" href="/api/experiments/{{ exp.id }}/runs.csv"
-             title="每个 run 的状态、参数、数据版本、退出码与耗时">run 清单 CSV</a>
-          <button class="btn ghost sm" id="btn-export" style="display:none">导出 Markdown</button>
-          <button class="btn ghost sm" id="btn-export-docx" style="display:none">导出 Word</button>
-          <select id="cloud-doc-provider" class="log-tool" title="选择云文档平台" style="display:none" aria-label="选择云文档平台">
-            <option value="feishu">飞书云文档</option>
-            <option value="tencent">腾讯文档</option>
-            <option value="wecom">企业微信文档</option>
-            <option value="dingtalk">钉钉文档</option>
-          </select>
-          <button class="btn ghost sm" id="btn-export-cloud" style="display:none" title="把实验报告发布到所选云文档并返回链接">导出到云文档</button>
-          <a class="btn ghost sm" id="btn-export-pdf" style="display:none" target="_blank">打印 / PDF</a>
+      <!-- 4 结论 -->
+      <section class="card work-card" id="sec-summary" data-work-card="summary">
+        <div id="replication-card" style="display:none"></div>
+        <div class="sec-head">
+          <div class="sec-title"><span class="sec-num" id="num-sum">4</span>实验结论</div>
+          <div class="sec-actions">
+            <button class="btn ghost sm" id="btn-summarize" style="display:none">重新总结</button>
+            <button class="btn ghost sm" id="btn-self-review" style="display:none">AI 自审</button>
+            <button class="btn ghost sm" id="btn-save-conclusion" style="display:none">存为结论卡</button>
+            <details class="card-menu" id="export-menu">
+              <summary class="btn ghost sm" title="导出台账清单与报告：Markdown / Word / 云文档 / 打印">导出 ▾</summary>
+              <div class="card-menu-body export-menu-body">
+                <a class="action-item" id="btn-export-runs" href="/api/experiments/{{ exp.id }}/runs.csv"
+                   title="每个 run 的状态、参数、数据版本、退出码与耗时">run 清单 CSV</a>
+                <button class="action-item" id="btn-export" style="display:none">导出 Markdown</button>
+                <button class="action-item" id="btn-export-docx" style="display:none">导出 Word</button>
+                <div class="export-cloud-row">
+                  <select id="cloud-doc-provider" class="log-tool" title="选择云文档平台" style="display:none" aria-label="选择云文档平台">
+                    <option value="feishu">飞书云文档</option>
+                    <option value="tencent">腾讯文档</option>
+                    <option value="wecom">企业微信文档</option>
+                    <option value="dingtalk">钉钉文档</option>
+                  </select>
+                  <button class="action-item" id="btn-export-cloud" style="display:none" title="把实验报告发布到所选云文档并返回链接">导出到云文档</button>
+                </div>
+                <a class="action-item" id="btn-export-pdf" style="display:none" target="_blank">打印 / PDF</a>
+              </div>
+            </details>
           <button class="work-toggle" data-work-toggle="summary" aria-expanded="false">查看 →</button>
         </div>
       </div>
@@ -372,6 +450,7 @@
           <div class="stat"><i>PID</i><b id="st-pid">—</b></div>
           <div class="stat"><i>退出码</i><b id="st-exit">—</b></div>
         </div>
+        <div id="eta-line" class="eta-line" style="display:none"></div>
         <div id="gpu-box" style="display:none;margin-bottom:12px"></div>
         <div class="charts" id="charts"></div>
         <div class="overlay-bar" id="overlay-bar">
@@ -564,6 +643,8 @@
         <div class="work-body" data-work-body="usage" style="display:none">
           <div class="section-intro card-pad" style="padding-top:0">记录模型调用成本与复现所需环境，便于估算和交接。</div>
           <div id="usage-body"></div>
+          <!-- J5：算力账（GPU 时 / kWh 实测或估算 / 成本 / 可选碳排） -->
+          <div id="energy-box" class="energy-box"></div>
           <div id="repro-box" class="repro-box"></div>
           <div id="guard-box" class="guard-box"></div>
         </div>
