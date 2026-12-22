@@ -88,6 +88,7 @@
       <div class="field">
         <span>实验标题</span>
         <input type="text" id="new-title" aria-label="实验标题" placeholder="例：反事实增强的医学 VQA 幻觉检测">
+        <div class="create-field-hint" id="title-hint" role="status" aria-live="polite"></div>
       </div>
       <div class="field">
         <div class="field-head">
@@ -105,7 +106,15 @@
           <button type="button" class="x" id="btn-clear-file" title="清掉文件内容" aria-label="清掉文件内容">×</button>
         </div>
         <input type="file" id="file-input" hidden aria-label="从本地文件读取创新点" accept=".txt,.md,.markdown,.rst,.tex,.csv,.docx,.pdf">
+        <div class="create-field-hint" id="innovation-hint" role="status" aria-live="polite"></div>
       </div>
+      <details class="create-advanced" id="create-advanced">
+        <summary class="create-advanced-summary">
+          <span class="create-advanced-title">高级设置</span>
+          <span class="create-advanced-state" id="create-advanced-state">本机 · 无 baseline · 默认下载源</span>
+          <span class="create-advanced-toggle" aria-hidden="true">修改</span>
+        </summary>
+        <div class="create-advanced-body">
       <div class="field">
         <div class="field-head">
           <span>baseline 代码 <em class="faint">可选 · 创新点通常是在已有代码上改</em></span>
@@ -187,14 +196,6 @@
           </div>
         </div>
       </div>
-      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-        <button class="btn bright" id="btn-create">创建实验 →</button>
-        <button class="btn ghost" id="btn-save-draft" title="保存当前填写内容，下次回来接着填">存为草稿</button>
-        <button class="btn" id="btn-toggle-batch">批量参数实验</button>
-        <span class="tiny faint" id="create-hint"></span>
-        <span class="tiny faint" id="draft-hint"></span>
-      </div>
-
       <div id="batch-panel" style="display:none;margin-top:14px;padding:13px 15px;background:var(--surface-2);border:1px solid var(--rule)">
         <div class="plan-label" style="margin-bottom:6px">参数矩阵（JSON，最多 50 组）</div>
         <textarea id="batch-params" rows="3" aria-label="参数矩阵 JSON" style="width:100%;font-family:var(--mono);font-size:12px" placeholder='例：{"lr":[0.01,0.001],"batch_size":[32,64]}　→ 自动生成 4 个实验'>{"lr":[0.01,0.001],"batch_size":[32,64]}</textarea>
@@ -205,6 +206,16 @@
           <span class="tiny faint" id="batch-hint"></span>
         </div>
         <div id="batch-result" class="batch-result" style="display:none" role="status"></div>
+      </div>
+
+        </div>
+      </details>
+      <div class="create-actions" id="create-actions">
+        <button class="btn bright" id="btn-create">创建实验 →</button>
+        <button class="btn ghost" id="btn-save-draft" title="保存当前填写内容，下次回来接着填">存为草稿</button>
+        <button class="btn" id="btn-toggle-batch" type="button">批量参数实验</button>
+        <span class="tiny faint" id="create-hint"></span>
+        <span class="tiny faint" id="draft-hint"></span>
       </div>
 
       {% if not llm_ok %}
@@ -282,6 +293,19 @@
                 </div>
                 <b data-i18n-raw>{{ e.title }}</b>
                 <small>No. {{ '%03d' % e.id }} · {{ e.run_count }} <span data-i18n="common.runs">次运行</span> · {{ e.project_role }}</small>
+                <div class="home-exp-run" data-last-run="{{ e.last_run_id or '' }}">
+                  {% if e.last_run_id %}
+                  <span class="home-exp-run-time">{{ e.last_run_at|timestamp }}</span>
+                  <span class="home-exp-run-sep" aria-hidden="true">·</span>
+                  <span class="home-exp-run-status st-{{ e.last_run_status }}" data-i18n="status.{{ e.last_run_status }}">{{ statusLabel(e.last_run_status) }}</span>
+                  {% if e.last_metric_name and e.last_metric_value is not none %}
+                  <span class="home-exp-run-sep" aria-hidden="true">·</span>
+                  <span class="home-exp-metric mono" data-i18n-raw>{{ e.last_metric_name }} {{ '%.3f'|format(e.last_metric_value|float) }}</span>
+                  {% endif %}
+                  {% else %}
+                  <span class="home-exp-run-none" data-i18n="home.card.noRun">还没有运行</span>
+                  {% endif %}
+                </div>
                 {% if e.tags %}<div class="home-exp-tags">{{ e.tags }}</div>{% endif %}
               </a>
               {% if e.project_role == 'owner' %}

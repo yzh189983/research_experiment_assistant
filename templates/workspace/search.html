@@ -6,7 +6,7 @@
     <div>
       <div class="eyebrow">Search · 全局搜索</div>
       <h1>搜索结果</h1>
-      <p class="page-sub">实验、项目、结论、run 一起搜；每类每页最多 20 条。</p>
+      <p class="page-sub">实验、项目、结论、run、服务器、数据集、想法、文献一起搜；每类每页最多 20 条。</p>
     </div>
   </div>
 
@@ -20,7 +20,7 @@
   </form>
 
   {% if q %}
-  {% set types = [('', '全部'), ('experiment', '实验'), ('project', '项目'), ('conclusion', '结论'), ('run', 'run')] %}
+  {% set types = [('', '全部'), ('experiment', '实验'), ('project', '项目'), ('conclusion', '结论'), ('run', 'run'), ('host', '服务器'), ('dataset', '数据集'), ('idea', '想法'), ('ref', '文献')] %}
   <div class="card-pad" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0">
     {% for value, label in types %}
     <a class="btn sm {{ 'bright' if typ == value else 'ghost' }}"
@@ -29,8 +29,8 @@
     <span class="tiny faint">共 {{ totals.values()|sum if totals else 0 }} 条</span>
   </div>
 
-  {% set groups = [('experiments', '实验', 'experiment', '/exp/'), ('projects', '项目', 'project', '/project/'), ('conclusions', '结论', 'conclusion', ''), ('runs', '运行', 'run', '')] %}
-  {% set any = (data.experiments or data.projects or data.conclusions or data.runs) %}
+  {% set groups = [('experiments', '实验', 'experiment', '/exp/'), ('projects', '项目', 'project', '/project/'), ('conclusions', '结论', 'conclusion', ''), ('runs', '运行', 'run', ''), ('hosts', '服务器', 'host', '/hosts'), ('datasets', '数据集', 'dataset', '/project/'), ('ideas', '想法', 'idea', '/project/'), ('refs', '文献', 'ref', '/project/')] %}
+  {% set any = (data.experiments or data.projects or data.conclusions or data.runs or data.hosts or data.datasets or data.ideas or data.refs) %}
   {% if not any %}
   <div class="empty">没有找到「{{ q }}」相关内容，试试更短的关键词。</div>
   {% endif %}
@@ -44,14 +44,18 @@
     </div>
     <div class="exp-list">
       {% for x in data[key] %}
-      <a class="exp-item" href="{% if key == 'experiments' %}/exp/{{ x.id }}{% elif key == 'projects' %}/project/{{ x.id }}{% elif key == 'conclusions' %}/exp/{{ x.experiment_id }}{% else %}/exp/{{ x.experiment_id }}#run-{{ x.id }}{% endif %}">
+      <a class="exp-item" href="{% if key == 'experiments' %}/exp/{{ x.id }}{% elif key == 'projects' %}/project/{{ x.id }}{% elif key == 'conclusions' %}/exp/{{ x.experiment_id }}{% elif key == 'runs' %}/exp/{{ x.experiment_id }}#run-{{ x.id }}{% elif key == 'hosts' %}/hosts{% elif key == 'datasets' %}/project/{{ x.project_id }}?tab=datasets{% elif key == 'ideas' %}/project/{{ x.project_id }}?tab=ideas{% elif key == 'refs' %}/project/{{ x.project_id }}?tab=refs{% endif %}">
         <div class="t">
-          <b>{{ x.title if key in ('experiments', 'conclusions') else (x.name if key == 'projects' else ('run #' ~ x.id)) }}</b>
+          <b>{% if key in ('experiments', 'conclusions', 'ideas', 'refs') %}{{ x.title }}{% elif key in ('projects', 'datasets') %}{{ x.name }}{% elif key == 'hosts' %}{{ x.name or x.host }}{% else %}run #{{ x.id }}{% endif %}</b>
           <small>
             {% if key == 'experiments' %}{{ x.project_name or '' }} · {{ x.status }}
             {% elif key == 'projects' %}{{ (x.description or '')[:80] }}
             {% elif key == 'conclusions' %}{{ x.exp_title or '' }}
-            {% else %}{{ x.exp_title or '' }} · {{ x.status }}{% endif %}
+            {% elif key == 'runs' %}{{ x.exp_title or '' }} · {{ x.status }}
+            {% elif key == 'hosts' %}{{ x.host }}{% if x.kind == 'local' %} · 本机{% endif %}
+            {% elif key == 'datasets' %}{{ x.project_name or '' }}{% if x.version %} · {{ x.version }}{% endif %}{% if x.paper %} · {{ (x.paper or '')[:80] }}{% endif %}
+            {% elif key == 'ideas' %}{{ x.project_name or '' }}{% if x.pitch %} · {{ (x.pitch or '')[:80] }}{% endif %}
+            {% elif key == 'refs' %}{{ (x.authors or '')[:60] }}{% if x.venue %} · {{ x.venue }}{% endif %}{% if x.year %} {{ x.year }}{% endif %}{% endif %}
           </small>
         </div>
         <span class="badge idle">{{ label }}</span>

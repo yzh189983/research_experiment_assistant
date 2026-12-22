@@ -268,7 +268,8 @@ class Executor:
             return
         try:
             with config.as_user(exp.get("user_id") or 1):
-                _job_run(exp["id"], rid, run["host_id"], code, seed=seed, params=params)
+                _job_run(exp["id"], rid, run["host_id"], code, seed=seed, params=params,
+                         purpose=run.get("purpose") or "full")
         except Exception as e:
             log.exception("[executor] run=%s 执行失败", rid)
             db.update_run(rid, status="failed", finished_at=db.now())

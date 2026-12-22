@@ -35,6 +35,51 @@ def _tex_main_table(r):
                                  "主结果（仅统计可比 run）")
 
 
+def _tex_ablation_tables(r):
+    """J3：论文素材包里的消融表（固定列：变体 / 主指标 / Δ / 95% CI / 成本耗时 Δ / 状态）。"""
+    tables = r.get("ablation") or []
+    if not tables:
+        return None
+    blocks = []
+    for t in tables:
+        rows = []
+        for row in (t.get("rows") or []):
+            n = int(row.get("n") or 0)
+            val = ("%.4f $\\pm$ %.4f (n=%d)" % (float(row.get("mean") or 0),
+                                                float(row.get("std") or 0), n)
+                   if n > 1 else ("%.4f (n=1)" % float(row.get("mean") or 0)
+                                  if n else "--"))
+            if row.get("role") == "base":
+                delta = "0 (baseline)"
+            elif not t.get("has_base"):
+                delta = "no baseline"
+            elif row.get("delta") is None:
+                delta = "--"
+            else:
+                delta = "%+.6g" % float(row.get("delta"))
+                if row.get("within_noise") is not None:
+                    delta += (" (within seed noise)" if row.get("within_noise")
+                              else " (beyond seed noise)")
+            ci = row.get("ci95")
+            ci_txt = ("[%.4f, %.4f]" % (float(ci[0]), float(ci[1]))
+                      if isinstance(ci, (list, tuple)) else "n<3")
+            parts = []
+            if row.get("cost_delta") is not None:
+                parts.append("cost %+.2f" % float(row["cost_delta"]))
+            if row.get("duration_delta") is not None:
+                parts.append("time %+.1fs" % float(row["duration_delta"]))
+            rows.append([row.get("variant"), val, delta, ci_txt,
+                         "; ".join(parts) or "--",
+                         row.get("status_label") or row.get("status") or ""])
+        blocks.append(report_tex._tex_table(
+            ["Variant", "Primary metric (n / mean $\\pm$ std)", "Delta vs full model",
+             "95\\% CI", "Cost / time Delta", "Status"],
+            rows, "Ablation batch #%s (metric %s)" % (
+                t.get("batch_id"), t.get("metric") or "--")))
+        blocks.append("% " + (t.get("note") or "").replace("\n", " ") + "\n")
+    return "\n".join(blocks)
+
+
 def _sections(r):
     s = r.get("summary") or {}
     p = r.get("plan") or {}
@@ -381,7 +426,14 @@ def build(eid):
     图用 \includegraphics 引用包内的 figures/fig_*.pdf。
     """
     r = report.build(eid)
+    # J2：论文素材包只附「勾选附到论文素材包」的错误分析（报告勾选不自动进素材包）
+    try:
+        from core.analysis import errors as errors_mod
+        r["error_analysis"] = errors_mod.report_section(eid, for_paper=True)
+    except Exception:
+        pass
     figs, fig_note, tex_figures = _figures(eid, r)
+    ablation_tex = _tex_ablation_tables(r)
     files = {"main.tex": report_tex.latex(r, figures=tex_figures,
                                           main_table=True).encode("utf-8"),
              "tables/tab_main.tex": _tex_main_table(r).encode("utf-8"),
@@ -391,6 +443,15 @@ def build(eid):
              "README.md": _readme(r).encode("utf-8")}
     for name, text in _sections(r).items():
         files[name] = text.encode("utf-8")
+    if ablation_tex:
+        files["tables/tab_ablation.tex"] = ablation_tex.encode("utf-8")
+    try:
+        from core.analysis import errors as errors_mod
+        err_tex = errors_mod.paper_tex_section(eid)
+        if err_tex:
+            files["sections/05_error_analysis.tex"] = err_tex.encode("utf-8")
+    except Exception:
+        pass
     files.update({n: str(c).encode("utf-8") for n, c in _repro(r).items()})
     if r.get("refs"):
         try:

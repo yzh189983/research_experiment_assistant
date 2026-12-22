@@ -5,13 +5,15 @@
 """
 import json
 import os
+import posixpath
 import time
+from urllib.parse import quote
 
 from flask import Blueprint, Response, abort, jsonify, request, session
 
 import config
 from core import auth, crypto, db, llm, ssh_runner, terminal
-from core.agent import term_agent
+from core.agent import term_agent, term_assistant
 from core.ai import term_ask
 from core.execution import backend, policy, portforward, recorder
 from web.deps import _fail, _fmt_size, log, own_host_or_404
@@ -422,6 +424,7 @@ def api_terminal_files(hid):
             entries.append({
                 "name": name,
                 "dir": bool(stat.S_ISDIR(mode)),
+                "hidden": name.startswith("."),
                 "size": int(attr.st_size or 0),
                 "mtime": int(attr.st_mtime or 0),
             })
@@ -455,6 +458,46 @@ def _agent_reply(fn):
         return _agent_fail(crypto.redact(str(e)), 400)
     except Exception as e:
         return _agent_fail(crypto.redact("智能体出错：%s" % e), 502)
+
+
+@bp.post("/api/terminal/<int:hid>/assistant")
+def api_terminal_assistant(hid):
+    """文件助手统一入口：一条消息自动分到卡卡问答或终端智能体任务。
+
+    前端只保留一个输入框；这里复用原有的问答与任务两条链路，
+    任务仍然落库为 awaiting 步骤、每条命令都要人工放行。
+    """
+    own_host_or_404(hid)
+    body = request.get_json(silent=True) or {}
+    message = str(body.get("message") or "").strip()
+    if not message:
+        return _fail("消息不能为空", 400)
+    if len(message) > 2000:
+        return _fail("消息太长了，精简到 2000 字以内", 400)
+    uid = config.current_uid()
+    model = llm.pick_model(body.get("model"))
+    file_info = body.get("file") if isinstance(body.get("file"), dict) else {}
+    file_path = str(file_info.get("path") or file_info.get("rel") or "").strip()
+    ctx = str(body.get("context") or "")[:8000]
+    cwd = str(body.get("cwd") or "").strip()[:500]
+    force = "answer" if body.get("force") == "answer" else None
+    try:
+        res = term_assistant.respond(
+            uid, hid, message, context=ctx, cwd=cwd, file_path=file_path,
+            read_only=bool(body.get("read_only")), model=model, force=force)
+    except PermissionError as e:
+        return _fail(crypto.redact(str(e)), 403)
+    except term_agent.StateError as e:
+        return _fail(crypto.redact(str(e)), 409)
+    except llm.LLMError as e:
+        return _fail(crypto.redact(str(e)), 502)
+    except (ValueError, RuntimeError) as e:
+        return _fail(crypto.redact(str(e)), 400)
+    except Exception as e:
+        return _fail(crypto.redact("文件助手出错：%s" % e), 502)
+    if res.get("kind") == "answer" and res.get("source") == "llm":
+        _record_llm_usage("terminal_ask", None)
+    return jsonify({"ok": True, **res})
 
 
 @bp.get("/api/terminal/<int:hid>/agent/tasks")
@@ -537,16 +580,137 @@ def api_agent_step_decide(hid, sid, act):
     return res
 
 
+# 文件预览分类：图片/PDF 由浏览器原生展示，其余按文本分页读取；常见二进制容器不强行解码。
+_TERM_IMAGE_MIMES = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+    ".ico": "image/x-icon",
+}
+_TERM_BINARY_EXTS = {
+    ".zip", ".tar", ".tgz", ".gz", ".bz2", ".xz", ".7z", ".rar",
+    ".pt", ".ckpt", ".safetensors", ".onnx", ".h5", ".hdf5", ".npy", ".npz",
+    ".pkl", ".pickle", ".joblib", ".mat", ".parquet", ".arrow", ".feather",
+    ".db", ".sqlite", ".sqlite3", ".xlsx", ".xls", ".docx", ".doc",
+    ".pptx", ".ppt", ".mp3", ".wav", ".flac", ".ogg", ".mp4", ".avi",
+    ".mov", ".mkv", ".webm", ".so", ".dll", ".dylib", ".exe", ".pyc", ".pyo",
+    ".class", ".jar", ".o", ".a", ".wasm", ".ttf", ".otf", ".woff", ".woff2",
+    ".eot", ".bin",
+}
+# 搜索时跳过依赖/构建/缓存类大目录，避免在 home 或项目根上递归卡住。
+_TERM_SEARCH_SKIP_DIRS = {
+    ".git", ".hg", ".svn", ".next", ".pnpm-store", ".turbo", ".yarn",
+    "node_modules", "__pycache__", ".venv", "venv", "env", "miniconda3",
+    "anaconda3", "miniforge3", "mambaforge", ".cache", ".npm", ".local",
+    ".mypy_cache", ".pytest_cache", ".ruff_cache", ".ipynb_checkpoints",
+    "build", "coverage", "dist", ".tox", ".eggs",
+}
+
+
+def _term_preview_kind(name):
+    ext = posixpath.splitext(name or "")[1].lower()
+    if ext in _TERM_IMAGE_MIMES:
+        return "image"
+    if ext == ".pdf":
+        return "pdf"
+    if ext in _TERM_BINARY_EXTS:
+        return "binary"
+    return "text"
+
+
+def _term_image_magic_ok(ext, data):
+    """按文件头核对图片类型，防止把别的内容当图片内联返回。"""
+    if ext == ".png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext in (".jpg", ".jpeg"):
+        return data.startswith(b"\xff\xd8\xff")
+    if ext == ".gif":
+        return data.startswith((b"GIF87a", b"GIF89a"))
+    if ext == ".webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if ext == ".bmp":
+        return data.startswith(b"BM")
+    if ext == ".ico":
+        return data.startswith(b"\x00\x00\x01\x00")
+    return False
+
+
 @bp.get("/api/terminal/<int:hid>/files/preview")
 def api_terminal_file_preview(hid):
-    """文本文件预览前 N 行（默认 50，上限 200）。"""
+    """文件预览：文本按行分页（每页上限 200 行），图片/PDF 只回元数据。
+
+    offset 用于「加载更多」；返回 eof 让前端知道是否还能继续读，避免把正好
+    200 行的文件误标成截断。文本先嗅探文件头，含 NUL 字节的按二进制处理。
+    """
     own_host_or_404(hid)
     host = db.get_host(hid, include_secrets=True)
     subdir = request.args.get("path", "")
     try:
-        n = max(1, min(200, int(request.args.get("lines", 50))))
+        n = max(1, min(200, int(request.args.get("lines", 200))))
     except ValueError:
-        n = 50
+        n = 200
+    try:
+        offset = max(0, min(50000, int(request.args.get("offset", 0))))
+    except ValueError:
+        offset = 0
+    sftp = None
+    try:
+        client = backend.connect(host)
+        sftp = client.open_sftp()
+        home, target = _term_resolve_path(client, sftp, subdir)
+        st = sftp.stat(target)
+        if stat_is_dir(st):
+            return _fail("这是一个目录", 400)
+        _max_file, preview_bytes, _log_tail = _term_limits()
+        size = int(st.st_size or 0)
+        mtime = int(st.st_mtime or 0)
+        name = posixpath.basename(target)
+        kind = _term_preview_kind(name)
+        if size > preview_bytes:
+            return _fail(f"文件超过 {_fmt_size(preview_bytes)}，不预览", 413)
+        base = {"ok": True, "path": target, "size": size, "mtime": mtime,
+                "kind": kind}
+        if kind == "image":
+            base["mime"] = _TERM_IMAGE_MIMES[posixpath.splitext(name)[1].lower()]
+            return jsonify(base)
+        if kind == "pdf":
+            base["mime"] = "application/pdf"
+            return jsonify(base)
+        if kind == "binary":
+            return jsonify(base)
+        with sftp.open(target, "rb") as fh:
+            data = fh.read(preview_bytes + 1)
+        if len(data) > preview_bytes:
+            return _fail(f"文件超过 {_fmt_size(preview_bytes)}，不预览", 413)
+        if b"\x00" in data[:8192]:
+            base["kind"] = "binary"
+            return jsonify(base)
+        all_lines = data.decode("utf-8", "replace").splitlines()
+        lines = all_lines[offset:offset + n]
+        next_offset = offset + len(lines)
+        eof = next_offset >= len(all_lines)
+        return jsonify({**base, "lines": lines, "offset": offset,
+                        "next_offset": next_offset, "eof": eof,
+                        "truncated": not eof})
+    except Exception as e:
+        return _fail(crypto.redact(str(e)), 502)
+    finally:
+        if sftp:
+            try:
+                sftp.close()
+            except Exception:
+                pass
+
+
+@bp.get("/api/terminal/<int:hid>/files/blob")
+def api_terminal_file_blob(hid):
+    """内联返回图片 / PDF 字节，供预览区 <img> / <iframe> 使用。
+
+    仅放行按扩展名和文件头核对过的图片与 PDF；HTML/SVG 等可执行内容仍走文本
+    预览，避免在这个同源地址上直接渲染。
+    """
+    own_host_or_404(hid)
+    host = db.get_host(hid, include_secrets=True)
+    subdir = request.args.get("path", "")
     sftp = None
     try:
         client = backend.connect(host)
@@ -558,15 +722,117 @@ def api_terminal_file_preview(hid):
         _max_file, preview_bytes, _log_tail = _term_limits()
         if int(st.st_size or 0) > preview_bytes:
             return _fail(f"文件超过 {_fmt_size(preview_bytes)}，不预览", 413)
-        lines = []
+        name = posixpath.basename(target)
+        ext = posixpath.splitext(name)[1].lower()
+        kind = _term_preview_kind(name)
+        if kind not in ("image", "pdf"):
+            return _fail("这个文件不支持内联预览", 415)
         with sftp.open(target, "rb") as fh:
-            for _ in range(n):
-                raw = fh.readline()
-                if not raw:
+            data = fh.read(preview_bytes + 1)
+        if len(data) > preview_bytes:
+            return _fail(f"文件超过 {_fmt_size(preview_bytes)}，不预览", 413)
+        if kind == "image":
+            mime = _TERM_IMAGE_MIMES[ext]
+            if not _term_image_magic_ok(ext, data):
+                return _fail("图片内容与扩展名不符", 415)
+        else:
+            if not data.startswith(b"%PDF"):
+                return _fail("PDF 内容不合法", 415)
+            mime = "application/pdf"
+        resp = Response(data, mimetype=mime)
+        resp.headers["Content-Disposition"] = "inline; filename*=UTF-8''" + quote(name)
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["Cache-Control"] = "private, no-store"
+        if kind == "image":
+            resp.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'"
+        return resp
+    except Exception as e:
+        return _fail(crypto.redact(str(e)), 502)
+    finally:
+        if sftp:
+            try:
+                sftp.close()
+            except Exception:
+                pass
+
+
+@bp.get("/api/terminal/<int:hid>/files/search")
+def api_terminal_file_search(hid):
+    """按名称或相对路径搜索主目录下的文件（BFS，带目录数/耗时上限）。
+
+    与 Fun Harness 的文件搜索一致：默认隐藏点文件、跳过依赖与构建目录，
+    限定时间内返回部分结果并标记 incomplete，避免在大 home 上无限递归。
+    """
+    own_host_or_404(hid)
+    host = db.get_host(hid, include_secrets=True)
+    q = str(request.args.get("q") or "").strip()
+    show_hidden = request.args.get("hidden", "0") in ("1", "true", "yes")
+    try:
+        limit = max(1, min(200, int(request.args.get("limit", 80))))
+    except ValueError:
+        limit = 80
+    if not q:
+        return jsonify({"ok": True, "q": "", "items": [], "incomplete": False,
+                        "scanned": 0})
+    ql = q.lower()
+    match_path = "/" in ql
+    sftp = None
+    try:
+        client = backend.connect(host)
+        sftp = client.open_sftp()
+        home, target = _term_resolve_path(client, sftp, "")
+        deadline = time.monotonic() + 4.0
+        queue = [(target, "")]
+        items = []
+        dirs_done = 0
+        entries_seen = 0
+        scanned_dirs = 0
+        incomplete = False
+        while queue:
+            if dirs_done >= 160 or entries_seen >= 6000 or time.monotonic() > deadline:
+                incomplete = True
+                break
+            path, rel = queue.pop(0)
+            dirs_done += 1
+            scanned_dirs += 1
+            try:
+                attrs = sftp.listdir_attr(path)
+            except Exception:
+                continue
+            for attr in attrs:
+                name = attr.filename
+                if name in (".", ".."):
+                    continue
+                entries_seen += 1
+                if entries_seen > 6000:
+                    incomplete = True
                     break
-                lines.append(raw.decode("utf-8", "replace").rstrip("\n\r"))
-        return jsonify({"ok": True, "lines": lines, "path": target,
-                        "truncated": len(lines) >= n})
+                is_dir = stat_is_dir(attr)
+                if is_dir and name in _TERM_SEARCH_SKIP_DIRS:
+                    continue
+                ei = {"name": name, "rel": f"{rel}/{name}" if rel else name,
+                      "dir": is_dir, "size": int(attr.st_size or 0),
+                      "mtime": int(attr.st_mtime or 0),
+                      "hidden": name.startswith(".")}
+                if ei["hidden"] and not show_hidden:
+                    continue
+                if is_dir:
+                    # 符号链接按文件处理，避免跟随到主目录之外
+                    queue.append((posixpath.join(path, name), ei["rel"]))
+                hay = ei["rel"].lower() if match_path else name.lower()
+                if ql in hay:
+                    items.append(ei)
+        def _sort_key(x):
+            # 名称完全匹配、前缀匹配优先，其次目录优先、路径字典序
+            nl = x["name"].lower()
+            rank = 0 if nl == ql else (1 if nl.startswith(ql) else 2)
+            return (rank, 0 if x["dir"] else 1, x["rel"].lower())
+        items.sort(key=_sort_key)
+        total = len(items)
+        return jsonify({"ok": True, "q": q, "home": home,
+                        "items": items[:limit], "total": total,
+                        "truncated": total > limit, "limit": limit,
+                        "incomplete": incomplete, "scanned": scanned_dirs})
     except Exception as e:
         return _fail(crypto.redact(str(e)), 502)
     finally:

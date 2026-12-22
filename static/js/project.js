@@ -2,9 +2,90 @@ const PID = window.__PAGE__.pid;
 const CAN_WRITE = window.__PAGE__.canWrite;
 const CHAT_MEMBERS = window.__PAGE__.chatMembers;
 
+/* F2：项目页也记入最近访问（⌘K 空态 / 搜索页共用） */
+try {
+  const h1 = document.querySelector('.exp-head h1');
+  const projectTitle = (h1 && h1.textContent.trim()) || ('项目 #' + PID);
+  if (window.rekitRecordVisit) {
+    window.rekitRecordVisit({ id: 'project-' + PID, title: projectTitle, href: '/project/' + PID });
+  }
+} catch (e) { /* 忽略 */ }
+
+function projectTabButtons() {
+  return Array.prototype.slice.call(document.querySelectorAll('[data-detail-tab]'));
+}
+function centerCurrentProjectTab(tab) {
+  if (!tab) return;
+  const bar = tab.parentElement;
+  if (!bar) return;
+  // I5：只横向滚动标签条本身，不带动整页跳动
+  const left = tab.offsetLeft - (bar.clientWidth - tab.offsetWidth) / 2;
+  try { bar.scrollTo({ left: Math.max(0, left), behavior: 'auto' }); }
+  catch (e) { bar.scrollLeft = Math.max(0, left); }
+  syncProjectTabNav();
+}
+function syncProjectTabNav() {
+  const wrap = document.getElementById('project-tabs-wrap');
+  const bar = wrap && wrap.querySelector('.project-tabs');
+  const prev = document.getElementById('project-tabs-prev');
+  const next = document.getElementById('project-tabs-next');
+  if (!wrap || !bar || !prev || !next) return;
+  const overflow = bar.scrollWidth > bar.clientWidth + 2;
+  prev.hidden = !overflow || bar.scrollLeft <= 2;
+  next.hidden = !overflow || bar.scrollLeft + bar.clientWidth >= bar.scrollWidth - 2;
+}
+(function () {
+  const wrap = document.getElementById('project-tabs-wrap');
+  const bar = wrap && wrap.querySelector('.project-tabs');
+  if (!wrap || !bar) return;
+  const prev = document.getElementById('project-tabs-prev');
+  const next = document.getElementById('project-tabs-next');
+  function step(dir) {
+    bar.scrollBy({ left: dir * Math.max(160, bar.clientWidth * 0.7), behavior: 'auto' });
+  }
+  if (prev) prev.onclick = () => step(-1);
+  if (next) next.onclick = () => step(1);
+  bar.addEventListener('scroll', syncProjectTabNav, { passive: true });
+  window.addEventListener('resize', syncProjectTabNav);
+  // 桌面端横向滚轮也可滚动标签条
+  bar.addEventListener('wheel', e => {
+    if (bar.scrollWidth <= bar.clientWidth + 2) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      bar.scrollLeft += e.deltaY;
+      e.preventDefault();
+    }
+  }, { passive: false });
+  // 键盘：左右方向键在同级标签间移动焦点，Enter / 空格由按钮原生触发切换
+  bar.addEventListener('keydown', e => {
+    const tabs = projectTabButtons();
+    const idx = tabs.indexOf(document.activeElement);
+    if (idx < 0) return;
+    let n = -1;
+    if (e.key === 'ArrowRight') n = idx + 1;
+    else if (e.key === 'ArrowLeft') n = idx - 1;
+    else if (e.key === 'Home') n = 0;
+    else if (e.key === 'End') n = tabs.length - 1;
+    if (n < 0) return;
+    e.preventDefault();
+    const target = tabs[(n + tabs.length) % tabs.length];
+    tabs.forEach(t => { t.setAttribute('tabindex', t === target ? '0' : '-1'); });
+    target.focus();
+    centerCurrentProjectTab(target);
+  });
+  bar.addEventListener('focusin', e => {
+    const tab = e.target.closest('[data-detail-tab]');
+    if (tab) centerCurrentProjectTab(tab);
+  });
+  // 初始化与切换后让当前标签滚入视野（包括刷新 ?tab= 到屏幕外的标签）
+  syncProjectTabNav();
+  setTimeout(syncProjectTabNav, 120);
+})();
+
 document.querySelectorAll('[data-detail-tab]').forEach(tab => tab.onclick = () => {
-  document.querySelectorAll('[data-detail-tab]').forEach(b => b.classList.remove('on'));
+  document.querySelectorAll('[data-detail-tab]').forEach(b => { b.classList.remove('on'); b.setAttribute('aria-selected', 'false'); });
   tab.classList.add('on');
+  tab.setAttribute('aria-selected', 'true');
+  centerCurrentProjectTab(tab);
   document.querySelectorAll('[data-detail-panel]').forEach(panel => {
     panel.style.display = panel.dataset.detailPanel === tab.dataset.detailTab ? '' : 'none';
   });
@@ -16,6 +97,8 @@ document.querySelectorAll('[data-detail-tab]').forEach(tab => tab.onclick = () =
   if (t === 'tasks') loadTasks();
   if (t === 'discuss') loadChat();
   if (t === 'datasets') loadDatasets();
+  if (t === 'ideas') loadIdeas();
+  if (t === 'overview') loadRunSettings();
   if (t === 'refs') loadRefs();
   if (t === 'gpu') loadGpu();
   if (t === 'members') { loadInvites(); loadFriendPicks(); }
@@ -32,16 +115,55 @@ document.querySelectorAll('[data-detail-tab]').forEach(tab => tab.onclick = () =
   const tab = document.querySelector('[data-detail-tab="' + want + '"]');
   if (tab) {
     tab.click();
-    tab.scrollIntoView({ block: 'start' });
+    tab.scrollIntoView({ behavior: 'auto', block: 'start' });
+    centerCurrentProjectTab(tab);
   }
 })();
+
+loadRunSettings();
+
+async function loadRunSettings() {
+  const box = document.getElementById('ov-run-settings');
+  if (!box) return;
+  let s = { require_smoke: false, eta_alerts: true };
+  try { s = await api(`/api/projects/${PID}/run-settings`); } catch (_) { return; }
+  box.innerHTML = `<div class="plan-label">运行设置</div>
+    <label class="tiny" style="display:flex;align-items:center;gap:6px;margin-top:4px">
+      <input type="checkbox" id="prs-require-smoke" ${s.require_smoke ? 'checked' : ''}> 正式运行前必须试跑（默认关）
+    </label>
+    <label class="tiny" style="display:flex;align-items:center;gap:6px;margin-top:4px">
+      <input type="checkbox" id="prs-eta" ${s.eta_alerts ? 'checked' : ''}> 运行进度提醒（预计超期 / 超预算 / 停滞 / 即将完成）
+    </label>
+    <div id="prs-eta-summary" class="tiny faint" style="margin-top:6px">ETA 校准：加载中…</div>`;
+  const save = async (body) => {
+    try {
+      await api(`/api/projects/${PID}/run-settings`, { method: 'PUT', body });
+      toast('已保存运行设置');
+    } catch (e) { toast(e.message, true); loadRunSettings(); }
+  };
+  box.querySelector('#prs-require-smoke').onchange = e => save({ require_smoke: e.target.checked });
+  box.querySelector('#prs-eta').onchange = e => save({ eta_alerts: e.target.checked });
+  try {
+    const r = await api(`/api/projects/${PID}/eta-summary`);
+    const out = box.querySelector('#prs-eta-summary');
+    if (out) {
+      out.textContent = r.available
+        ? `ETA 校准（${r.month}）：${r.available} 次可评估，误差中位数 ${(r.median_abs_error * 100).toFixed(0)}%，p90 ${(r.p90_abs_error * 100).toFixed(0)}%；只作排期参考`
+        : `ETA 校准（${r.month}）：还没有足够的预计 vs 实际记录`;
+    }
+  } catch (_) {
+    const out = box.querySelector('#prs-eta-summary');
+    if (out) out.textContent = '';
+  }
+}
 
 const viewExpBtn = document.getElementById('btn-view-experiments');
 if (viewExpBtn) viewExpBtn.onclick = () => {
   const tab = document.querySelector('[data-detail-tab="experiments"]');
   if (!tab) return;
   tab.click();
-  tab.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  tab.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
 };
 
 const btnSave = document.getElementById('btn-project-save');
@@ -664,6 +786,8 @@ async function loadDatasets() {
   try {
     const r = await api(`/api/projects/${PID}/datasets`);
     const items = r.items || [];
+    fillSyncDatasets(items);
+    loadTransfers();
     if (!items.length) {
       box.innerHTML = '<div class="tiny faint">还没有数据集资产。可以用上面的输入框让卡卡从研究方向里找一批。</div>';
       return;
@@ -784,6 +908,8 @@ async function loadDatasetOverlap() {
 
 /* G3：文献卡片 */
 async function loadRefs() {
+  loadWatches();
+  loadWatchItems();
   const box = document.getElementById('ref-list');
   if (!box) return;
   try {
@@ -869,6 +995,139 @@ if (btnRefSearch) btnRefSearch.onclick = searchRefs;
 const btnRefBib = document.getElementById('btn-ref-bibtex-add');
 if (btnRefBib) btnRefBib.onclick = addRefsBibtex;
 
+/* J1：文献雷达（订阅 + 待读候选） */
+function litwatchTime(ts) {
+  if (!ts) return '—';
+  try { return new Date(Number(ts) * 1000).toLocaleString(); } catch (e) { return '—'; }
+}
+
+async function loadWatches() {
+  const box = document.getElementById('litwatch-list');
+  if (!box) return;
+  const hint = document.getElementById('litwatch-hint');
+  try {
+    const r = await api(`/api/projects/${PID}/watches`);
+    const items = r.items || [];
+    if (hint) {
+      hint.textContent = r.online === false
+        ? '暂不可用 · 外部检索已关闭（dataset_search.enabled=false）；可查看上次成功时间与历史候选，不阻塞文献列表。'
+        : `第一条订阅只建立基线（不推送历史论文）；之后只把新命中放进候选，默认只发站内通知，不自动收藏。每个项目最多 ${r.max_watches || 10} 条。`;
+    }
+    if (!items.length) {
+      box.innerHTML = '<div class="tiny faint">还没有文献订阅。保存一组关键词，新论文会自动进「待读」。</div>';
+      return;
+    }
+    box.innerHTML = '<table class="ds-table"><thead><tr><th>订阅</th><th>频率</th><th>上次成功</th><th>新命中</th><th>状态 / 操作</th></tr></thead><tbody>' +
+      items.map(w => {
+        const failed = w.last_error ? `<div class="tiny err" title="${esc(w.last_error)}">暂不可用 · 上次成功 ${esc(litwatchTime(w.last_success_at))}</div>` : '';
+        const ops = CAN_WRITE
+          ? `<button class="btn ghost sm" data-watch-run="${w.id}">立即检查</button>
+             <button class="btn ghost sm" data-watch-toggle="${w.id}" data-enabled="${w.enabled ? 1 : 0}">${w.enabled ? '关闭' : '开启'}</button>
+             <button class="btn ghost sm danger" data-watch-del="${w.id}">删除</button>`
+          : '<span class="tiny faint">只读</span>';
+        return `<tr>
+          <td><b>${esc(w.name || w.query)}</b><div class="tiny faint">${esc(w.query)}${w.authors ? ' · 作者 ' + esc(w.authors) : ''}${w.year_from ? ' · ≥' + w.year_from : ''}</div></td>
+          <td class="tiny">${w.interval === 'daily' ? '每天' : '每周'}</td>
+          <td class="tiny">${esc(litwatchTime(w.last_success_at || w.last_run_at))}</td>
+          <td>${Number(w.new_count || 0) ? `<span class="badge warn">${w.new_count}</span>` : '<span class="tiny faint">0</span>'}</td>
+          <td class="tiny">${failed}${ops}</td>
+        </tr>`;
+      }).join('') + '</tbody></table>';
+    box.querySelectorAll('[data-watch-run]').forEach(b => b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const rr = await api(`/api/watches/${b.dataset.watchRun}/run`, { method: 'POST', body: {} });
+        const res = rr.result || {};
+        if (res.error) toast('暂不可用：' + res.error, true);
+        else if (rr.watch && rr.watch.last_error) toast('暂不可用：' + rr.watch.last_error, true);
+        else if (res.baseline) toast(res.message || '已建立基线，后续只推送新命中');
+        else toast(`检查完成：新命中 ${res.new || 0} 篇`);
+        loadWatches(); loadWatchItems();
+      } catch (e) { toast(e.message, true); }
+      finally { b.disabled = false; }
+    });
+    box.querySelectorAll('[data-watch-toggle]').forEach(b => b.onclick = async () => {
+      try {
+        await api(`/api/watches/${b.dataset.watchToggle}`, { method: 'PUT', body: { enabled: b.dataset.enabled !== '1' } });
+        toast(b.dataset.enabled === '1' ? '已关闭订阅（不再触发巡检）' : '已开启订阅');
+        loadWatches();
+      } catch (e) { toast(e.message, true); }
+    });
+    box.querySelectorAll('[data-watch-del]').forEach(b => b.onclick = async () => {
+      if (!await confirmDanger({ title: '删除文献订阅', level: 'warn', confirmText: '删除',
+        message: '删除订阅会一并移除它的待读候选；已收藏的文献不受影响。' })) return;
+      try {
+        await api(`/api/watches/${b.dataset.watchDel}`, { method: 'DELETE' });
+        toast('已删除'); loadWatches(); loadWatchItems();
+      } catch (e) { toast(e.message, true); }
+    });
+  } catch (e) { box.innerHTML = `<div class="tiny err">订阅加载失败：${esc(e.message)}</div>`; }
+}
+
+async function loadWatchItems() {
+  const box = document.getElementById('litwatch-items');
+  if (!box) return;
+  const count = document.getElementById('litwatch-item-count');
+  try {
+    const r = await api(`/api/projects/${PID}/watch-items?status=new`);
+    const items = r.items || [];
+    if (count) count.textContent = items.length ? `（${items.length} 篇待读）` : '';
+    if (!items.length) {
+      box.innerHTML = '<div class="tiny faint">还没有待读候选；新论文会在下次巡检后出现在这里。</div>';
+      return;
+    }
+    box.innerHTML = items.map(it => `<div class="ds-candidate" style="display:block;padding:8px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:8px">
+      <div><b>${esc(it.title || '')}</b>
+        <span class="tiny faint">${esc((it.authors || '').slice(0, 120))} · ${it.year || '—'} · ${esc(it.venue || '')}${it.venue_tier ? ' · ' + esc(it.venue_tier) : ''}</span>
+      </div>
+      <div class="tiny faint">${esc((it.abstract || '').slice(0, 220))}</div>
+      <div class="tiny faint" style="margin-top:4px">来自订阅：${esc(it.watch_name || '—')}${it.url ? ` · <a href="${esc(it.url)}" target="_blank" rel="noopener">原文链接</a>` : ''}</div>
+      ${CAN_WRITE ? `<div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
+        <button class="btn sm" data-wi-save="${it.id}">收藏到文献</button>
+        <button class="btn ghost sm" data-wi-idea="${it.id}">转为想法</button>
+        <button class="btn ghost sm" data-wi-ignore="${it.id}">忽略</button>
+      </div>` : ''}
+    </div>`).join('');
+    box.querySelectorAll('[data-wi-save]').forEach(b => b.onclick = async () => {
+      try {
+        const rr = await api(`/api/watch-items/${b.dataset.wiSave}/save`, { method: 'POST', body: {} });
+        toast(rr.created ? '已收藏到文献' : '已合并到项目里已有的文献');
+        loadRefs();
+      } catch (e) { toast(e.message, true); }
+    });
+    box.querySelectorAll('[data-wi-idea]').forEach(b => b.onclick = async () => {
+      try {
+        const rr = await api(`/api/watch-items/${b.dataset.wiIdea}/idea`, { method: 'POST', body: {} });
+        toast(`已转为想法 #${rr.idea_id}（在「想法」标签里查看）`);
+        loadWatchItems(); loadWatches();
+      } catch (e) { toast(e.message, true); }
+    });
+    box.querySelectorAll('[data-wi-ignore]').forEach(b => b.onclick = async () => {
+      try {
+        await api(`/api/watch-items/${b.dataset.wiIgnore}/ignore`, { method: 'POST', body: {} });
+        loadWatchItems(); loadWatches();
+      } catch (e) { toast(e.message, true); }
+    });
+  } catch (e) { box.innerHTML = `<div class="tiny err">待读候选加载失败：${esc(e.message)}</div>`; }
+}
+
+const btnLitwatchCreate = document.getElementById('btn-litwatch-create');
+if (btnLitwatchCreate) btnLitwatchCreate.onclick = async () => {
+  const q = (document.getElementById('litwatch-query') || {}).value || '';
+  if (!q.trim()) return toast('先填检索关键词', true);
+  try {
+    await api(`/api/projects/${PID}/watches`, { method: 'POST', body: {
+      query: q.trim(),
+      authors: ((document.getElementById('litwatch-authors') || {}).value || '').trim(),
+      year_from: Number((document.getElementById('litwatch-year-from') || {}).value || 0),
+      interval: (document.getElementById('litwatch-interval') || {}).value || 'weekly',
+    } });
+    toast('已创建订阅：首次检查只建立基线，之后只推送新命中');
+    const qi = document.getElementById('litwatch-query'); if (qi) qi.value = '';
+    loadWatches();
+  } catch (e) { toast(e.message, true); }
+};
+
 /* F18：数据版本对比 */
 function fillDiffSelects(items) {
   const sa = document.getElementById('ds-diff-a');
@@ -880,6 +1139,398 @@ function fillDiffSelects(items) {
   sb.innerHTML = '<option value="">版本 B</option>' + opts;
   if (items.length > 1) { sb.value = items[1].id; sa.value = items[0].id; }
 }
+
+/* ---------------- H1：研究想法池 ---------------- */
+let IDEA_ITEMS = [];
+let IDEA_REFS = null;
+
+const IDEA_STATUS = {
+  inbox: ['收件箱', 'idle'], evaluating: ['评估中', 'run'],
+  promoted: ['已转实验', 'ok'], dropped: ['已放弃', 'warn']
+};
+
+async function loadIdeas() {
+  const box = document.getElementById('idea-list');
+  if (!box) return;
+  const q = (document.getElementById('idea-search') || {}).value || '';
+  const status = (document.getElementById('idea-filter-status') || {}).value || '';
+  try {
+    const r = await api(`/api/projects/${PID}/ideas?status=${encodeURIComponent(status)}&q=${encodeURIComponent(q)}`);
+    IDEA_ITEMS = r.items || [];
+    renderIdeas();
+  } catch (e) {
+    box.innerHTML = `<div class="tiny err">${esc(e.message)}</div>`;
+  }
+}
+
+function ideaScoreHtml(it) {
+  const labels = { novelty: '新颖', feasibility: '可行', data_ready: '数据', cost_level: '成本' };
+  const parts = Object.entries(labels).filter(([k]) => it.scores && it.scores[k] != null)
+    .map(([k, label]) => `${label} ${it.scores[k]}/5`);
+  return parts.length ? `<span class="tiny faint">${parts.join(' · ')}</span>`
+    : '<span class="tiny faint">未打分</span>';
+}
+
+function renderIdeas() {
+  const box = document.getElementById('idea-list');
+  if (!box) return;
+  if (!IDEA_ITEMS.length) {
+    box.innerHTML = '<div class="tiny faint">还没有想法。录入一条「还在犹豫」的题目，过两周还能找到它。</div>';
+    return;
+  }
+  const order = ['inbox', 'evaluating', 'promoted', 'dropped'];
+  box.innerHTML = order.map(st => {
+    const items = IDEA_ITEMS.filter(it => it.status === st);
+    if (!items.length) return '';
+    const [label, cls] = IDEA_STATUS[st] || [st, ''];
+    return `<div class="idea-group"><div class="sec-head"><div class="sec-title">${label}</div>
+      <span class="badge ${cls}">${items.length}</span></div>
+      ${items.map(it => ideaCardHtml(it)).join('')}</div>`;
+  }).join('') || '<div class="tiny faint">没有符合筛选条件的想法。</div>';
+  box.querySelectorAll('[data-idea-act]').forEach(btn => {
+    btn.onclick = () => {
+      const id = Number(btn.dataset.ideaId);
+      const act = btn.dataset.ideaAct;
+      if (act === 'edit') toggleIdeaEditor(id);
+      if (act === 'promote') promoteIdea(id);
+      if (act === 'drop') dropIdea(id);
+      if (act === 'restore') setIdeaStatus(id, 'inbox');
+      if (act === 'delete') deleteIdea(id);
+    };
+  });
+}
+
+function ideaCardHtml(it) {
+  const [label, cls] = IDEA_STATUS[it.status] || [it.status, ''];
+  const refs = (it.refs || []).length
+    ? `<div class="tiny faint">文献：${it.refs.map(r => esc(r.title)).join('；')}</div>` : '';
+  const promoted = it.promoted_experiment_id
+    ? `<a class="tiny" href="/exp/${it.promoted_experiment_id}" style="color:var(--accent)">→ 实验 #${it.promoted_experiment_id}</a>` : '';
+  const note = it.decision_note ? `<div class="tiny faint">判断备注：${esc(it.decision_note)}</div>` : '';
+  return `<div class="idea-card" id="idea-card-${it.id}">
+    <div class="idea-head"><b>${esc(it.title)}</b>
+      <span class="badge ${cls}">${label}</span>${ideaScoreHtml(it)}${promoted}</div>
+    ${it.pitch ? `<div class="tiny">${esc(it.pitch)}</div>` : ''}
+    ${it.tags ? `<div class="tiny faint">标签：${esc(it.tags)}</div>` : ''}
+    ${it.source ? `<div class="tiny faint">来源：${esc(it.source)}</div>` : ''}
+    ${note}${refs}
+    <div class="idea-actions">
+      ${CAN_WRITE ? `<button class="btn ghost sm" data-idea-act="edit" data-idea-id="${it.id}">评估 / 编辑</button>` : ''}
+      ${CAN_WRITE && it.status !== 'promoted' && it.status !== 'dropped'
+        ? `<button class="btn ghost sm" data-idea-act="promote" data-idea-id="${it.id}">转为实验</button>` : ''}
+      ${CAN_WRITE && it.status !== 'promoted' && it.status !== 'dropped'
+        ? `<button class="btn ghost sm" data-idea-act="drop" data-idea-id="${it.id}">放弃…</button>` : ''}
+      ${CAN_WRITE && it.status === 'dropped'
+        ? `<button class="btn ghost sm" data-idea-act="restore" data-idea-id="${it.id}">回到收件箱</button>` : ''}
+      ${CAN_WRITE ? `<button class="btn ghost sm" data-idea-act="delete" data-idea-id="${it.id}">删除</button>` : ''}
+    </div>
+    <div class="idea-editor" id="idea-editor-${it.id}" style="display:none"></div>
+  </div>`;
+}
+
+async function createIdea() {
+  const title = ((document.getElementById('idea-title') || {}).value || '').trim();
+  if (!title) return toast('先写一个想法标题', true);
+  const body = {
+    title,
+    pitch: (document.getElementById('idea-pitch') || {}).value || '',
+    detail: (document.getElementById('idea-detail') || {}).value || '',
+    source: (document.getElementById('idea-source') || {}).value || '',
+    tags: (document.getElementById('idea-tags') || {}).value || ''
+  };
+  const btn = document.getElementById('btn-idea-create');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api(`/api/projects/${PID}/ideas`, { method: 'POST', body });
+    ['idea-title', 'idea-pitch', 'idea-detail', 'idea-source', 'idea-tags'].forEach(id => {
+      const el = document.getElementById(id); if (el) el.value = '';
+    });
+    const dup = r.duplicates || {};
+    const hits = (dup.ideas || []).concat(dup.experiments || [], dup.conclusions || []);
+    const dupBox = document.getElementById('idea-dup');
+    if (dupBox) {
+      dupBox.innerHTML = hits.length
+        ? `提示：已有相似条目（不会自动合并）——` + hits.slice(0, 4).map(x =>
+            `<span class="badge idle">${esc(x.title)}</span>`).join(' ')
+        : '';
+    }
+    toast('已加入想法池');
+    loadIdeas();
+  } catch (e) { toast(e.message, true); }
+  finally { if (btn) btn.disabled = false; }
+}
+
+function ideaDupCheck() {
+  const title = ((document.getElementById('idea-title') || {}).value || '').trim();
+  const out = document.getElementById('idea-dup');
+  if (!title || !out) return;
+  clearTimeout(ideaDupCheck._t);
+  ideaDupCheck._t = setTimeout(async () => {
+    try {
+      const d = await api(`/api/projects/${PID}/ideas/duplicates?title=${encodeURIComponent(title)}`);
+      const hits = (d.ideas || []).concat(d.experiments || [], d.conclusions || []);
+      out.innerHTML = hits.length
+        ? '可能已有相似条目：' + hits.slice(0, 4).map(x =>
+            `<span class="badge idle">${esc(x.title)}</span>`).join(' ') + '（不会自动合并）'
+        : '';
+    } catch (_) { /* 查重失败不挡录入 */ }
+  }, 450);
+}
+
+async function toggleIdeaEditor(id) {
+  const box = document.getElementById('idea-editor-' + id);
+  if (!box) return;
+  if (box.style.display !== 'none') { box.style.display = 'none'; return; }
+  const it = IDEA_ITEMS.find(x => x.id === id);
+  if (!it) return;
+  if (IDEA_REFS === null) {
+    try { IDEA_REFS = (await api(`/api/projects/${PID}/refs`)).items || []; }
+    catch (_) { IDEA_REFS = []; }
+  }
+  const scoreInput = k => `<label class="field" style="width:96px"><span>${({
+    novelty: '新颖', feasibility: '可行', data_ready: '数据', cost_level: '成本'
+  })[k]}</span><input type="number" min="1" max="5" data-idea-score="${k}"
+    value="${it.scores && it.scores[k] != null ? it.scores[k] : ''}"></label>`;
+  const linked = (it.refs || []).map(r => `<span class="badge idle">${esc(r.title)}
+    <button type="button" class="x" data-idea-unref="${r.id}" title="取消关联">×</button></span>`).join(' ');
+  box.style.display = '';
+  box.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap">
+      ${scoreInput('novelty')}${scoreInput('feasibility')}${scoreInput('data_ready')}${scoreInput('cost_level')}
+    </div>
+    <label class="field"><span>判断备注（为何采纳 / 放弃）</span>
+      <textarea rows="2" id="idea-note-${id}">${esc(it.decision_note || '')}</textarea></label>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+      <label class="field" style="width:260px"><span>关联项目文献（G3）</span>
+        <select id="idea-ref-${id}"><option value="">选择文献…</option>
+          ${(IDEA_REFS || []).map(r => `<option value="${r.id}">${esc(r.title)}</option>`).join('')}
+        </select></label>
+      <select id="idea-ref-rel-${id}" aria-label="文献关系">
+        <option value="source">来源</option><option value="related" selected>相关工作</option>
+        <option value="contrast">对照</option>
+      </select>
+      <button type="button" class="btn ghost sm" id="idea-ref-add-${id}">关联</button>
+    </div>
+    <div class="tiny" style="margin-top:4px">${linked || '<span class="faint">还没有关联文献</span>'}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+      <button type="button" class="btn sm" id="idea-save-${id}">保存评分与备注</button>
+      <button type="button" class="btn ghost sm" id="idea-eval-${id}">让卡卡给可行性草稿</button>
+      <span class="tiny faint">四项评分可留空；草稿标注「推断」，不会自动写入分数或状态。</span>
+    </div>
+    <div id="idea-draft-${id}" class="idea-draft"></div>`;
+  box.querySelector(`#idea-save-${id}`).onclick = () => saveIdeaScores(id);
+  box.querySelector(`#idea-eval-${id}`).onclick = () => ideaFeasibility(id);
+  box.querySelector(`#idea-ref-add-${id}`).onclick = () => addIdeaRef(id);
+  box.querySelectorAll('[data-idea-unref]').forEach(b => b.onclick = async () => {
+    try {
+      await api(`/api/ideas/${id}/refs/${b.dataset.ideaUnref}`, { method: 'DELETE' });
+      toast('已取消关联'); IDEA_REFS = IDEA_REFS; loadIdeas();
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+async function saveIdeaScores(id) {
+  const box = document.getElementById('idea-editor-' + id);
+  const body = { decision_note: (document.getElementById('idea-note-' + id) || {}).value || '' };
+  box.querySelectorAll('[data-idea-score]').forEach(el => {
+    body[el.dataset.ideaScore] = el.value === '' ? null : Number(el.value);
+  });
+  try {
+    await api(`/api/ideas/${id}`, { method: 'PUT', body });
+    toast('已保存');
+    loadIdeas();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function ideaFeasibility(id) {
+  const out = document.getElementById('idea-draft-' + id);
+  if (out) out.innerHTML = '<div class="tiny faint">正在生成可行性草稿…</div>';
+  try {
+    const r = await api(`/api/ideas/${id}/feasibility`, { method: 'POST' });
+    if (out) out.innerHTML = `<div class="plan-label">可行性草稿 · ${esc(r.note || '仅推断')}</div>
+      <pre class="tiny" style="white-space:pre-wrap;max-height:240px;overflow:auto">${esc(r.draft || '')}</pre>`;
+  } catch (e) {
+    if (out) out.innerHTML = `<div class="tiny err">${esc(e.message)}</div>`;
+  }
+}
+
+async function addIdeaRef(id) {
+  const refId = Number((document.getElementById('idea-ref-' + id) || {}).value || 0);
+  if (!refId) return toast('先选一篇文献', true);
+  const relation = (document.getElementById('idea-ref-rel-' + id) || {}).value || 'related';
+  try {
+    await api(`/api/ideas/${id}/refs`, { method: 'POST', body: { ref_id: refId, relation } });
+    toast('已关联文献');
+    loadIdeas();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function setIdeaStatus(id, status) {
+  try {
+    await api(`/api/ideas/${id}/status`, { method: 'POST', body: { status } });
+    toast('已更新状态'); loadIdeas();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function dropIdea(id) {
+  const ok = await confirmDanger({
+    title: '放弃这个想法', level: 'warn', confirmText: '标记放弃',
+    message: '放弃原因会进审计，方便半年后回看。'
+  });
+  if (!ok) return;
+  const note = window.prompt('写一句放弃原因（必填）', '');
+  if (note === null) return;
+  if (!note.trim()) return toast('放弃原因不能为空', true);
+  try {
+    await api(`/api/ideas/${id}/status`, { method: 'POST', body: { status: 'dropped', decision_note: note } });
+    toast('已标记放弃'); loadIdeas();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function deleteIdea(id) {
+  const ok = await confirmDanger({
+    title: '删除想法', level: 'warn', confirmText: '删除',
+    message: '删除后可重新录入；审计里仍会保留这次动作。'
+  });
+  if (!ok) return;
+  try {
+    await api(`/api/ideas/${id}`, { method: 'DELETE' });
+    toast('已删除'); loadIdeas();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function promoteIdea(id) {
+  try {
+    const p = await api(`/api/ideas/${id}/prefill`);
+    sessionStorage.setItem('rekit.ideaPrefill', JSON.stringify(p));
+    location.href = `/?project_id=${p.project_id}`;
+  } catch (e) { toast(e.message, true); }
+}
+
+const ideaCreateBtn = document.getElementById('btn-idea-create');
+if (ideaCreateBtn) ideaCreateBtn.onclick = createIdea;
+const ideaTitleEl = document.getElementById('idea-title');
+if (ideaTitleEl) ideaTitleEl.addEventListener('input', ideaDupCheck);
+const ideaStatusFilter = document.getElementById('idea-filter-status');
+if (ideaStatusFilter) ideaStatusFilter.onchange = loadIdeas;
+const ideaSearch = document.getElementById('idea-search');
+if (ideaSearch) ideaSearch.oninput = () => {
+  clearTimeout(loadIdeas._t);
+  loadIdeas._t = setTimeout(loadIdeas, 350);
+};
+
+/* ---------------- H2：数据集同步 ---------------- */
+let syncTimer = null;
+
+function fmtBytes(n) {
+  n = Number(n) || 0;
+  if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(2) + ' GB';
+  if (n >= 1024 ** 2) return (n / 1024 ** 2).toFixed(1) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(0) + ' KB';
+  return n + ' B';
+}
+
+function fillSyncDatasets(items) {
+  const sel = document.getElementById('ds-sync-dataset');
+  if (!sel) return;
+  const cur = sel.value;
+  sel.innerHTML = '<option value="0">不绑定</option>' + (items || []).map(d =>
+    `<option value="${d.id}">${esc(d.name)} ${esc(d.version || '')}</option>`).join('');
+  if (cur) sel.value = cur;
+}
+
+async function loadTransfers() {
+  const box = document.getElementById('ds-sync-list');
+  if (!box) return;
+  let items = [];
+  try {
+    const r = await api(`/api/projects/${PID}/transfers`);
+    items = r.items || [];
+  } catch (e) { box.innerHTML = `<div class="tiny err">${esc(e.message)}</div>`; return; }
+  if (!items.length) {
+    box.innerHTML = '<div class="tiny faint">还没有同步任务。</div>';
+    if (syncTimer) { clearInterval(syncTimer); syncTimer = null; }
+    return;
+  }
+  box.innerHTML = '<table class="ds-table"><thead><tr><th>任务</th><th>方向 / 路径</th>'
+    + '<th>进度</th><th>状态</th><th></th></tr></thead><tbody>' + items.map(t => {
+      const pct = Number(t.bytes_total) ? Math.min(100, Math.round(Number(t.bytes_done) / Number(t.bytes_total) * 100)) : 0;
+      const filePct = Number(t.files_total) ? Math.min(100, Math.round(Number(t.files_done) / Number(t.files_total) * 100)) : 0;
+      const active = ['queued', 'running', 'verifying'].includes(t.state);
+      const verify = t.verify || {};
+      const verifyTxt = t.state === 'done'
+        ? `<div class="tiny faint">校验通过 · ${t.files_total || 0} 个文件${verify.sampled ? '（含采样指纹）' : ''}</div>`
+        : (t.state === 'failed' && verify && !verify.ok
+          ? `<div class="tiny err">${esc(t.error || '校验未通过')}</div>` : '');
+      const actions = [];
+      if (active) actions.push(`<button class="btn ghost sm" data-sync-cancel="${t.id}">取消</button>`);
+      if (t.state === 'done') actions.push(`<button class="btn ghost sm" data-sync-register="${t.id}">登记为版本</button>`);
+      const srcName = t.source_host_id ? (t.source_host_id === Number(($('ds-sync-source') || {}).value) ? '' : '#' + t.source_host_id) : '本机';
+      const dstName = t.target_host_id ? '#' + t.target_host_id : '本机';
+      return `<tr>
+        <td class="tiny mono">#${t.id}<div class="tiny faint">${t.direction === 'pull' ? '拉回本机' : '推到执行机'}</div></td>
+        <td class="tiny">${esc(t.source_path || '')}<div class="faint">→ ${esc(t.target_path || '')}</div></td>
+        <td class="tiny">${active ? `<div class="queue-budget-bar"><i style="width:${Math.max(pct, filePct)}%"></i></div>` : ''}
+          <div class="faint">文件 ${t.files_done || 0}/${t.files_total || 0} · ${fmtBytes(t.bytes_done)}/${fmtBytes(t.bytes_total)}</div></td>
+        <td class="tiny"><span class="badge ${t.state === 'done' ? 'ok' : t.state === 'failed' ? 'err' : (t.state === 'cancelled' ? 'idle' : 'run')}">${esc(t.state)}</span>
+          ${verifyTxt}</td>
+        <td class="tiny">${actions.join(' ')}</td></tr>`;
+    }).join('') + '</tbody></table>';
+  box.querySelectorAll('[data-sync-cancel]').forEach(b => b.onclick = async () => {
+    if (!await confirmDanger({ title: '取消数据同步', level: 'warn', confirmText: '取消任务',
+                               message: '已传的分片会保留，下次可不从头传。' })) return;
+    try { await api(`/api/transfers/${b.dataset.syncCancel}/cancel`, { method: 'POST' }); toast('已取消'); loadTransfers(); }
+    catch (e) { toast(e.message, true); }
+  });
+  box.querySelectorAll('[data-sync-register]').forEach(b => b.onclick = async () => {
+    const name = window.prompt('给这个数据版本起个名字（留空沿用数据集名）', '');
+    if (name === null) return;
+    try {
+      const r = await api(`/api/transfers/${b.dataset.syncRegister}/register`, {
+        method: 'POST', body: { name: name || '' }
+      });
+      toast(r.note || '已登记');
+      loadDatasets();
+    } catch (e) { toast(e.message, true); }
+  });
+  const hasActive = items.some(t => ['queued', 'running', 'verifying'].includes(t.state));
+  if (hasActive && !syncTimer) syncTimer = setInterval(loadTransfers, 2000);
+  if (!hasActive && syncTimer) { clearInterval(syncTimer); syncTimer = null; }
+}
+
+async function startDataSync(confirmOverwrite) {
+  const btn = document.getElementById('btn-ds-sync');
+  const body = {
+    direction: (document.getElementById('ds-sync-direction') || {}).value || 'push',
+    source_host_id: Number((document.getElementById('ds-sync-source') || {}).value || 0),
+    target_host_id: Number((document.getElementById('ds-sync-target') || {}).value || 0),
+    source_path: (document.getElementById('ds-sync-source-path') || {}).value || '',
+    target_path: (document.getElementById('ds-sync-target-path') || {}).value || '',
+    dataset_id: Number((document.getElementById('ds-sync-dataset') || {}).value || 0),
+    confirm_overwrite: !!confirmOverwrite,
+  };
+  if (!body.source_path.trim() || !body.target_path.trim()) return toast('源路径和目标路径都要填', true);
+  if (btn) { btn.disabled = true; btn.textContent = '提交中…'; }
+  try {
+    await api(`/api/projects/${PID}/transfers`, { method: 'POST', body });
+    toast('同步任务已创建，进度会在下面刷新');
+    loadTransfers();
+  } catch (e) {
+    if (e.need_confirm || /确认/.test(e.message || '')) {
+      const ok = await confirmDanger({
+        title: '目标目录已存在且非空', level: 'warn', confirmText: '覆盖同名文件',
+        message: '不会删除目标端的多余文件，但同名文件会被覆盖。',
+        consequences: ['建议先核对目标路径', '传输完成后会做 sha256 校验']
+      });
+      if (ok) { if (btn) { btn.disabled = false; btn.textContent = '开始同步'; } return startDataSync(true); }
+    }
+    toast(e.message, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '开始同步'; }
+  }
+}
+
+const dsSyncBtn = document.getElementById('btn-ds-sync');
+if (dsSyncBtn) dsSyncBtn.onclick = () => startDataSync(false);
 
 function datasetDiffHtml(d) {
   const badge = (ok, text) => `<span class="badge ${ok ? 'ok' : 'warn'}">${esc(text)}</span>`;

@@ -31,6 +31,9 @@ FALLBACK_METRIC_RE = re.compile(
 MAX_LINE_CHARS = 4096                     # 单行日志上限，超出截断
 _PARSE_WARN = {}                          # run_id -> 解析告警次数
 _PARSE_WARN_LOCK = threading.Lock()
+# H3：run 是不是试跑。日志每行都会问一次，缓存住，避免重复查库
+_SMOKE_RUNS = {}
+_SMOKE_LOCK = threading.Lock()
 
 
 class SSHError(Exception):
@@ -203,23 +206,28 @@ def _connect_any(host, timeout=20):
     return _backend.connect(host, timeout=timeout)
 
 
+def connection_info(client, host):
+    """在一条已连上的连接上采集环境信息（连通性自检用，不负责关连接）。"""
+    info = {}
+    code, out, _ = run(client, "uname -srm; echo '---'; nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo '?'; "
+                               "echo '---'; free -g 2>/dev/null | head -2; echo '---'; "
+                               f"{host.get('python_bin') or 'python3'} --version 2>&1; echo '---'; "
+                               "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null || echo 'no-gpu'")
+    parts = [p.strip() for p in out.split("---")]
+    info["os"] = parts[0] if parts else ""
+    info["cpu"] = parts[1] if len(parts) > 1 else ""
+    info["mem"] = parts[2] if len(parts) > 2 else ""
+    info["python"] = parts[3] if len(parts) > 3 else ""
+    info["gpu"] = parts[4] if len(parts) > 4 else "no-gpu"
+    info["has_gpu"] = "no-gpu" not in info["gpu"] and info["gpu"].strip() != ""
+    return info
+
+
 def test_connection(host):
     """连通性自检，返回环境信息（本机走本地执行，命令保持一致）。"""
     client = _connect_any(host)
     try:
-        info = {}
-        code, out, _ = run(client, "uname -srm; echo '---'; nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo '?'; "
-                                   "echo '---'; free -g 2>/dev/null | head -2; echo '---'; "
-                                   f"{host.get('python_bin') or 'python3'} --version 2>&1; echo '---'; "
-                                   "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null || echo 'no-gpu'")
-        parts = [p.strip() for p in out.split("---")]
-        info["os"] = parts[0] if parts else ""
-        info["cpu"] = parts[1] if len(parts) > 1 else ""
-        info["mem"] = parts[2] if len(parts) > 2 else ""
-        info["python"] = parts[3] if len(parts) > 3 else ""
-        info["gpu"] = parts[4] if len(parts) > 4 else "no-gpu"
-        info["has_gpu"] = "no-gpu" not in info["gpu"] and info["gpu"].strip() != ""
-        return info
+        return connection_info(client, host)
     finally:
         client.close()
 
@@ -290,6 +298,7 @@ PY=".venv/bin/python"
 echo "$$" > .run.pid
 date +%s > .run.start
 export SEED=__SEED__
+__SMOKE_ENV__
 __DL_ENV__
 __PARAMS__
 echo "[run] $(date '+%F %T') 启动 $PY __ENTRY__ seed=$SEED"
@@ -374,11 +383,18 @@ def _param_env_block(params):
     return "\n".join(lines)
 
 
-def deploy_and_launch(run_id, host_id, experiment_id, code, seed=None, params=None):
+def deploy_and_launch(run_id, host_id, experiment_id, code, seed=None, params=None,
+                      purpose="full", files_dir=None):
     """整个部署流程。同步执行，由调用方放到线程里跑。
+
+    purpose='smoke'（H3）时额外注入 REKIT_SMOKE=1 与 REKIT_SMOKE_OUTPUT=smoke，
+    让生成代码把步数截短、跳过外部副作用、产物写到 smoke/。
 
     params：批量运行的这一组参数，按 REKIT_PARAM_<KEY> 注入 run.sh 环境，
     同时写一份 params.json 到远端目录，方便脚本自己读（不接管用户的训练框架）。
+
+    files_dir：代码文件所在的本机目录（默认实验工作区）。H6 的多种子重复要跑
+    某个历史代码快照，会把快照落到隐藏暂存目录后从这里上传，不改当前工作区。
     """
     # 后台线程没有请求上下文，get_host 会按「当前用户」过滤而查不到别人的主机，
     # 所以先按实验归属回填用户再取（本机记录同理）。
@@ -406,6 +422,7 @@ def deploy_and_launch(run_id, host_id, experiment_id, code, seed=None, params=No
     effective_exp = exp or {"id": experiment_id}
     remote_dir = remote_paths.run_dir(host, effective_exp, run_id)
     local_dir = workspace.exp_dir(experiment_id)
+    src_dir = files_dir or local_dir
     db.update_run(run_id, status="uploading", remote_dir=remote_dir, local_dir=local_dir)
     bus_status(experiment_id, "uploading", run_id)
 
@@ -431,7 +448,7 @@ def deploy_and_launch(run_id, host_id, experiment_id, code, seed=None, params=No
         sftp = client.open_sftp()
         files = [f["path"] for f in code.get("files", [])]
         for rel in files:
-            local_path = os.path.join(local_dir, rel)
+            local_path = os.path.join(src_dir, rel)
             if not os.path.exists(local_path):
                 continue
             remote_path = posixpath.join(remote_dir, rel)
@@ -443,8 +460,14 @@ def deploy_and_launch(run_id, host_id, experiment_id, code, seed=None, params=No
         pybase = host.get("python_bin") or "python3"
         entry = code.get("entry") or "main.py"
         setup_sh = SETUP_SH.replace("__PYBASE__", pybase)
+        smoke_env = ""
+        if str(purpose or "").lower() == "smoke":
+            smoke_env = ("export REKIT_SMOKE=1\n"
+                         "export REKIT_SMOKE_OUTPUT=smoke\n"
+                         'echo "[smoke] 试跑模式：步数截短、跳过外部副作用"')
         run_sh = (RUN_SH.replace("__PYBASE__", pybase)
                   .replace("__ENTRY__", entry)
+                  .replace("__SMOKE_ENV__", smoke_env)
                   .replace("__DL_ENV__", download_env_block((exp or {}).get("download_source")))
                   .replace("__PARAMS__", _param_env_block(params))
                   .replace("__SEED__", str(seed if seed is not None else 42)))
@@ -551,7 +574,8 @@ def deploy_and_launch(run_id, host_id, experiment_id, code, seed=None, params=No
 
         # 进入监控循环
         from core import monitor
-        monitor.watch(run_id, experiment_id, host_id, remote_dir, interval)
+        monitor.watch(run_id, experiment_id, host_id, remote_dir, interval,
+                      purpose=purpose)
 
     except Exception as e:
         msg = f"部署失败：{e}"
@@ -671,8 +695,30 @@ def parse_warn_count(run_id):
         return _PARSE_WARN.get(run_id, 0)
 
 
+def _is_smoke_run(run_id):
+    """H3：试跑 run 的 @@METRIC 只留在日志里，绝不进 metrics 表。"""
+    with _SMOKE_LOCK:
+        cached = _SMOKE_RUNS.get(run_id)
+    if cached is not None:
+        return cached
+    try:
+        row = db.q1("SELECT purpose FROM runs WHERE id=?", (int(run_id),))
+        smoke = str((row or {}).get("purpose") or "full") == "smoke"
+    except Exception:
+        smoke = False
+    with _SMOKE_LOCK:
+        if len(_SMOKE_RUNS) > 2000:
+            _SMOKE_RUNS.clear()
+        _SMOKE_RUNS[run_id] = smoke
+    return smoke
+
+
 def _maybe_metric(exp_id, run_id, line):
     line = line[:MAX_LINE_CHARS]
+    if _is_smoke_run(run_id):
+        # 试跑：日志照常推给前端，但指标不落库（不进统计 / 对比 / 报告）
+        if METRIC_RE.search(line):
+            return
     m = METRIC_RE.search(line)
     if m:
         body = m.group(1).strip()
@@ -767,6 +813,15 @@ def flush_tail(run_id, lines):
     db.update_run(run_id, log_tail="\n".join(tail[-300:]))
 
 
+def _opt_float(text):
+    """可选数值列：驱动不支持功耗时返回 [N/A] / [Not Supported]，一律 None。"""
+    try:
+        v = float(str(text).strip())
+        return v if v == v else None
+    except (TypeError, ValueError):
+        return None
+
+
 def parse_gpu(out):
     gpus = []
     for ln in (out or "").strip().split("\n"):
@@ -779,6 +834,9 @@ def parse_gpu(out):
                     "util": float(parts[2]),
                     "mem_used": float(parts[3]),
                     "mem_total": float(parts[4]),
+                    # J5：追加列（power.draw,power.limit）；旧驱动回退查询时缺列 → None
+                    "power_w": _opt_float(parts[5]) if len(parts) >= 6 else None,
+                    "power_limit_w": _opt_float(parts[6]) if len(parts) >= 7 else None,
                 })
             except ValueError:
                 continue

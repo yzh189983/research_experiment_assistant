@@ -309,6 +309,29 @@ def api_run_queue():
             it["wait_reason"] = "前面还有更高优先级 / 更早的任务"
         else:
             it["wait_reason"] = "等待队列巡检启动"
+    # H4：排队项给「预计开始」区间（按当前运行的 ETA 估算，不保证）
+    try:
+        from core.analysis import eta as eta_mod
+        starts = eta_mod.queue_eta(items, now_ts=now_ts)
+        for it in items:
+            if it.get("state") == "queued" and starts.get(int(it["id"])):
+                it["eta"] = starts[int(it["id"])]
+        running_eta = {}
+        for it in items:
+            if it.get("state") == "running" and it.get("run_id"):
+                run = db.get_run(int(it["run_id"])) or {}
+                data = eta_mod.load(dict(run)) or {}
+                if data.get("remaining_sec") is not None:
+                    running_eta[int(it["id"])] = {
+                        "remaining_sec": data.get("remaining_sec"),
+                        "finish_at_p50": data.get("finish_at_p50"),
+                        "confidence": data.get("confidence"),
+                    }
+        for it in items:
+            if int(it["id"]) in running_eta:
+                it["eta"] = running_eta[int(it["id"])]
+    except Exception:
+        pass
     return jsonify({"max_active": limit, "active": active,
                     "max_per_project": per, "items": items})
 

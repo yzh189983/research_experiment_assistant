@@ -234,12 +234,84 @@ def build(eid, limit_audits=200):
         # E3：人工评估（盲评任务、评分表与一致性数字）
         "human_eval": _human_eval(eid, uid=exp.get("user_id")),
         # E4：指标字典（单位 / 方向 / 小数位），报告里的数字按这套口径渲染
+        # H6：多种子重复（有复制批次时才出现）
+        "replication": _replication_section(eid),
+        # J3：消融表（有 ablation 批次时才出现）
+        "ablation": _ablation_section(eid),
+        # J2：勾选附到报告的错误分析（未勾选时为空）
+        "error_analysis": _error_analysis_section(eid),
+        # J5：算力与能耗（仅 GPU 功耗采样，缺采样显示 — / 无采样）
+        "energy": _energy_section(eid),
         "metric_meta": metric_defs.meta(
             exp.get("project_id") or 0,
             [m.get("name") for m in ((summary or {}).get("metrics_stats") or [])
              if m.get("name")],
             experiment_id=eid),
     }
+
+
+def _replication_section(eid):
+    try:
+        from core.analysis import replication as repl_mod
+        return repl_mod.report_section(eid)
+    except Exception:
+        return []
+
+
+def _ablation_section(eid):
+    try:
+        from core.analysis import ablation as ablation_mod
+        return ablation_mod.report_section(eid)
+    except Exception:
+        return []
+
+
+def _error_analysis_section(eid):
+    try:
+        from core.analysis import errors as errors_mod
+        return errors_mod.report_section(eid)
+    except Exception:
+        return []
+
+
+def _energy_section(eid):
+    try:
+        from core.analysis import energy as energy_mod
+        exp = db.q1("SELECT * FROM experiments WHERE id=?", (int(eid),)) or {}
+        return energy_mod.experiment_energy(eid, uid=exp.get("user_id"))
+    except Exception:
+        return {}
+
+
+def _ablation_lines(r, markdown=True):
+    """J3：报告里的消融表；没有消融批次时不输出任何内容。"""
+    try:
+        from core.analysis import ablation as ablation_mod
+        return ablation_mod.markdown_lines(r.get("ablation") or [], fmt=_fmt)
+    except Exception:
+        return []
+
+
+def _replication_lines(r, markdown=True):
+    """报告里的「重复与不确定性」：n、均值 ± 标准差、区间与边界说明。"""
+    reps = r.get("replication") or []
+    if not reps:
+        return []
+    out = ["**重复与不确定性**", ""]
+    for item in reps:
+        out.append("重复组 #%s：n=%s（跑完 %s），seed 策略 %s" % (
+            item.get("batch_id"), item.get("n"), item.get("finished_n"),
+            item.get("seed_policy")))
+        for name, st in (item.get("metrics") or {}).items():
+            ci = st.get("ci95")
+            ci_txt = ("，95%% CI [%s, %s]" % (ci[0], ci[1])) if ci else "，样本不足不给区间"
+            out.append("- %s：均值 %s ± %s（最小 %s，最大 %s）%s" % (
+                name, _fmt(st.get("mean")), _fmt(st.get("std")),
+                _fmt(st.get("min")), _fmt(st.get("max")), ci_txt))
+        out.append("")
+    out += ["边界：%s 只给离散度与区间，不写成「显著提升」；" % reps[0].get("note", ""),
+            ""]
+    return out
 
 
 def _peer_reviews(eid):
@@ -400,6 +472,17 @@ def markdown(r):
         if s.get("paper_paragraph"):
             out += ["## 五、论文结果段落", "", s["paper_paragraph"], ""]
 
+    # H6：重复与不确定性放在结果之后，与「本次结论」是否有总结无关
+    out += _replication_lines(r)
+    # J3：消融表（有批次时才出现）
+    out += _ablation_lines(r)
+    # J2：错误分析（仅在 review 勾选附到报告时出现）
+    try:
+        from core.analysis import errors as errors_mod
+        out += errors_mod.report_markdown_lines(r.get("error_analysis") or [])
+    except Exception:
+        pass
+
     # F1：数据与代码快照（复现的前提）
     out += ["**数据与代码快照**", ""]
     sha = r.get("code_sha") or ""
@@ -522,6 +605,12 @@ def markdown(r):
         out += [f"- GPU：{c.get('gpu_hours', 0)} GPU·小时　预估成本：{c.get('total', 0)}（按主机单价 × 时长 × 卡数）", ""]
         if c.get("unpriced_runs"):
             out += [f"- 其中 {c['unpriced_runs']} 次运行的主机未设单价，未计入金额。", ""]
+    # J5：算力与能耗（只算 GPU 功耗采样；缺采样显示 — / 无采样，不补造）
+    try:
+        from core.analysis import energy as energy_mod
+        out += energy_mod.markdown_lines(r.get("energy") or {})
+    except Exception:
+        pass
 
     peers = r.get("peer_reviews") or []
     if peers:
@@ -695,6 +784,92 @@ def docx_bytes(r):
             cells[5].text = _fmt(c.get("cohen_d"))
             cells[6].text = "是" if sig else "否"
 
+    reps = r.get("replication") or []
+    if reps:
+        doc.add_heading("重复与不确定性", level=1)
+        for item in reps:
+            doc.add_paragraph("重复组 #%s：n=%s（跑完 %s），seed 策略 %s" % (
+                item.get("batch_id"), item.get("n"), item.get("finished_n"),
+                item.get("seed_policy")))
+            for name, st in (item.get("metrics") or {}).items():
+                ci = st.get("ci95")
+                ci_txt = ("，95%% CI [%s, %s]" % (ci[0], ci[1])) if ci else "，样本不足不给区间"
+                doc.add_paragraph("%s：均值 %s ± %s%s" % (
+                    name, _fmt(st.get("mean")), _fmt(st.get("std")), ci_txt),
+                    style="List Bullet")
+        doc.add_paragraph(reps[0].get("note") or "")
+    # J3：消融表（有批次时才出现）
+    ablations = r.get("ablation") or []
+    if ablations:
+        doc.add_heading("消融表", level=1)
+        for t in ablations:
+            doc.add_paragraph("消融批次 #%s · 主指标 %s" % (
+                t.get("batch_id"), t.get("metric") or "—"))
+            tb = doc.add_table(rows=1, cols=6)
+            _docx_borders(tb)
+            for i, h in enumerate(("变体", "主指标", "Δ", "95% CI", "成本/耗时 Δ", "状态")):
+                tb.rows[0].cells[i].text = h
+            for row in (t.get("rows") or []):
+                n = int(row.get("n") or 0)
+                if n:
+                    val = ("%s ± %s (n=%d)" % (_fmt(row.get("mean")), _fmt(row.get("std")), n)
+                           if n > 1 else "%s (n=1)" % _fmt(row.get("mean")))
+                else:
+                    val = "—"
+                if row.get("role") == "base":
+                    delta = "0（基线）"
+                elif not t.get("has_base"):
+                    delta = "无基线"
+                elif row.get("delta") is None:
+                    delta = "—"
+                else:
+                    delta = "%+.6g" % float(row.get("delta"))
+                    if row.get("within_noise") is not None:
+                        delta += "（种子噪声内）" if row.get("within_noise") else "（超出种子噪声）"
+                ci = row.get("ci95")
+                ci_txt = ("[%s, %s]" % (_fmt(ci[0]), _fmt(ci[1]))
+                          if isinstance(ci, (list, tuple)) else "样本不足")
+                parts = []
+                if row.get("cost_delta") is not None:
+                    parts.append("成本 %+.2f" % float(row["cost_delta"]))
+                if row.get("duration_delta") is not None:
+                    parts.append("耗时 %+.1fs" % float(row["duration_delta"]))
+                cells = tb.add_row().cells
+                cells[0].text = str(row.get("variant") or "")
+                cells[1].text = val
+                cells[2].text = delta
+                cells[3].text = ci_txt
+                cells[4].text = "；".join(parts) or "—"
+                cells[5].text = row.get("status_label") or row.get("status") or ""
+            doc.add_paragraph(t.get("note") or "")
+
+    # J2：错误分析（仅在 review 勾选附到报告时出现）
+    errs = r.get("error_analysis") or []
+    if errs:
+        doc.add_heading("错误分析", level=1)
+        for it in errs:
+            doc.add_paragraph("review #%s · 来源 run %s · %s" % (
+                it.get("id"), ("#%s" % it["run_id"]) if it.get("run_id") else "—",
+                it.get("sampling_rule") or ""))
+            dist = (it.get("stats") or {}).get("tag_counts") or []
+            if dist:
+                te = doc.add_table(rows=1, cols=2)
+                _docx_borders(te)
+                te.rows[0].cells[0].text = "错误类型"
+                te.rows[0].cells[1].text = "条数"
+                for d in dist:
+                    cells = te.add_row().cells
+                    cells[0].text = str(d["tag"])
+                    cells[1].text = str(d["n"])
+            for ex in (it.get("examples") or []):
+                if ex.get("examples"):
+                    doc.add_paragraph("%s（%s 条）示例：%s" % (
+                        ex["tag"], ex["count"],
+                        "；".join("sample=%s label=%s prediction=%s" % (
+                            c.get("sample_id") or "—", c.get("label") or "—",
+                            c.get("prediction") or "—") for c in ex["examples"][:3])),
+                        style="List Bullet")
+
     doc.add_heading("六、结果核验", level=1)
     unverified = v.get("unverified_numbers") or []
     doc.add_paragraph(f"实测数据点 {len(v.get('observed_claims') or [])} 条；"
@@ -728,6 +903,38 @@ def docx_bytes(r):
                           f"（按主机单价 × 时长 × 卡数）。")
         if c.get("unpriced_runs"):
             doc.add_paragraph(f"其中 {c['unpriced_runs']} 次运行的主机未设单价，未计入金额。")
+    en = r.get("energy") or {}
+    if en.get("runs"):
+        doc.add_heading("算力与能耗", level=2)
+        basis = en.get("primary_basis") or "—"
+        ktxt = ("%s kWh（%s，按采样积分）" % (en.get("kwh"), basis)
+                if (en.get("kwh") or 0) > 0 else "—（无功耗采样）")
+        doc.add_paragraph("GPU %s GPU·小时，能耗 %s，成本 %s。" % (
+            en.get("gpu_hours", 0), ktxt, en.get("cost", 0)))
+        if en.get("carbon_kg") is not None:
+            doc.add_paragraph("碳排约 %s kgCO₂e（按 %s kgCO₂e/kWh；因子来源由用户负责）。" % (
+                en["carbon_kg"], en.get("factor")))
+        else:
+            doc.add_paragraph("未配置电力排放因子，只显示 kWh（不替用户猜因子）。")
+        doc.add_paragraph("%s；外部导入 run 标「无采样」，缺功耗字段显示「—」。" %
+                          (en.get("boundary") or "仅 GPU 功耗采样"))
+        te = doc.add_table(rows=1, cols=6)
+        _docx_borders(te)
+        for i, h in enumerate(("run", "状态", "GPU·小时", "能耗", "口径", "成本")):
+            te.rows[0].cells[i].text = h
+        for er in en.get("runs") or []:
+            cells = te.add_row().cells
+            cells[0].text = "#%s" % er.get("run_id")
+            cells[1].text = str(er.get("status") or "—")
+            cells[2].text = str(er.get("gpu_hours", 0))
+            if er.get("available"):
+                cells[3].text = "%s kWh" % er.get("kwh")
+            else:
+                cells[3].text = "无采样" if er.get("source") == "imported" else "—"
+            cells[4].text = ("估算" if er.get("estimated") else
+                             ("实测" if er.get("measured") else "—"))
+            cells[5].text = ("%.2f" % float(er.get("cost") or 0)
+                             if er.get("billable") else "未计价")
 
     peers = r.get("peer_reviews") or []
     if peers:

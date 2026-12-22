@@ -19,6 +19,8 @@
     <button class="btn sm" type="button" id="btn-view-experiments">查看项目实验</button>
     <a class="btn sm" href="/api/projects/{{ project.id }}/report.html" target="_blank"
        rel="noopener" title="多实验汇成一页纸：目标、关键结果、进行中、结论与花费">阶段报告</a>
+    <a class="btn sm" href="/project/{{ project.id }}/present" target="_blank"
+       rel="noopener" title="把已有报告讲成一页页（组会演示）">组会汇报</a>
     {% if role == 'owner' and project.kind != 'personal' %}
     <button class="btn sm" id="btn-project-archive" data-archived="{{ project.archived }}">
       {{ '取消归档' if project.archived else '归档项目' }}
@@ -27,12 +29,16 @@
   </div>
 </div>
 
-<div class="project-tabs detail-tabs">
+<div class="project-tabs-wrap" id="project-tabs-wrap">
+  <button type="button" class="project-tabs-nav prev" id="project-tabs-prev" aria-label="向左查看标签" title="向左查看标签" hidden>‹</button>
+  <div class="project-tabs detail-tabs" role="tablist" aria-label="项目标签">
+
   <button class="project-tab on" data-detail-tab="overview">概览</button>
   <button class="project-tab" data-detail-tab="members">成员</button>
   <button class="project-tab" data-detail-tab="experiments">实验</button>
   <button class="project-tab" data-detail-tab="tasks">任务<span class="tab-badge">{{ open_tasks }}</span></button>
   <button class="project-tab" data-detail-tab="discuss">讨论</button>
+  <button class="project-tab" data-detail-tab="ideas">想法{% if ideas_count %}<span class="tab-badge">{{ ideas_count }}</span>{% endif %}</button>
   <button class="project-tab" data-detail-tab="datasets">数据集</button>
   <button class="project-tab" data-detail-tab="refs">文献</button>
   <button class="project-tab" data-detail-tab="metrics">指标口径</button>
@@ -41,6 +47,8 @@
   <button class="project-tab" data-detail-tab="templates">模板</button>
   <button class="project-tab" data-detail-tab="gpu">资源 / 排程</button>
   <button class="project-tab" data-detail-tab="shares">分享</button>
+  </div>
+  <button type="button" class="project-tabs-nav next" id="project-tabs-next" aria-label="更多标签" title="更多标签（向右滚动）" hidden>›</button>
 </div>
 
 <section class="card detail-panel" data-detail-panel="overview">
@@ -54,6 +62,7 @@
     </div>
     <div class="ov-usage" id="ov-usage" style="margin-top:14px"></div>
     <div class="ov-cost" id="ov-cost" style="margin-top:10px"></div>
+    <div class="ov-run-settings" id="ov-run-settings" style="margin-top:12px"></div>
 
     <div class="board-grid">
       <div class="board-col">
@@ -320,6 +329,40 @@
   </div>
 </section>
 
+<section class="card detail-panel" data-detail-panel="ideas" style="display:none">
+  <div class="sec-head"><div class="sec-title">研究想法池</div><span class="eyebrow">Ideas</span></div>
+  <div class="card-pad">
+    <p class="section-intro">还没决定做不做的题目也放这里：谁提的、为什么不做、后来转成了哪个实验，都能回查。
+      四个维度只作排序参考，是人工判断，不参与任何自动决策。</p>
+    {% if role in ['owner', 'editor'] %}
+    <div class="idea-new">
+      <input type="text" id="idea-title" placeholder="想法标题：一句话说清要验证什么" aria-label="想法标题">
+      <input type="text" id="idea-pitch" placeholder="一句话 pitch（可选）" aria-label="一句话 pitch">
+      <textarea id="idea-detail" rows="3" placeholder="正文：动机、做法、需要的数据（可选）" aria-label="想法正文"></textarea>
+      <div class="idea-new-row">
+        <input type="text" id="idea-source" placeholder="来源 / 出处 / 谁提的（可选）" aria-label="来源">
+        <input type="text" id="idea-tags" placeholder="标签，逗号分隔（可选）" aria-label="标签">
+        <button type="button" class="btn sm" id="btn-idea-create">加入想法池</button>
+      </div>
+      <div id="idea-dup" class="tiny faint"></div>
+    </div>
+    {% else %}
+    <div class="hint">你是 viewer，只能查看想法。</div>
+    {% endif %}
+    <div class="idea-filters">
+      <select id="idea-filter-status" aria-label="按状态筛选">
+        <option value="">全部状态</option>
+        <option value="inbox">收件箱</option>
+        <option value="evaluating">评估中</option>
+        <option value="promoted">已转实验</option>
+        <option value="dropped">已放弃</option>
+      </select>
+      <input type="text" id="idea-search" placeholder="搜索标题 / 正文 / 标签" aria-label="搜索想法">
+    </div>
+    <div id="idea-list" style="margin-top:10px">加载中…</div>
+  </div>
+</section>
+
 <section class="card detail-panel" data-detail-panel="datasets" style="display:none">
   <div class="sec-head"><div class="sec-title">数据集资产</div><span class="eyebrow">Datasets</span></div>
   <div class="card-pad">
@@ -336,6 +379,41 @@
     <div class="hint">你是 viewer，只能查看数据集资产。</div>
     {% endif %}
     <div id="ds-list" style="margin-top:14px">加载中…</div>
+    <div class="ds-sync">
+      <div class="sec-head" style="margin-top:18px">
+        <div class="sec-title">数据同步</div><span class="eyebrow">Sync</span>
+      </div>
+      <p class="section-intro">把数据集目录在本机与执行机之间搬运，带进度、断点与 sha256 校验；
+        默认不删除目标端多余文件，传完由你确认是否登记为数据版本。</p>
+      {% if role in ['owner', 'editor'] %}
+      <div class="ds-sync-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end">
+        <label class="field" style="width:120px"><span>方向</span>
+          <select id="ds-sync-direction">
+            <option value="push">本机 → 执行机</option>
+            <option value="pull">执行机 → 本机</option>
+          </select></label>
+        <label class="field" style="width:170px"><span>源机器</span>
+          <select id="ds-sync-source"><option value="0">本机</option>
+            {% for h in dataset_hosts %}<option value="{{ h.id }}">{{ h.name or h.host }}</option>{% endfor %}
+          </select></label>
+        <label class="field" style="width:230px"><span>源路径</span>
+          <input type="text" id="ds-sync-source-path" placeholder="/data/my-dataset"></label>
+        <label class="field" style="width:170px"><span>目标机器</span>
+          <select id="ds-sync-target"><option value="0">本机</option>
+            {% for h in dataset_hosts %}<option value="{{ h.id }}">{{ h.name or h.host }}</option>{% endfor %}
+          </select></label>
+        <label class="field" style="width:230px"><span>目标路径</span>
+          <input type="text" id="ds-sync-target-path" placeholder="~/rekit-data/my-dataset"></label>
+        <label class="field" style="width:170px"><span>绑定数据版本（可选）</span>
+          <select id="ds-sync-dataset"><option value="0">不绑定</option></select></label>
+        <button type="button" class="btn sm" id="btn-ds-sync">开始同步</button>
+      </div>
+      <div class="tiny faint" style="margin-top:4px">只支持「本机 ↔ 执行机」；不支持主机到主机直连，也不做对象存储与常驻同步。</div>
+      {% else %}
+      <div class="hint">你是 viewer，只能查看同步任务。</div>
+      {% endif %}
+      <div id="ds-sync-list" style="margin-top:10px"></div>
+    </div>
     <div class="ds-check">
       <div class="sec-head" style="margin-top:18px">
         <div class="sec-title">文件清单与泄漏检查</div><span class="eyebrow">Overlap &amp; leak</span>
@@ -397,6 +475,29 @@
     {% else %}
     <div class="hint">你是 viewer，只能查看文献卡片。</div>
     {% endif %}
+    <details class="gpu-block" id="litwatch-box" style="margin-top:12px">
+      <summary><b>文献雷达</b> <span class="tiny faint" id="litwatch-status">新论文进「待读」，人工确认后才收藏</span></summary>
+      <div style="padding-top:8px">
+        {% if role in ['owner', 'editor'] %}
+        <div id="litwatch-create" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+          <input type="text" id="litwatch-query" placeholder="保存检索关键词，例如：medical VQA hallucination" aria-label="文献雷达检索关键词" style="min-width:240px">
+          <input type="text" id="litwatch-authors" placeholder="作者（可选）" aria-label="作者过滤" style="width:140px">
+          <input type="number" id="litwatch-year-from" min="0" max="2100" placeholder="起始年" aria-label="起始年份" style="width:88px">
+          <select id="litwatch-interval" aria-label="巡检频率">
+            <option value="weekly">每周</option>
+            <option value="daily">每天</option>
+          </select>
+          <button type="button" class="btn sm" id="btn-litwatch-create">新建订阅</button>
+        </div>
+        {% else %}
+        <div class="hint">你是 viewer，只能查看文献雷达与待读候选。</div>
+        {% endif %}
+        <div class="tiny faint" id="litwatch-hint" style="margin-bottom:8px">第一条订阅只建立基线（不推送历史论文）；之后只把新命中放进候选，默认只发站内通知，不自动收藏。</div>
+        <div id="litwatch-list"></div>
+        <div class="plan-label" style="margin-top:12px">待读候选 <span class="tiny faint" id="litwatch-item-count"></span></div>
+        <div id="litwatch-items"></div>
+      </div>
+    </details>
     <div id="ref-list" style="margin-top:14px">加载中…</div>
   </div>
 </section>

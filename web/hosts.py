@@ -233,6 +233,91 @@ def api_test_host(hid):
         return _fail(crypto.redact(str(e)), 502)
 
 
+def _probe_host_from_form(d):
+    """把添加/编辑服务器表单里的连接参数组装成临时 host（不落库）。
+
+    编辑已有主机（带 host_id）时，密码 / 私钥路径留空沿用已保存的值，与「保存
+    修改」语义一致；切换认证方式时不沿用另一种凭据。返回 (host, error)。
+    """
+    from core.execution import browse as browse_mod
+    try:
+        hid = int(d.get("host_id") or 0)
+    except (TypeError, ValueError):
+        return None, "host_id 非法"
+    existing = {}
+    if hid:
+        own_host_or_404(hid)
+        existing = db.get_host(hid, include_secrets=True) or {}
+        if (existing.get("kind") or "ssh") == "local":
+            return None, "「本机」不需要填写 SSH 连接"
+    hostname = str(d.get("host") or "").strip()
+    username = str(d.get("username") or "").strip()
+    if not hostname:
+        return None, "请先填写服务器地址"
+    if not username:
+        return None, "请先填写用户名"
+    try:
+        port = int(d.get("port") or 22)
+    except (TypeError, ValueError):
+        return None, "端口需为数字"
+    if not (1 <= port <= 65535):
+        return None, "端口需在 1–65535 之间"
+    auth_type = d.get("auth_type") or existing.get("auth_type") or "password"
+    if auth_type not in ("password", "key"):
+        auth_type = "password"
+    password = str(d.get("password") or "")
+    key_path = str(d.get("key_path") or "").strip()
+    same_auth = auth_type == (existing.get("auth_type") or "password")
+    if hid and same_auth:
+        if not password:
+            password = str(existing.get("password") or "")
+        if not key_path:
+            key_path = str(existing.get("key_path") or "")
+    if auth_type == "key":
+        if not key_path:
+            return None, "使用密钥登录需要填写私钥路径"
+    elif not password:
+        return None, "使用密码登录需要填写密码"
+    workdir = (str(d.get("workdir") or "").strip()
+               or str(existing.get("workdir") or "").strip()
+               or browse_mod.DEFAULT_WORKDIR)
+    python_bin = (str(d.get("python_bin") or "").strip()
+                  or str(existing.get("python_bin") or "").strip() or "python3")
+    return {
+        "id": hid, "kind": "ssh",
+        "name": str(d.get("name") or existing.get("name") or hostname).strip() or hostname,
+        "host": hostname, "port": port, "username": username,
+        "auth_type": auth_type, "password": password, "key_path": key_path,
+        "python_bin": python_bin, "workdir": workdir,
+        "scheduler": ("slurm"
+                      if str(d.get("scheduler") or existing.get("scheduler") or "").lower() == "slurm"
+                      else "none"),
+    }, None
+
+
+@bp.post("/api/hosts/probe")
+def api_probe_host():
+    """服务器表单的工作目录下拉框：自动测试连接并列出候选目录。
+
+    打开下拉框时前端自动调用。用表单里的连接参数新开 SSH 连接（不落库），
+    校验凭据、采集环境信息并列出目录；编辑已有主机时密码 / 私钥可留空。
+    """
+    from core.execution import browse as browse_mod
+    d = request.get_json(silent=True) or {}
+    host, err = _probe_host_from_form(d)
+    if err:
+        return _fail(err, 400)
+    try:
+        data, info = browse_mod.probe(host, path=d.get("path") or "")
+    except browse_mod.BrowseError as e:
+        return _fail(str(e), 400)
+    except Exception as e:
+        return _fail(crypto.redact(str(e)), 502)
+    out = {"ok": True, "info": info}
+    out.update(data)
+    return jsonify(out)
+
+
 def _ssh_hosts():
     return [h for h in db.list_hosts() if (h.get("kind") or "ssh") != "local"]
 

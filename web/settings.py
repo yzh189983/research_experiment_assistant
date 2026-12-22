@@ -147,6 +147,20 @@ def api_save_settings():
         if "events" in notify_d:
             ev = notify_d["events"]
             patch["notify"]["events"] = [str(x) for x in ev] if isinstance(ev, list) else []
+    # J5：电力排放因子（全局设置；按账号覆盖全局默认，留空 = 不换算碳排）
+    energy_d = d.get("energy")
+    if isinstance(energy_d, dict) and "emission_factor" in energy_d:
+        raw = energy_d.get("emission_factor")
+        if raw in (None, ""):
+            patch.setdefault("energy", {})["emission_factor"] = None
+        else:
+            try:
+                val = float(raw)
+            except (TypeError, ValueError):
+                return jsonify({"error": "电力排放因子需为数字（kgCO₂e/kWh），留空表示不换算"}), 400
+            if val < 0 or val > 1000:
+                return jsonify({"error": "电力排放因子需在 0–1000 kgCO₂e/kWh 之间"}), 400
+            patch.setdefault("energy", {})["emission_factor"] = val if val > 0 else None
     config.save_user_config(g._auth_user["id"], patch)
     return jsonify({"ok": True, "llm_configured": llm.is_configured(),
                     "kaka_ready": kaka._llm_ready()})

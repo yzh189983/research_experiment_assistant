@@ -58,7 +58,7 @@ class _Base(unittest.TestCase):
 
 class TestSchemaAndDrafts(_Base):
     def test_schema_v24_columns_and_draft_table(self):
-        self.assertEqual(migrations.CURRENT_VERSION, 31)
+        self.assertEqual(migrations.CURRENT_VERSION, 43)
         cols = {r[1] for r in db.q("PRAGMA table_info(experiments)")}
         self.assertIn("download_source", cols)
         self.assertIn("remote_subdir", cols)

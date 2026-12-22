@@ -59,8 +59,12 @@ def _spawn(fn, *args):
 
 # ---------------- 对外动作 ----------------
 
-def create_task(uid, host_id, goal, cwd="", read_only=False):
-    """建任务并异步规划。读只读会话直接拒绝。"""
+def create_task(uid, host_id, goal, cwd="", read_only=False, context="", model=""):
+    """建任务并异步规划。读只读会话直接拒绝。
+
+    context：派任务时文件模式的现场（当前打开的文件路径等），给规划与重排当参考；
+    model：用户在对话里选的模型，留空用主模型。
+    """
     if read_only:
         raise PermissionError("只读会话不能使用智能体")
     goal = (goal or "").strip()
@@ -68,7 +72,7 @@ def create_task(uid, host_id, goal, cwd="", read_only=False):
         raise ValueError("目标描述太短，至少 4 个字")
     if not ready():
         raise RuntimeError("还没有配置 LLM，智能体无法规划任务")
-    task = db.create_agent_task(uid, host_id, goal, cwd)
+    task = db.create_agent_task(uid, host_id, goal, cwd, context=context, model=model)
     _spawn(_plan, task["id"], uid)
     return task
 
@@ -139,7 +143,9 @@ def _plan(task_id, uid):
     if not task:
         return
     try:
-        steps = _ask_plan(task["goal"], task.get("cwd") or "", [], [])
+        steps = _ask_plan(task["goal"], task.get("cwd") or "", [], [],
+                          context=task.get("context") or "",
+                          model=task.get("model") or "")
     except Exception as e:                      # LLM 不可用 / 网络问题
         db.update_agent_task(task_id, status="failed", finished_at=time.time(),
                              summary="规划失败：" + crypto.redact(str(e))[:300])
@@ -178,7 +184,9 @@ def _replan(task_id, uid):
         _finish(task_id, uid, steps)
         return
     try:
-        more = _ask_plan(task["goal"], task.get("cwd") or "", done, rejected)
+        more = _ask_plan(task["goal"], task.get("cwd") or "", done, rejected,
+                         context=task.get("context") or "",
+                         model=task.get("model") or "")
     except Exception:
         more = []
     more = more[:max(0, MAX_STEPS - spent)]
@@ -292,11 +300,14 @@ def _finish(task_id, uid, steps=None):
 
 # ---------------- 规划调用 ----------------
 
-def _ask_plan(goal, cwd, done, rejected):
+def _ask_plan(goal, cwd, done, rejected, context="", model=None):
     """让模型给出步骤列表；返回 [{'command','intent'}]，已做安全收敛。"""
     ctx = []
     if cwd:
         ctx.append("当前工作目录：%s" % cwd)
+    extra = str(context or "").strip()
+    if extra:
+        ctx.append("用户此刻在文件模式里浏览的现场：\n" + extra[:2000])
     if done:
         ctx.append("已经执行过的步骤（不要重复）：\n" + json.dumps(done, ensure_ascii=False)[:2500])
     if rejected:
@@ -305,8 +316,12 @@ def _ask_plan(goal, cwd, done, rejected):
     user = "目标：%s" % goal
     if ctx:
         user += "\n\n" + "\n\n".join(ctx)
+    cfg = term_ask.cfg()
+    want = str(model or "").strip()
+    if want:
+        cfg["model"] = want
     data = llm.chat_json([{"role": "user", "content": user}],
-                         system=_PLAN_SYSTEM, cfg_override=term_ask.cfg(),
+                         system=_PLAN_SYSTEM, cfg_override=cfg,
                          temperature=0.2, max_tokens=2000)
     raw = data.get("steps") if isinstance(data, dict) else None
     if not isinstance(raw, list):

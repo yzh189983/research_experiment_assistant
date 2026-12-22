@@ -27,7 +27,7 @@ from core.infra import logging_setup
 from web.deps import _boot_flags
 from web.hooks import register as register_hooks
 from web.loops import (_admin_stats_loop, _budget_patrol_loop, _iteration_patrol_loop,
-                       _regression_patrol_loop,
+                       _litwatch_loop, _regression_patrol_loop,
                        _reminder_loop, _reap_stale_runs, _reservation_patrol_loop,
                        _retention_loop, _run_queue_loop, _stale_conclusion_loop,
                        bootstrap)
@@ -47,7 +47,7 @@ app = Flask(__name__)
 app.logger.handlers.clear()
 app.logger.propagate = True
 app.config["JSON_AS_ASCII"] = False
-app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024      # 文稿上传上限
+app.config["MAX_CONTENT_LENGTH"] = 40 * 1024 * 1024      # 上传上限（J2 预测文件 32MB + multipart 余量；各路由自行限制类型 / 大小）
 app.secret_key = config.get_or_create_secret_key()
 app.permanent_session_lifetime = timedelta(days=BOOT_CFG["auth"]["session_days"])
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
@@ -78,13 +78,17 @@ register_hooks(app)
 from web.artifacts import bp as artifacts_bp  # noqa: E402
 from web.auth import bp as auth_bp  # noqa: E402
 from web.capabilities import bp as capabilities_bp  # noqa: E402
+from web.datasync import bp as datasync_bp  # noqa: E402
+from web.error_analysis import bp as error_analysis_bp  # noqa: E402
 from web.experiments import bp as experiments_bp  # noqa: E402
 from web.hosts import bp as hosts_bp  # noqa: E402
+from web.ideas import bp as ideas_bp  # noqa: E402
 from web.kaka import bp as kaka_bp  # noqa: E402
 from web.iterations import bp as iterations_bp  # noqa: E402
 from web.literature import bp as literature_bp  # noqa: E402
 from web.misc import bp as misc_bp  # noqa: E402
 from web.pages import bp as pages_bp  # noqa: E402
+from web.present import bp as present_bp  # noqa: E402
 from web.projects import bp as projects_bp  # noqa: E402
 from web.reports import bp as reports_bp  # noqa: E402
 from web.runs import bp as runs_bp  # noqa: E402
@@ -95,13 +99,17 @@ from web.terminal import bp as terminal_bp  # noqa: E402
 app.register_blueprint(artifacts_bp)
 app.register_blueprint(auth_bp)
 app.register_blueprint(capabilities_bp)
+app.register_blueprint(datasync_bp)
+app.register_blueprint(error_analysis_bp)
 app.register_blueprint(experiments_bp)
 app.register_blueprint(hosts_bp)
+app.register_blueprint(ideas_bp)
 app.register_blueprint(kaka_bp)
 app.register_blueprint(literature_bp)
 app.register_blueprint(iterations_bp)
 app.register_blueprint(misc_bp)
 app.register_blueprint(pages_bp)
+app.register_blueprint(present_bp)
 app.register_blueprint(projects_bp)
 app.register_blueprint(reports_bp)
 app.register_blueprint(runs_bp)

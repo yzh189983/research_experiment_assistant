@@ -109,6 +109,13 @@ def build(project_id, experiment_ids=None, start=0, end=0, limit=50):
     totals["completed"] = len(completed)
     totals["in_progress"] = len(in_progress)
     totals["conclusions"] = len(concl_rows)
+    # J5：算力与能耗（按本次纳入的实验范围汇总；只算 GPU 功耗采样）
+    try:
+        from core.analysis import energy as energy_mod
+        energy = energy_mod.project_energy(pid, experiment_ids=ids,
+                                           uid=project.get("owner_id"))
+    except Exception:
+        energy = None
     return {
         "project_id": pid,
         "project": {"id": pid, "name": project.get("name") or "",
@@ -120,6 +127,7 @@ def build(project_id, experiment_ids=None, start=0, end=0, limit=50):
         "completed": completed,
         "in_progress": in_progress,
         "conclusions": concl_rows,
+        "energy": energy,
         "experiment_filter": sorted(wanted),
     }
 
@@ -180,6 +188,36 @@ def markdown(r):
     else:
         out += ["暂无已完成的实验。", ""]
 
+    en = r.get("energy") or {}
+    if en.get("experiments"):
+        out += ["### 算力与能耗", ""]
+        tot = en.get("totals") or {}
+        kwh = float(en.get("kwh") or 0)
+        if kwh > 0:
+            ktxt = "%s kWh（%s，按采样积分）" % (_num(kwh), en.get("primary_basis") or "—")
+        else:
+            ktxt = "—（无功耗采样）"
+        out.append("- GPU：%s GPU·小时　能耗：%s　成本：%s 元" % (
+            _num(tot.get("gpu_hours")), ktxt, _money(tot.get("cost"))))
+        if en.get("carbon_kg") is not None:
+            out.append("- 碳排：约 %s kgCO₂e（按 %s kgCO₂e/kWh；因子来源由用户负责）" % (
+                _num(en.get("carbon_kg")), _num(en.get("factor"))))
+        else:
+            out.append("- 碳排：未配置电力排放因子，只显示 kWh（不替用户猜因子）")
+        out.append("- 边界：%s；外部导入 run 标「无采样」，缺功耗字段显示「—」。" %
+                   (en.get("boundary") or "仅 GPU 功耗采样"))
+        out += ["", "| 实验 | GPU·小时 | 能耗 | 口径 | 成本 |", "|---|---|---|---|---|"]
+        for ex in en.get("experiments") or []:
+            k = float(ex.get("kwh") or 0)
+            ktxt = ("%s kWh" % _num(k)) if (ex.get("has_measured") or ex.get("has_estimated")) else "—"
+            basis = ("实测" if ex.get("has_measured") and not ex.get("has_estimated")
+                     else ("估算" if ex.get("has_estimated") and not ex.get("has_measured")
+                           else ("实测 + 估算" if k > 0 else "—")))
+            out.append("| #%s | %s | %s | %s | %s |" % (
+                ex.get("experiment_id"), _num(ex.get("gpu_hours")), ktxt, basis,
+                _money(ex.get("cost"))))
+        out.append("")
+
     prog = r.get("in_progress") or []
     out += ["## 四、进行中", ""]
     if prog:
@@ -231,6 +269,36 @@ def docx_bytes(r):
                  "GPU 花费：%s 元" % _money(t.get("cost")),
                  "结论卡：%d 张" % t.get("conclusions", 0)):
         doc.add_paragraph(line, style="List Bullet")
+    en = r.get("energy") or {}
+    if en.get("experiments"):
+        doc.add_heading("算力与能耗", level=2)
+        tot = en.get("totals") or {}
+        kwh = float(en.get("kwh") or 0)
+        ktxt = ("%s kWh（%s）" % (_num(kwh), en.get("primary_basis") or "—")
+                if kwh > 0 else "—（无功耗采样）")
+        doc.add_paragraph("GPU %s GPU·小时，能耗 %s，成本 %s 元。" % (
+            _num(tot.get("gpu_hours")), ktxt, _money(tot.get("cost"))))
+        if en.get("carbon_kg") is not None:
+            doc.add_paragraph("碳排约 %s kgCO₂e（按 %s kgCO₂e/kWh；因子来源由用户负责）。" % (
+                _num(en.get("carbon_kg")), _num(en.get("factor"))))
+        else:
+            doc.add_paragraph("未配置电力排放因子，只显示 kWh（不替用户猜因子）。")
+        doc.add_paragraph("%s；外部导入 run 标「无采样」，缺功耗字段显示「—」。" %
+                          (en.get("boundary") or "仅 GPU 功耗采样"))
+        te = doc.add_table(rows=1, cols=5)
+        te.style = "Table Grid"
+        for i, h in enumerate(("实验", "GPU·小时", "能耗", "口径", "成本")):
+            te.rows[0].cells[i].text = h
+        for ex in en.get("experiments") or []:
+            k = float(ex.get("kwh") or 0)
+            cells = te.add_row().cells
+            cells[0].text = "#%s" % ex.get("experiment_id")
+            cells[1].text = _num(ex.get("gpu_hours"))
+            cells[2].text = ("%s kWh" % _num(k)) if k > 0 else "—"
+            cells[3].text = ("实测" if ex.get("has_measured") and not ex.get("has_estimated")
+                             else ("估算" if ex.get("has_estimated") and not ex.get("has_measured")
+                                   else "—"))
+            cells[4].text = _money(ex.get("cost"))
     doc.add_heading("三、关键结果（已完成实验）", level=1)
     done = r.get("completed") or []
     if done:
@@ -302,6 +370,29 @@ def html(r):
         esc(x.get("title") or ""), x["id"], x.get("runs_total", 0),
         x.get("runs_finished", 0), x.get("runs_failed", 0))
         for x in (r.get("in_progress") or [])) or "<li>没有进行中的实验。</li>"
+    en = r.get("energy") or {}
+    en_html = ""
+    if en.get("experiments"):
+        kwh = float(en.get("kwh") or 0)
+        ktxt = ("%s kWh（%s）" % (esc(_num(kwh)), esc(en.get("primary_basis") or "—"))
+                if kwh > 0 else "—（无功耗采样）")
+        carbon = ("约 %s kgCO₂e（因子 %s kgCO₂e/kWh，来源由用户负责）" % (
+            esc(_num(en.get("carbon_kg"))), esc(_num(en.get("factor"))))
+            if en.get("carbon_kg") is not None else "未配置排放因子，只显示 kWh")
+        rows = "".join(
+            "<tr><td>#%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
+                ex.get("experiment_id"), esc(_num(ex.get("gpu_hours"))),
+                esc(("%s kWh" % _num(ex.get("kwh"))) if float(ex.get("kwh") or 0) > 0 else "—"),
+                ("实测" if ex.get("has_measured") and not ex.get("has_estimated")
+                 else ("估算" if ex.get("has_estimated") and not ex.get("has_measured") else "—")),
+                esc(_money(ex.get("cost"))))
+            for ex in en.get("experiments") or [])
+        en_html = (
+            "<h2>算力与能耗</h2><ul><li>GPU：%s GPU·小时，能耗：%s，碳排：%s</li>"
+            "<li>%s；外部导入 run 标「无采样」，缺功耗字段显示「—」。</li></ul>"
+            "<table><tr><th>实验</th><th>GPU·小时</th><th>能耗</th><th>口径</th><th>成本</th></tr>%s</table>"
+            % (esc(_num((en.get("totals") or {}).get("gpu_hours"))), ktxt, esc(carbon),
+               esc(en.get("boundary") or "仅 GPU 功耗采样"), rows))
     concl = "".join("<li>%s（实验 #%s）</li>" % (
         esc(c.get("title") or ""), esc(str(c.get("source_experiment_id") or "—")))
         for c in (r.get("conclusions") or [])) or "<li>暂无结论卡。</li>"
@@ -323,6 +414,7 @@ ul{padding-left:20px} .meta{color:#666;font-size:13px}
 <li>纳入实验：%d 个（已完成 %d，进行中 %d）</li>
 <li>运行总数：%d（失败 %d）</li>
 <li>GPU 花费：%s 元</li><li>结论卡：%d 张</li></ul>
+%s
 <h2>三、关键结果（已完成实验）</h2>%s
 <h2>四、进行中</h2><ul>%s</ul>
 <h2>五、结论卡</h2><ul>%s</ul>
@@ -334,4 +426,4 @@ ul{padding-left:20px} .meta{color:#666;font-size:13px}
         esc((p.get("description") or "").strip() or "（项目还没有填写目标说明。）"),
         t.get("experiments", 0), t.get("completed", 0), t.get("in_progress", 0),
         t.get("runs", 0), t.get("failed", 0), esc(_money(t.get("cost"))),
-        t.get("conclusions", 0), table(r.get("completed") or []), prog, concl)
+        t.get("conclusions", 0), en_html, table(r.get("completed") or []), prog, concl)

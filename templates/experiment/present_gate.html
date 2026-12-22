@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>需要访问密码 · 组会汇报</title>
+<style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#EDEBE4;color:#1B1B16;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+.card{background:#FCFCFA;border:1px solid #DCDAD0;border-radius:12px;padding:28px 30px;width:min(420px,88vw)}
+h1{font-size:18px;margin:0 0 10px}p{font-size:13px;color:#5E5E54;line-height:1.7}
+input{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #DCDAD0;border-radius:8px;font:inherit}
+button{margin-top:12px;padding:8px 16px;border:0;border-radius:8px;background:#0F5F46;color:#fff;font:inherit;cursor:pointer}
+.err{color:#B91C1C;font-size:12px;margin-top:8px}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>这个演示链接需要访问密码</h1>
+  {% if locked %}<p class="err">尝试次数过多，请稍后再试。</p>
+  {% else %}<p class="err">密码不正确，请重试。</p>{% endif %}
+  <p>请输入分享者提供的访问密码后继续查看组会汇报。</p>
+  <form method="get" action="/observe/{{ token }}/present">
+    <input type="password" name="p" placeholder="访问密码" aria-label="访问密码" autofocus>
+    <button type="submit">查看演示</button>
+  </form>
+</div>
+</body>
+</html>

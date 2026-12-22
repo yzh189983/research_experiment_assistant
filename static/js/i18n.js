@@ -27,6 +27,7 @@
       'home.stat.servers': '服务器',
       'home.llm.ok': 'LLM 已配置',
       'home.llm.missing': 'LLM 未配置',
+      'home.card.noRun': '还没有运行',
       'home.landing.eyebrow': 'Research Experiment Assistant · 科研实验助手',
       'home.landing.title1': '把创新点交给它，',
       'home.landing.title2': '剩下的实验它替你盯着。',
@@ -181,6 +182,7 @@
       'footer.local': '本地运行 · 仅监听 127.0.0.1 · 数据存于 data/',
       'a11y.skip': '跳到主要内容',
       'a11y.langSwitch': '切换语言 / Switch language',
+      'admin.enOnly': '运营看板部分长尾说明仍为中文（EN beta，逐步补齐）。',
       'status.draft': '待开始',
       'status.planned': '方案就绪',
       'status.coded': '代码就绪',
@@ -228,6 +230,45 @@
       'terminal.fmEmptyFile': '（空文件）',
       'terminal.fmLines': '行',
       'terminal.fmTruncated': '仅显示前 200 行',
+      'terminal.fmShowHidden': '显示隐藏项',
+      'terminal.fmHideHidden': '隐藏点文件',
+      'terminal.fmSearchPh': '按名称或路径搜索…',
+      'terminal.fmSearchAria': '搜索文件',
+      'terminal.fmSearchClear': '清除搜索',
+      'terminal.fmSearchHint': '自动跳过 .git、node_modules、虚拟环境等大目录',
+      'terminal.fmSearching': '搜索中…',
+      'terminal.fmSearchFail': '搜索失败',
+      'terminal.fmSearchEmpty': '没有找到匹配的文件',
+      'terminal.fmSearchEmptyShort': '无匹配项',
+      'terminal.fmSearchIncomplete': '没有找到匹配项，搜索已提前结束',
+      'terminal.fmSearchCount': '找到 {n} 项',
+      'terminal.fmSearchShown': '显示前 {n} 项',
+      'terminal.fmSearchPartial': '已跳过依赖 / 缓存大目录，结果可能不完整',
+      'terminal.fmHiddenCount': '已隐藏 {n} 项 · 点击显示',
+      'terminal.fmToggleView': '切换预览 / 源码',
+      'terminal.fmViewSource': '源码',
+      'terminal.fmViewPreview': '预览',
+      'terminal.fmWrap': '自动换行',
+      'terminal.fmLoadMore': '加载更多',
+      'terminal.fmRetry': '重试',
+      'terminal.fmReadOnlyHint': '只读预览 · 可复制内容',
+      'terminal.fmCopyContent': '复制内容',
+      'terminal.fmContentCopied': '内容已复制',
+      'terminal.fmCopyFail': '复制失败，请手动选择文本',
+      'terminal.fmPlainText': '纯文本',
+      'terminal.fmKindImage': '图片',
+      'terminal.fmKindBinary': '二进制',
+      'terminal.fmImageFail': '图片无法显示，可能不是有效的图片文件',
+      'terminal.fmZoom': '图片缩放',
+      'terminal.fmZoomFit': '适应宽度',
+      'terminal.fmZoomFitShort': '适应',
+      'terminal.fmZoomIn': '放大',
+      'terminal.fmZoomOut': '缩小',
+      'terminal.fmBinaryTitle': '暂不支持预览此类型文件',
+      'terminal.fmBinaryHint': '这是一个二进制或未支持预览的文件格式，可下载后用本地应用打开。',
+      'terminal.fmTableCut': '仅显示前 1000 行 / 100 列',
+      'terminal.fmJsonFormatted': '已格式化',
+      'terminal.fmJsonInvalid': '不是合法 JSON，按原文显示',
       'terminal.fmCopied': '路径已复制',
       'terminal.fmUpload': '上传文件到当前目录',
       'terminal.fmDropHint': '松开上传到当前目录',
@@ -256,13 +297,16 @@
       'terminal.fmSaved': '已保存',
       'terminal.fmSaveFail': '保存失败',
       'terminal.fmKaka': '卡卡 · 文件助手',
-      'terminal.fmTabChat': '问答',
-      'terminal.fmTabAgent': '任务',
-      'terminal.fmTabAgentTitle': '让智能体在这台机器上分步操作，每条命令都要你放行',
       'terminal.fmKakaClear': '清空对话',
-      'terminal.fmKakaHint': '选中文件后可以直接问卡卡：这段代码在做什么、报错怎么修、有没有风险。',
-      'terminal.fmKakaPh': '问卡卡关于这个文件 / 这台机器的问题…',
+      'terminal.fmKakaRefresh': '刷新任务',
+      'terminal.fmKakaHint': '问卡卡问题，或直接交代要在这台机器上做的事。涉及服务器的操作会先拆成步骤，每条命令都要你点「执行」才会跑。',
+      'terminal.fmKakaPh': '问卡卡问题，或让它在这台机器上做事…',
+      'terminal.fmKakaInputAria': '问卡卡或交代任务',
+      'terminal.fmKakaRo': '只读观察模式：可以问卡卡问题，不能派发任务。',
       'terminal.fmKakaSend': '发送',
+      'terminal.fmTagTask': '任务',
+      'terminal.fmTaskFold': '收起步骤',
+      'terminal.fmTaskUnfold': '展开步骤',
       'terminal.fmThinking': '卡卡正在看…',
       'terminal.fmRule': '规则',
       'terminal.fmFail': '请求失败',
@@ -275,7 +319,7 @@
       'terminal.fmQRisk': '这段代码运行前有哪些风险要注意？',
       'terminal.sideToggle': '侧边栏',
       'terminal.reconnect': '重连',
-      'terminal.switchHost': '换服务器',
+      'terminal.switchHost': '切换服务器',
       'terminal.retry': '重新连接',
       'terminal.sideTabs': '侧边栏',
       'terminal.tabStats': '监控',
@@ -540,6 +584,7 @@
       'home.stat.servers': 'Servers',
       'home.llm.ok': 'LLM configured',
       'home.llm.missing': 'LLM not configured',
+      'home.card.noRun': 'No runs yet',
       'home.landing.eyebrow': 'Research Experiment Assistant',
       'home.landing.title1': 'Hand over your idea,',
       'home.landing.title2': 'we watch the experiment for you.',
@@ -693,7 +738,8 @@
       'brand.name': 'Research Assistant',
       'footer.local': 'Runs locally · binds 127.0.0.1 only · data in data/',
       'a11y.skip': 'Skip to main content',
-      'a11y.langSwitch': '切换语言 / Switch language',
+      'a11y.langSwitch': 'Switch language — EN (beta): English coverage is still being completed on the main pages',
+      'admin.enOnly': 'Some Operations dashboard labels are still in Chinese (EN beta; being completed).',
       'status.draft': 'Draft',
       'status.planned': 'Planned',
       'status.coded': 'Coded',
@@ -741,6 +787,45 @@
       'terminal.fmEmptyFile': '(empty file)',
       'terminal.fmLines': 'lines',
       'terminal.fmTruncated': 'showing first 200 lines',
+      'terminal.fmShowHidden': 'Show hidden items',
+      'terminal.fmHideHidden': 'Hide dotfiles',
+      'terminal.fmSearchPh': 'Search by name or path…',
+      'terminal.fmSearchAria': 'Search files',
+      'terminal.fmSearchClear': 'Clear search',
+      'terminal.fmSearchHint': 'Automatically skips .git, node_modules, virtualenvs and other large folders',
+      'terminal.fmSearching': 'Searching…',
+      'terminal.fmSearchFail': 'Search failed',
+      'terminal.fmSearchEmpty': 'No matching files',
+      'terminal.fmSearchEmptyShort': 'No matches',
+      'terminal.fmSearchIncomplete': 'No matches; the search stopped early',
+      'terminal.fmSearchCount': '{n} results',
+      'terminal.fmSearchShown': 'showing first {n}',
+      'terminal.fmSearchPartial': 'large dependency / cache folders were skipped; results may be incomplete',
+      'terminal.fmHiddenCount': '{n} hidden items · click to show',
+      'terminal.fmToggleView': 'Toggle preview / source',
+      'terminal.fmViewSource': 'Source',
+      'terminal.fmViewPreview': 'Preview',
+      'terminal.fmWrap': 'Wrap lines',
+      'terminal.fmLoadMore': 'Load more',
+      'terminal.fmRetry': 'Retry',
+      'terminal.fmReadOnlyHint': 'Read-only preview · copyable',
+      'terminal.fmCopyContent': 'Copy content',
+      'terminal.fmContentCopied': 'Content copied',
+      'terminal.fmCopyFail': 'Copy failed; select the text manually',
+      'terminal.fmPlainText': 'Plain text',
+      'terminal.fmKindImage': 'Image',
+      'terminal.fmKindBinary': 'Binary',
+      'terminal.fmImageFail': 'Image could not be displayed; the file may not be a valid image',
+      'terminal.fmZoom': 'Image zoom',
+      'terminal.fmZoomFit': 'Fit width',
+      'terminal.fmZoomFitShort': 'Fit',
+      'terminal.fmZoomIn': 'Zoom in',
+      'terminal.fmZoomOut': 'Zoom out',
+      'terminal.fmBinaryTitle': 'Preview is not available for this file type',
+      'terminal.fmBinaryHint': 'This is a binary or unsupported file format. Download it and open it with a local app.',
+      'terminal.fmTableCut': 'showing first 1000 rows / 100 columns',
+      'terminal.fmJsonFormatted': 'formatted',
+      'terminal.fmJsonInvalid': 'invalid JSON; shown as source',
       'terminal.fmCopied': 'Path copied',
       'terminal.fmUpload': 'Upload files to current directory',
       'terminal.fmDropHint': 'Release to upload into current directory',
@@ -769,13 +854,16 @@
       'terminal.fmSaved': 'Saved',
       'terminal.fmSaveFail': 'Save failed',
       'terminal.fmKaka': 'Kaka · File assistant',
-      'terminal.fmTabChat': 'Ask',
-      'terminal.fmTabAgent': 'Task',
-      'terminal.fmTabAgentTitle': 'Let the agent work step by step on this host; every command needs your approval',
       'terminal.fmKakaClear': 'Clear chat',
-      'terminal.fmKakaHint': 'With a file selected, ask Kaka what the code does, how to fix an error, or what risks it carries.',
-      'terminal.fmKakaPh': 'Ask Kaka about this file or this machine…',
+      'terminal.fmKakaRefresh': 'Refresh tasks',
+      'terminal.fmKakaHint': 'Ask Kaka a question, or tell it what to do on this machine. Server operations are split into steps; each command runs only after you approve.',
+      'terminal.fmKakaPh': 'Ask Kaka a question, or tell it to do something on this machine…',
+      'terminal.fmKakaInputAria': 'Ask Kaka or give it a task',
+      'terminal.fmKakaRo': 'Read-only mode: you can ask Kaka questions, but tasks cannot be dispatched.',
       'terminal.fmKakaSend': 'Send',
+      'terminal.fmTagTask': 'Task',
+      'terminal.fmTaskFold': 'Hide steps',
+      'terminal.fmTaskUnfold': 'Show steps',
       'terminal.fmThinking': 'Kaka is reading…',
       'terminal.fmRule': 'rules',
       'terminal.fmFail': 'Request failed',
@@ -1187,7 +1275,145 @@
     [/^LLM 用量\s*调用次数(\d+)\s*总 Token\s*([\d,]+)\s*输入\s*\/\s*输出\s*([\d,]+)\/([\d,]+)\s*成本\s*(.*)$/, function (m) {
       return 'LLM usage: ' + m[1] + ' calls, ' + m[2] + ' total tokens, in/out ' + m[3] + '/' + m[4] + ', cost ' + m[5];
     }],
-    [/^卡卡：当前阶段\s*·\s*(\S+)$/, function (m) { return 'Kaka: current stage · ' + tr(m[1]); }]
+    [/^卡卡：当前阶段\s*·\s*(\S+)$/, function (m) { return 'Kaka: current stage · ' + tr(m[1]); }],
+    // I7：首页 / 搜索 / 通知 / 运营看板等动态拼接串
+    [/^(\d+)\s*分钟前$/, function (m) { return m[1] + ' min ago'; }],
+    [/^(\d+)\s*小时前$/, function (m) { return m[1] + ' h ago'; }],
+    [/^(\d+)\s*条未读$/, function (m) { return m[1] + ' unread'; }],
+    [/^(\d+)\s*条结果$/, function (m) { return m[1] + ' result(s)'; }],
+    [/^(.+?)还有\s*(\d+)\s*条\s*·\s*查看全部 →$/, function (m) {
+      return tr(m[1]) + ': ' + m[2] + ' more · View all →';
+    }],
+    [/^(.+?)\s*的日历$/, function (m) { return m[1] + "'s calendar"; }],
+    [/^没有找到「(.+)」相关内容，试试更短的关键词。$/, function (m) {
+      return 'No results for “' + m[1] + '”. Try a shorter keyword.';
+    }],
+    [/^没有找到「(.+)」相关内容$/, function (m) { return 'No results for “' + m[1] + '”'; }],
+    [/^实验 #(\d+)$/, function (m) { return 'Experiment #' + m[1]; }],
+    [/^跟随 (.+)$/, function (m) { return 'Using ' + m[1]; }],
+    [/^(\d+)\/4 已就绪$/, function (m) { return m[1] + '/4 ready'; }],
+    [/^(\d+) 条开启$/, function (m) { return m[1] + ' enabled'; }],
+    [/^\+(\d+) 条$/, function (m) { return '+' + m[1] + ' more'; }],
+    [/^(\d+) 次调用$/, function (m) { return m[1] + ' call(s)'; }],
+    [/^(\d+) 条邮件提醒$/, function (m) { return m[1] + ' email reminders'; }],
+    [/^全部已读（(\d+)）$/, function (m) { return 'Mark all read (' + m[1] + ')'; }],
+    [/^(.+) · 未读$/, function (m) { return m[1] + ' · Unread'; }],
+    [/^(\d+)\s*条$/, function (m) { return m[1] + ' item(s)'; }],
+    [/^第 (\d+) \/ (\d+) 页$/, function (m) { return 'Page ' + m[1] + ' of ' + m[2]; }],
+    [/^加载更多（还有 (\d+) 条）$/, function (m) { return 'Load more (' + m[1] + ' left)'; }],
+    [/^(.+?) 申请加入（(.+)）$/, function (m) { return m[1] + ' requests to join (' + m[2] + ')'; }],
+    [/^run #(\d+) 待总结$/, function (m) { return 'run #' + m[1] + ' awaiting summary'; }],
+    [/^run #(\d+) 失败待诊断$/, function (m) { return 'run #' + m[1] + ' failed, awaiting diagnosis'; }],
+    [/^你是此项目的 (.+?)，只能查看和管理你有权限的内容。$/, function (m) {
+      return 'You are ' + tr(m[1]) + ' on this project; you can only view and manage what you have access to.';
+    }],
+    [/^用户 (\d+)$/, function (m) { return 'User ' + m[1]; }],
+    [/^引用 (\d+) 个 run$/, function (m) { return m[1] + ' run(s) cited'; }],
+    [/^适用：(.+)$/, function (m) { return 'Applies to: ' + m[1]; }],
+    [/^反例：(.+)$/, function (m) { return 'Counterexample: ' + m[1]; }],
+    [/^有 (\d+) 个下游实验的依据已过期，建议复核。$/, function (m) {
+      return m[1] + ' downstream experiment(s) have stale evidence; review recommended.';
+    }],
+    [/^全平台 (\d+) 个账号 · (\d+) 个项目 · (\d+) 个实验$/, function (m) {
+      return m[1] + ' accounts · ' + m[2] + ' projects · ' + m[3] + ' experiments platform-wide';
+    }],
+    [/^只看(.+?) →$/, function (m) { return 'View only ' + tr(m[1]) + ' →'; }],
+    [/^共 (\d+) 条$/, function (m) { return m[1] + ' result(s)'; }],
+    [/^近 (\d+) 天$/, function (m) { return 'Last ' + m[1] + ' days'; }],
+    [/^近 (\d+) 天内$/, function (m) { return 'within the last ' + m[1] + ' days'; }],
+    [/^上次登录 (.+)$/, function (m) { return 'Last login ' + m[1]; }],
+    [/^选择实验 (.+)$/, function (m) { return 'Select experiment ' + m[1]; }],
+    [/^已等 (.+)$/, function (m) { return 'Waiting ' + m[1]; }],
+    // 第21版 I7 补充：动态串（成本 / 队列 / 项目费用 / 运营看板数字）
+    [/^生成于 (.+)$/, function (m) { return 'Generated at ' + m[1]; }],
+    [/^run #(\d+) · 开始于 (.+)$/, function (m) { return 'run #' + m[1] + ' · started ' + m[2]; }],
+    [/^成本 ≈ (.+) 元 · (.+) GPU·时$/, function (m) { return 'Cost ≈ CNY ' + m[1] + ' · ' + m[2] + ' GPU·h'; }],
+    [/^并发上限 (\d+) · 当前运行 (\d+) · 单项目上限 (\d+)$/, function (m) {
+      return 'Concurrency cap ' + m[1] + ' · running ' + m[2] + ' · per-project cap ' + m[3];
+    }],
+    [/^(.+) · (.+) · 第 (\d+) 位$/, function (m) { return m[1] + ' · ' + tr(m[2]) + ' · #' + m[3] + ' in queue'; }],
+    [/^run #(\d+) 状态为 (\w+)，诊断指向：(.+)。卡卡建议先看失败诊断再决定重试。$/, function (m) {
+      return 'run #' + m[1] + ' is ' + m[2] + '; diagnosis points to: ' + tr(m[3]) + '. Kaka suggests checking the failure diagnosis before retrying.';
+    }],
+    [/^失败诊断 · (.+)$/, function (m) { return 'Failure diagnosis · ' + tr(m[1]); }],
+    [/^第 (\d+) 行：(.+)$/, function (m) { return 'Line ' + m[1] + ': ' + m[2]; }],
+    [/^共 (\d+) 次运行；(\d+) 次因主机未设单价未计费$/, function (m) {
+      return m[1] + ' runs total; ' + m[2] + ' unbilled (host has no price)';
+    }],
+    [/^按实验：(.+)$/, function (m) { return 'By experiment: ' + m[1]; }],
+    [/^按人：(.+)$/, function (m) { return 'By person: ' + m[1]; }],
+    [/^ETA 校准（(.+)）：还没有足够的预计 vs 实际记录$/, function (m) {
+      return 'ETA calibration (' + m[1] + '): not enough estimated vs actual records yet';
+    }],
+    [/^(.+) · 密码登录$/, function (m) { return m[1] + ' · password login'; }],
+    [/^(.+) · 密钥登录$/, function (m) { return m[1] + ' · key login'; }],
+    [/^([\d.]+) 元\/卡·时$/, function (m) { return m[1] + ' CNY/card·h'; }],
+    [/^扫描失败：(.+)$/, function (m) { return 'Scan failed: ' + tr(m[1]); }],
+    [/^SSH 连接失败：(.+)$/, function (m) {
+      return 'SSH connection failed: ' + m[1].replace(/（错误号 ([0-9a-f]+)）/, ' (error ID $1)');
+    }],
+    [/^实验：(.+)$/, function (m) { return 'Experiment: ' + m[1]; }],
+    [/^run #(\d+) 完成$/, function (m) { return 'run #' + m[1] + ' finished'; }],
+    [/^run #(\d+) 失败$/, function (m) { return 'run #' + m[1] + ' failed'; }],
+    [/^实验《(.+)》$/, function (m) { return 'Experiment “' + m[1] + '”'; }],
+    [/^运行结束：(.+)$/, function (m) { return 'Run finished: ' + m[1]; }],
+    [/^批注里提到了你$/, function (m) { return 'You were mentioned in a comment'; }],
+    [/^数据指纹变了：(.+)$/, function (m) { return 'Data fingerprint changed: ' + m[1]; }],
+    [/^本次绑定的数据版本 (\w+) → (\w+)（行数 (\d+) → (\d+)），跨运行对比请注意口径。$/, function (m) {
+      return 'Bound data version ' + m[1] + ' → ' + m[2] + ' (rows ' + m[3] + ' → ' + m[4] + '); mind comparability when comparing across runs.';
+    }],
+    [/^val\/acc=([\d.]+)，(\d+) 个种子标准差 ([\d.]+)，产物已归档。$/, function (m) {
+      return 'val/acc=' + m[1] + ', std ' + m[3] + ' across ' + m[2] + ' seeds; artifacts archived.';
+    }],
+    [/^实验 (\d+)：(.+)$/, function (m) { return 'Experiment #' + m[1] + ': ' + m[2]; }],
+    [/^(实验|项目|结论|运行|服务器|数据集|想法|文献) (\d+)$/, function (m) { return tr(m[1]) + ' ' + m[2]; }],
+    [/^较 (.+)$/, function (m) { return 'vs ' + m[1]; }],
+    [/^(\d{4}-\d{2}-\d{2})：无$/, function (m) { return m[1] + ': none'; }],
+    [/^(\d{4}-\d{2}-\d{2})：有动作$/, function (m) { return m[1] + ': active'; }],
+    [/^(\d+) 个管理员$/, function (m) { return m[1] + ' admin(s)'; }],
+    [/^近 (\d+) 天活跃$/, function (m) { return 'Active in last ' + m[1] + ' days'; }],
+    [/^占全部 (\d+)%$/, function (m) { return m[1] + '% of total'; }],
+    [/^(\d+) 个实验$/, function (m) { return m[1] + ' experiment(s)'; }],
+    [/^累计 (\d+)$/, function (m) { return 'Total ' + m[1]; }],
+    [/^今日 ([+-]\d+)$/, function (m) { return 'Today ' + m[1]; }],
+    [/^成功 (\d+) · 失败 (\d+)$/, function (m) { return m[1] + ' succeeded · ' + m[2] + ' failed'; }],
+    [/^(\d+) 次已结束$/, function (m) { return m[1] + ' finished'; }],
+    [/^(\d+) 个排队超 (\d+) 小时$/, function (m) { return m[1] + ' queued for over ' + m[2] + 'h'; }],
+    [/^LLM (.+) · GPU (.*)$/, function (m) { return 'LLM ' + tr(m[1]) + ' · GPU ' + m[2]; }],
+    [/^([\d.]+)w tok · ([\d.]+) 卡时$/, function (m) { return m[1] + 'w tok · ' + m[2] + ' GPU-h'; }],
+    [/^沉睡 30 天 (\d+) 人 · 热力图近 30 天$/, function (m) {
+      return 'Inactive 30 days: ' + m[1] + ' people · heatmap last 30 days';
+    }],
+    [/^(\d+) 人$/, function (m) { return m[1] + ' people'; }],
+    [/^(\d+) 台 · (\d+) 台运行中$/, function (m) { return m[1] + ' hosts · ' + m[2] + ' running'; }],
+    [/^(\d+) 天前$/, function (m) { return m[1] + ' days ago'; }],
+    [/^(\d+) 天$/, function (m) { return m[1] + ' days'; }],
+    [/^(\d+) 个模型 · 累计 (\d+) 次调用$/, function (m) { return m[1] + ' model(s) · ' + m[2] + ' calls total'; }],
+    [/^(\d+) 次 · (.*) · (.*) · (\d+) 人$/, function (m) {
+      return m[1] + ' calls · ' + m[2] + ' · ' + m[3] + ' · ' + m[4] + ' user(s)';
+    }],
+    [/^占总调用 (\d+)% · 最近 (\d+) 天前$/, function (m) { return m[1] + '% of calls · last ' + m[2] + ' days ago'; }],
+    [/^Agent 任务 · (\d+) 完成$/, function (m) { return 'Agent tasks · ' + m[1] + ' done'; }],
+    [/^([\d.]+) 分$/, function (m) { return m[1] + ' pts'; }],
+    [/^Kaka 会话 · (\d+) 条消息$/, function (m) { return 'Kaka chats · ' + m[1] + ' messages'; }],
+    [/^本区间 (\d+) 次失败 · 成功 run 中位时长 ([\d.]+)h$/, function (m) {
+      return m[1] + ' failures this period · median successful run ' + m[2] + 'h';
+    }],
+    [/^(\d+) 次后续跑通$/, function (m) { return m[1] + ' later succeeded'; }],
+    [/^累计结论 (\d+) · 本区间新增 (\d+)$/, function (m) {
+      return 'Conclusions ' + m[1] + ' · new this period ' + m[2];
+    }],
+    [/^本区间 (\d+) 条审计$/, function (m) { return m[1] + ' audit entries this period'; }],
+    [/^(\d+) \/ (\d+) 人$/, function (m) { return m[1] + ' / ' + m[2] + ' people'; }],
+    [/^\+?([\d.]+) 协作$/, function (m) { return '+' + m[1] + ' collaboration'; }],
+    [/^激活 ([\d.]+)h$/, function (m) { return 'activated ' + m[1] + 'h'; }],
+    [/^连续 (\d+) 天$/, function (m) { return m[1] + ' day(s) in a row'; }],
+    [/^单卡 ¥([\d.]+)\/小时$/, function (m) { return 'Single card ¥' + m[1] + '/hour'; }],
+    [/^近 14 天：LLM (.*) · GPU (.*)（([\d.]+) 卡时）$/, function (m) {
+      return 'Last 14 days: LLM ' + tr(m[1]) + ' · GPU ' + m[2] + ' (' + m[3] + ' GPU-h)';
+    }],
+    [/^近 7 天有活动$/, function (m) { return 'Active in last 7 days'; }]
+
   ];
 
   function matchPattern(raw) {
@@ -1266,8 +1492,68 @@
     }
   }
 
+  // I7：页面标题里的固定片段单独翻译；用户项目名 / 实验标题保持原样。
+  // 只替换白名单片段，不把整段 title 丢给 tr()，避免误伤用户数据。
+  var TITLE_FIXED = {
+    '科研实验助手': 'Research Experiment Assistant',
+    '项目管理': 'Project management',
+    '搜索': 'Search',
+    '服务器': 'Servers',
+    '全部通知': 'All notifications',
+    '设置': 'Settings',
+    '运营看板': 'Operations dashboard',
+    '审计日志': 'Audit log',
+    '个人主页': 'Profile',
+    '账号安全': 'Account security',
+    '项目 / 工作区': 'Projects / Workspace',
+    '介绍': 'Introduction',
+    '实验日历': 'Experiment calendar',
+    '知识库': 'Knowledge base',
+    '回收站': 'Trash',
+    '邀请加入项目': 'Invite to project',
+    '跨实验对比': 'Compare experiments',
+    '全部运行': 'All runs',
+    '好友': 'Friends',
+    '只读观察': 'Read-only observation',
+    '终端': 'Terminal',
+    '同行复核': 'Peer review',
+    '人工评估': 'Human evaluation',
+    '项目观察': 'Project observation',
+    '实验报告': 'Experiment report',
+    '请好友复核': 'Request peer review',
+    '链接已失效': 'Link expired',
+    '登录': 'Sign in',
+    '注册账号': 'Create account',
+    '找回密码': 'Recover password',
+    '设置新密码': 'Set new password',
+    '两步验证': 'Two-factor verification',
+    '实验 #': 'Experiment #'
+  };
+  var titleOrig = document.title;
+  var titleApplied = titleOrig;
+
+  function translateTitle(s) {
+    if (!s) return s;
+    var parts = String(s).split(' · ');
+    for (var i = 0; i < parts.length; i++) {
+      var cal = parts[i].match(/^(.+?)\s*的日历$/);
+      if (cal) { parts[i] = cal[1] + "'s calendar"; continue; }
+      if (TITLE_FIXED[parts[i]]) parts[i] = TITLE_FIXED[parts[i]];
+    }
+    return parts.join(' · ');
+  }
+
+  function applyTitle() {
+    // 记录运行时可能被改写的原始标题；切回中文时精确还原。
+    if (document.title !== titleOrig && document.title !== titleApplied) titleOrig = document.title;
+    var next = lang === 'en' ? translateTitle(titleOrig) : titleOrig;
+    if (document.title !== next) document.title = next;
+    titleApplied = next;
+  }
+
   function apply() {
     document.documentElement.lang = lang;
+    applyTitle();
     // 1) 显式 key 的文案（优先级最高，保留原机制）
     document.querySelectorAll('[data-i18n]').forEach(function (el) {
       var v = t(el.getAttribute('data-i18n'), el.textContent);

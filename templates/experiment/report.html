@@ -160,6 +160,73 @@
     {% endif %}
   {% endif %}
 
+  {% if r.get('replication') %}
+  <h2>重复与不确定性</h2>
+  {% for item in r.replication %}
+    <h3>重复组 #{{ item.batch_id }}：n={{ item.n }}（跑完 {{ item.finished_n }}），seed 策略 {{ item.seed_policy }}</h3>
+    <table>
+      <thead><tr><th>指标</th><th>n</th><th>均值</th><th>标准差</th><th>95% 区间</th><th>最小</th><th>最大</th></tr></thead>
+      <tbody>
+      {% for name, st in (item.metrics or {}).items() %}
+        <tr><td>{{ name }}</td><td>{{ st.n }}</td>
+          <td>{{ st.mean }}</td><td>{{ st.std }}</td>
+          <td>{% if st.ci95 %}[{{ st.ci95[0] }}, {{ st.ci95[1] }}]{% else %}样本不足，不给区间{% endif %}</td>
+          <td>{{ st.min }}</td><td>{{ st.max }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% endfor %}
+  <p class="faint">{{ r.replication[0].note }}</p>
+  {% endif %}
+
+  {% if r.get('ablation') %}
+  <h2>消融表</h2>
+  {% for t in r.ablation %}
+    <h3>消融批次 #{{ t.batch_id }} · 主指标 {{ t.get('metric') or '—' }}（{{ '越高越好' if t.get('direction') != 'lower' else '越低越好' }}）</h3>
+    <table>
+      <thead><tr><th>变体</th><th>主指标（n / 均值 ± 标准差）</th><th>相对完整模型的 Δ</th><th>95% CI</th><th>成本 / 耗时 Δ</th><th>状态</th></tr></thead>
+      <tbody>
+      {% for row in (t.get('rows') or []) %}
+        {% set n = row.get('n') or 0 %}
+        <tr>
+          <td>{{ row.get('variant') }}</td>
+          <td>{% if n and n > 1 %}{{ row.get('mean') }} ± {{ row.get('std') }}（n={{ n }}）{% elif n %}{{ row.get('mean') }}（n=1）{% else %}—{% endif %}</td>
+          <td>{% if row.get('role') == 'base' %}0（基线）{% elif not t.get('has_base') %}无基线{% elif row.get('delta') is none %}—{% else %}{{ '%+.6g'|format(row.get('delta')) }}{% if row.get('within_noise') is not none %}（{{ '落在种子噪声内' if row.get('within_noise') else '超出种子噪声' }}）{% endif %}{% endif %}</td>
+          <td>{% if row.get('ci95') %}[{{ row.ci95[0] }}, {{ row.ci95[1] }}]{% else %}样本不足{% endif %}</td>
+          <td>{% set parts = [] %}{% if row.get('cost_delta') is not none %}{% set _ = parts.append('成本 %+.2f'|format(row.get('cost_delta'))) %}{% endif %}{% if row.get('duration_delta') is not none %}{% set _ = parts.append('耗时 %+.1fs'|format(row.get('duration_delta'))) %}{% endif %}{{ parts|join('；') or '—' }}</td>
+          <td>{{ row.get('status_label') or row.get('status') or '' }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <p class="faint">{{ t.get('note') }}</p>
+  {% endfor %}
+  {% endif %}
+
+  {% if r.get('error_analysis') %}
+  <h2>错误分析</h2>
+  {% for it in r.error_analysis %}
+    <h3>review #{{ it.id }} · 来源 run {{ '#' ~ it.run_id if it.get('run_id') else '—' }}</h3>
+    <p class="faint">{{ it.get('sampling_rule') }}</p>
+    {% set dist = (it.get('stats') or {}).get('tag_counts') or [] %}
+    {% if dist %}
+    <table><thead><tr><th>错误类型</th><th>条数</th></tr></thead><tbody>
+      {% for d in dist %}<tr><td>{{ d.tag }}</td><td>{{ d.n }}</td></tr>{% endfor %}
+    </tbody></table>
+    {% endif %}
+    <ul>
+    {% for ex in (it.get('examples') or []) %}
+      {% if ex.get('examples') %}
+      <li><b>{{ ex.tag }}（{{ ex.count }} 条）</b>：
+        {% for c in ex.examples[:3] %}sample={{ c.get('sample_id') or '—' }} label={{ c.get('label') or '—' }} prediction={{ c.get('prediction') or '—' }}{% if not loop.last %}；{% endif %}{% endfor %}
+      </li>
+      {% endif %}
+    {% endfor %}
+    </ul>
+    <p class="faint">错误分析为人工标注与统计，不调用 LLM 生成原因。</p>
+  {% endfor %}
+  {% endif %}
+
   <h2>六、结果核验</h2>
   {% set v = r.verification or {} %}
   <p>实测数据点 {{ (v.get('observed_claims') or [])|length }} 条；
@@ -189,6 +256,26 @@
 
   <h2>八、成本与用量</h2>
   <p>LLM 调用 {{ r.usage.get('calls',0) }} 次，总 token {{ r.usage.get('total_tokens',0) }}，成本 {{ r.usage.get('cost',0) }}。</p>
+  {% set en = r.get('energy') or {} %}
+  {% if en.get('runs') %}
+  <h3>算力与能耗</h3>
+  <p>GPU {{ en.get('gpu_hours', 0) }} GPU·小时；能耗
+    {% if (en.get('kwh') or 0) > 0 %}{{ en.kwh }} kWh（{{ en.get('primary_basis') or '—' }}，按采样积分）{% else %}—（无功耗采样）{% endif %}；成本 {{ en.get('cost', 0) }}。</p>
+  {% if en.get('carbon_kg') is not none %}
+  <p>碳排约 {{ en.carbon_kg }} kgCO₂e（按 {{ en.get('factor') }} kgCO₂e/kWh；因子来源与取值由用户负责）。</p>
+  {% else %}
+  <p>未配置电力排放因子，只显示 kWh（不替用户猜因子）。</p>
+  {% endif %}
+  <p class="faint">{{ en.get('boundary') }}；外部导入 run 标「无采样」，缺功耗字段显示「—」。</p>
+  <table><thead><tr><th>run</th><th>状态</th><th>GPU·小时</th><th>能耗</th><th>口径</th><th>成本</th></tr></thead><tbody>
+  {% for er in en.runs %}
+    <tr><td>#{{ er.run_id }}</td><td>{{ er.status or '—' }}</td><td>{{ er.gpu_hours }}</td>
+      <td>{% if er.available %}{{ er.kwh }} kWh{% else %}{{ '无采样' if er.source == 'imported' else '—' }}{% endif %}</td>
+      <td>{{ '估算' if er.estimated else ('实测' if er.measured else '—') }}</td>
+      <td>{{ '%.2f'|format(er.cost or 0) if er.billable else '未计价' }}</td></tr>
+  {% endfor %}
+  </tbody></table>
+  {% endif %}
 
   <h2>九、实验过程摘要（审计轨迹）</h2>
   <pre>{{ process }}</pre>

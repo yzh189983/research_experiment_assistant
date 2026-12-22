@@ -29,6 +29,13 @@
   --muted:#4D4D4D;
   --faint:#5C5C5C;
 
+  /* V4：圆角 / 阴影收敛（浅色页面：列表与表单一律 --radius-sm，弹层 --radius-lg） */
+  --radius-sm:2px;
+  --radius-md:6px;
+  --radius-lg:10px;
+  --shadow-1:0 2px 8px rgba(0,0,0,.08);
+  --shadow-2:0 12px 36px rgba(0,0,0,.16);
+
   /* 发丝线 */
   --rule:#E6E6E6;
   --border:#E6E6E6;
@@ -38,13 +45,24 @@
   --accent:#15803D;
   --accent-ink:#166534;
   --accent-soft:#E8FAEF;   /* 选中/悬浮底：白底上要看得见，又不能抢主按钮 */
-  --accent-bright:#22C55E;
+  --accent-bright:#22C55E;   /* 仅用于圆点、进度条、下划线、浅底等非文字面 */
   --accent-bright-ink:#16A34A;
+
+  /* V1：次要信息文字色，白底与 --surface-2 上均达到 WCAG AA（≥4.5:1） */
+  --text-meta:#5C5C5C;
+  --text-subtle:#6B7280;     /* 仅用于白底上的辅助文字（4.83:1） */
+  --text-dim:var(--text-meta); /* 兼容旧引用，统一走 meta 色 */
+  --link:var(--accent);
+  --badge-err:#B42318;       /* 白字 6.57:1 */
+  --weekend:#5C5C5C;
 
   --warn:#8A5300;   --warn-soft:#FAF2E0;
   --err:#9A2A1E;    --err-soft:#FBEDE9;
 
-  --serif:"Source Serif 4","Noto Serif CJK SC","Songti SC","STSong","Noto Serif SC",Georgia,"Times New Roman",serif;
+  /* V5：中文衬线回退覆盖 Windows / Linux；Georgia 只承担拉丁字形 */
+  --serif:"Source Serif 4","Noto Serif CJK SC","Noto Serif SC","Songti SC","STSong",
+          "Source Han Serif SC","Source Han Serif CN","SimSun","NSimSun","FangSong",
+          Georgia,"Times New Roman",serif;
   --sans:-apple-system,BlinkMacSystemFont,"Helvetica Neue","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
   --mono:"SF Mono",ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace;
 
@@ -102,7 +120,7 @@ h2{font-size:var(--fs-xl)}
 .brand{
   display:flex; align-items:center; gap:11px; align-self:center;
   font-family:var(--serif); font-size:16.5px; font-weight:600; letter-spacing:.01em;
-  color:var(--accent-bright);
+  color:var(--accent);
 }
 .brand-mark{
   width:9px; height:9px; border-radius:0; background:var(--accent-bright);
@@ -121,7 +139,7 @@ h2{font-size:var(--fs-xl)}
 }
 .nav-links a:hover{color:var(--ink)}
 /* 当前页：文字与下划线同时用亮绿并加粗，一眼能看出「我在哪」 */
-.nav-links a.on{color:var(--accent-bright); border-bottom-color:var(--accent-bright); font-weight:600}
+.nav-links a.on{color:var(--accent); border-bottom-color:var(--accent-bright); font-weight:600}
 
 /* 当前用户 / 退出 */
 .nav-user{display:flex; align-items:center; gap:12px; align-self:center}
@@ -180,10 +198,10 @@ h2{font-size:var(--fs-xl)}
 .btn:disabled{opacity:.42; cursor:not-allowed}
 .btn:focus-visible{outline:2px solid var(--accent); outline-offset:2px}
 /* 主操作按钮：全站统一亮绿底白字，是页面上唯一的高饱和面 */
-.btn.primary{background:var(--accent-bright); color:#fff; border-color:var(--accent-bright); font-weight:600}
-.btn.primary:hover{background:var(--accent-bright-ink); border-color:var(--accent-bright-ink)}
-.btn.accent{background:var(--accent-bright); color:#fff; border-color:var(--accent-bright); font-weight:600}
-.btn.accent:hover{background:var(--accent-bright-ink); border-color:var(--accent-bright-ink)}
+.btn.primary{background:var(--accent); color:#fff; border-color:var(--accent); font-weight:600}
+.btn.primary:hover{background:var(--accent-ink); border-color:var(--accent-ink)}
+.btn.accent{background:var(--accent); color:#fff; border-color:var(--accent); font-weight:600}
+.btn.accent:hover{background:var(--accent-ink); border-color:var(--accent-ink)}
 .btn.sm{height:26px; padding:0 9px; font-size:12px}
 .btn.ghost{border-color:transparent; background:transparent; color:var(--muted)}
 .btn.ghost:hover{background:var(--surface-2); color:var(--ink); border-color:transparent}
@@ -192,10 +210,10 @@ h2{font-size:var(--fs-xl)}
 .btn.quiet{color:var(--accent); border-color:#BFE6CE}
 .btn.quiet:hover{background:var(--accent-soft); border-color:#A5D9BB}
 /* 主操作按钮（新建 / 保存）：亮绿底白字 */
-.btn.bright{background:var(--accent-bright); color:#fff; border-color:var(--accent-bright);
+.btn.bright{background:var(--accent); color:#fff; border-color:var(--accent);
   font-weight:600}
-.btn.bright:hover{background:var(--accent-bright-ink); border-color:var(--accent-bright-ink)}
-.btn.bright:focus-visible{outline:1px solid var(--accent-bright-ink); outline-offset:1px}
+.btn.bright:hover{background:var(--accent-ink); border-color:var(--accent-ink)}
+.btn.bright:focus-visible{outline:2px solid var(--accent-ink); outline-offset:2px}
 
 .card{background:var(--paper); border:1px solid var(--rule); border-radius:var(--radius)}
 .card-pad{padding:22px}
@@ -304,7 +322,7 @@ input[type=text]:focus,input[type=password]:focus,input[type=number]:focus,
 textarea:focus,select:focus{
   border-color:var(--accent); box-shadow:0 0 0 3px rgba(34,197,94,.16);
 }
-input::placeholder,textarea::placeholder{color:#ADADAD}
+input::placeholder,textarea::placeholder{color:var(--text-meta); opacity:1}
 textarea{resize:vertical; line-height:1.75; font-size:13.5px}
 
 .grid2{display:grid; grid-template-columns:1fr 1fr; gap:0 16px}

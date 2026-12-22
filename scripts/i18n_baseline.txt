@@ -1,0 +1,2208 @@
+# I7 英文覆盖存量基线：已确认尚未补完的界面串（检查脚本的 whitelist）。
+# 新增中文若不在本文件里，check_i18n.py 会以退出码 1 报错。
+" target="_blank" rel="noopener">打开评分页
+${(EXP.ai_outputs || []).length} 条输出 · ${(EXP.ai_outputs || []).filter(x => x.tier === 'verified').length} 条实测支持 · ${(EXP.ai_outputs || []).filter(x => x.tier === 'unverified').length} 条待验证
+${(ms / 1000).toFixed(1)} 秒
+${({ novelty: '新颖', feasibility: '可行', data_ready: '数据', cost_level: '成本' })[k]}
+${EA.reviews.length} 个
+${EXP.criteria_locked ? '更新判据' : '保存并锁定'}
+${Number(ag.minutes || 0).toFixed(1)} 分
+${Number(d.kwh).toFixed(4).replace(/0+$/, '').replace(/\.$/, '')} kWh（${esc(d.primary_basis || '—')}，按采样积分）
+${S.files.length} 个文件 · 入口 ${S.curFile || (S.files[0] && S.files[0].path) || 'main.py'}
+${audits.length} 条记录
+${b.auto ? '自动' : '手工'}
+${b.total || 0} 个 run · ${batchStateText(b.started)}
+${bad ? '⚠ 这些 run 不可直接合并/比较' : '⚠ 可比性有保留'}
+${bad ? '⚠ 这些实验不可直接比较' : '⚠ 可比性有保留'}
+${badge(d.comparable, d.comparable ? '分布基本一致' : '条件已变化')} ${d.hash_same ? badge(true, '内容指纹相同') : ''}
+${badge(status)} ${esc(result.summary || '还没有回归结果')}
+${block('① 数据', d.sections.data, dataBody)} ${block('② 代码', d.sections.code, codeCount + codeBody)} ${block('③ 超参', d.sections.params, paramBody)}
+${c.run_count} 次运行 · ${c.experiment_count} 个实验 · 首现 ${fcTime(c.first_at)} · 最近 ${fcTime(c.last_at)}${c.exit_codes && c.exit_codes.length ? ' · exit ' + c.exit_codes.map(esc).join('/') : ''}
+${c.unpriced_runs} 次运行的主机还没设单价，金额未计入（去「服务器」页补）。
+${e.metric ? '指标 ' + esc(e.metric) + ' · 记录值 ' + esc(e.value == null ? '—' : e.value) : '无指标锚点'} ${run.git_sha ? ' · commit ' + esc(String(run.git_sha).slice(0, 8)) : ''}
+${esc('完整模型' + (vs.length ? ' / ' + vs.join(' / ') : ''))}
+${esc((d && d.note) || '没有识别出的检查点。')}
+${esc((d && d.note) || '还没有文件清单，先点「清单」生成。')}
+${esc((g.paths || []).join(' ⇄ '))}（${esc((g.splits || []).join('/'))}${g.sampled ? '，含采样' : ''}）
+${esc((r && r.reason) || '还不能合并')}
+${esc(ART_KIND_LABEL[a.kind] || '文件')}
+${esc(T('kn.loadFailed', '加载失败'))}：${esc(e.message)}
+${esc(T('kn.loading', '加载中…'))}
+${esc(T('kn.noFailures', '还没有带诊断的失败记录。'))}
+${esc(T('kn.noResults', '没有匹配的结论。'))}
+${esc(T('kn.searchFailed', '检索失败'))}：${esc(e.message)}
+${esc(T('kn.searching', '检索中…'))}
+${esc(T('kn.stale', '依据已失效'))}
+${esc(T('kn.staleTitle', '引用的 run 已不存在'))}：${(c.refs_missing || []).join(', ')}
+${esc(T('kn.willFix', '下次能修好'))}：
+${esc(budget.month || '')} 平台月度花费
+${esc(c.label || '未识别')}
+${esc(c.project_name || '个人工作区')}
+${esc(c.reason || '数据不足')}（n=${c.n_a || 0}/${c.n_b || 0}）
+${esc(c.title || '结论')}
+${esc(cc.summary || '未锁定判据')}
+${esc(curHash.slice(0, 10) || '无指纹')}
+${esc(d.fallback_from)} 还不存在，已显示用户主目录；也可以直接选下方「默认 ~/research-runs」。
+${esc(d.hint || 'run 数还不够，暂不能估功效')}
+${esc(d.license || '未知')}
+${esc(d.name)} ${esc(d.version || 'v1')}（${esc(String(d.hash || '').slice(0, 8) || '无指纹')}）
+${esc(d.patch || '无代码变更')}
+${esc(d.reason || '暂时无法归因')}
+${esc(d.reason || '样本不足，先多跑几组')}
+${esc(fmtTime(h.changed_at))} · ${esc(h.reason || '未说明原因')}
+${esc(it.error || '本月预算已用尽，等待恢复')}
+${esc(it.metric || '指标')}
+${esc(it.metric || '未设指标')} · ${dir} · ${esc(cond)} · 证据 ${it.n || 0} 次
+${esc(it.metric)} 末值
+${esc(it.metric)}：差值 ${Number(it.diff).toPrecision(4)}，种子噪声 ${Number(it.noise_std).toPrecision(3)}
+${esc(it.verdict === 'inconclusive' ? '不结论' : (it.verdict === 'better' ? '超出噪声·更好' : '超出噪声·更差'))}
+${esc(m.username || '系统')} · ${fmtTime(m.created_at)}${m.kind === 'kaka' ? ' · 播报' : ''}
+${esc(meta.context_usage.label)}（${meta.context_usage.source === 'api' ? '模型实际用量' : '本地估算'}）
+${esc(names[0])}：均值 ${Number(first.mean).toPrecision(5)} ± ${Number(first.std).toPrecision(3)} ${first.ci95 ?
+${esc(o.cancelText || '取消')}
+${esc(o.confirmText || '确认')}
+${esc(o.label || '内容')}
+${esc(o.summary || '（无摘要）')}
+${esc(o.title || '请确认')}
+${esc(o.title || '请输入')}
+${esc(obj.metric || '目标指标')} ${esc(dir)}
+${esc(p.host_name || '主机 #' + p.host_id)}${p.host_kind === 'local' ? '
+${esc(p.metric || '主指标')} ${p.direction === 'lower' ? '≤' : '≥'} ${p.target === null ? '—' : p.target} · 最多 ${p.max_rounds} 轮${p.budget_limit ? ' · 预算 ' + p.budget_limit : ''}
+${esc(p.text || '等待脚本输出 step 信息')}（来源：${esc(p.source || '阶段')}）
+${esc(p.username || '成员')} ${Number(p.cost || 0).toFixed(2)}
+${esc(r.source_name || '')} · ${esc(r.format || '')} · 共 ${r.total} 行；下表为前 ${Math.min(5, r.total)} 行样例
+${esc(rv.notice || 'AI 生成，需人工判断')}
+${esc(rv.source_name || '')} · 来源 run ${rv.run_id ? '#' + rv.run_id : '—'} · 共 ${rv.total} 行 / 错误 ${rv.wrong} 行
+${esc(s.ref)} · ${s.downloads} 次下载${s.version ?
+${esc(sg.metric || '')} ${ev.best !== undefined && ev.best !== null ? '实测 ' + ev.best : ''}${ev.cost ? ' · 花费 ' + ev.cost : ''}
+${esc(t('terminal.agentHigh', '高危'))}
+${esc(t('terminal.agentMedium', '中危'))}
+${esc(t.error || '校验未通过')}
+${esc(t.experiment_title || ('实验 #' + t.experiment_id))}
+${esc(t.name)}${t.has_content ? '（含方案/代码/判据）' : ''}
+${esc(v || '结论')}
+${esc(w.query)}${w.authors ? ' · 作者 ' + esc(w.authors) : ''}${w.year_from ? ' · ≥' + w.year_from : ''}
+${esc(w.username || ('用户 ' + w.user_id))}
+${esc(x.host_name || '服务器')} / ${esc(x.name || ('GPU ' + x.gpu_index))}
+${fmt.count(d.chars)} 字 · ${(file.size / 1024).toFixed(0)} KB
+${hypCounts.total} 条 · 支持 ${hypCounts.supported || 0} · 待判定 ${hypCounts.pending || 0}
+${ids.length} 条可见，按开始时间对半分（前 ${half} 条为基线）
+${it.alive ? '有效' : '已失效'}
+${it.expires_at ? gpuStamp(it.expires_at) : '不限'}
+${it.use === 'best' ? '取最优' : '取末值'}
+${items.length} 条 · 支持 ${counts.supported || 0} · 待判定 ${counts.pending || 0}
+${left ? left + ' 秒后过期' : '已过期'}
+${left} 秒后过期
+${lines} 行 · ${(new Blob([ta.value]).size / 1024).toFixed(1)} KB
+${m.experiment_id ? '实验覆盖' : '项目级'}
+${m.kind === 'kaka' ? '卡卡' : esc((m.username || '?').slice(0, 2))}
+${metricCount} 个指标 · 最多 ${runTotal} 次 run · ${x === 'wall' ? '按时间' : '按 step'}
+${ms / 1000} 秒
+${msg}（错误号 ${requestId.slice(0, 8)}）
+${ok ? '试跑通过' : '试跑失败'}${result.duration_sec ?
+${on ? '点击隐藏' : '点击显示'}，双击设为基线
+${opened ? '收起' : '看 run'}
+${plans.length} 个计划
+${r.available ? esc(String(r.kwh)) + ' kWh' : (r.source === 'imported' ? '无采样' : '—')}
+${r.billable ? '¥' + Number(r.cost || 0).toFixed(2) : '未计价'}
+${r.enabled === false ? '外部检索已关闭，可手动粘贴 BibTeX。' : '没找到匹配文献，换个关键词试试。'}
+${r.estimated ? '估算' : (r.measured ? '实测' : '—')}
+${r.info.has_gpu ? '· GPU ' + esc((r.info.gpu || '').split('\n')[0].slice(0, 24)) : '· 无 GPU'}
+${r.summary}。\n合并方法：固定效应，k=${r.k}，I²=${(Number(r.i2) * 100).toFixed(0)}%。\n
+${r.title}（¥${Number(r.cost_per_point).toFixed(2)}/点）
+${r.union}（仅 A ${r.only_left} · 仅 B ${r.only_right}）
+${rels.length} 个文件
+${rels[0].split('/')[0]}/ · ${rels.length} 个文件
+${rv.total} 行 / 错误
+${s.expires_at ? fmtTime(s.expires_at) : '永不'}
+${s.has_password ? '有' : '无'}${s.redact ? ' · 脱敏' : ''}
+${steps.length} 步 · ${batchStateText(b.started)}
+${t.bot ? '卡' : esc(t.name.slice(0, 1))}
+${t.direction === 'pull' ? '拉回本机' : '推到执行机'}
+${t.experiments || 0} 个实验 · ${t.runs || 0} 次运行 · 失败 ${t.failed || 0}
+${t.item_count} 题 · ${t.done_count}/${t.assignment_count} 已评
+${truncated ? '模型把输出预算花在思考上了，方案需要更精简' : '多半是方案里的指标 / 基线 / 实现细节不够具体'}
+${truncated ? '精简方案后重试' : '按这个报错补全方案'}
+${u.project_count} 个项目
+${u.role === 'admin' ? '管理员' : '成员'}
+${unverified.length} 个数字未在指标中找到来源，需人工确认：
+${vs.cls === 'err' ? '引用的 run 在复核后又跑过或数据改过；点「证据」看具体哪几条变了' : '结论卡的复核状态：只有「已复核」的证据才能写进正文'}
+${w.enabled ? '关闭' : '开启'}
+${w.interval === 'daily' ? '每天' : '每周'}
+' + c.metrics.map(m => `${esc(m.name)}=${m.last == null ? '—' : esc(String(m.last))}（${m.points}点）`).join('；') + '
+' + esc((m.sender_name || '') + ' 的本周进展') + '
+' + esc(it.username || ('用户 ' + it.peer)) + '
+' + esc(m.name || '显卡') + '
+' + esc(p.exp_name || '实验') + '
+' + esc(p.name || '未命名实验') + '
+' + esc(p.owner_name || '') + ' 最近 ' + (p.days || 7) + ' 天
+' + esc(p.project_name || '项目') + '
+' + esc(p.title || '结论卡') + '
+' + esc(t('terminal.fmBinaryHint', '这是一个二进制或未支持预览的文件格式，可下载后用本地应用打开。')) + '
+' + esc(t('terminal.fmBinaryTitle', '暂不支持预览此类型文件')) + '
+'); return; } if (!d.models || !d.models.length) { openModal('资源空档', '
+'); return; } var html = d.models.map(function (m) { var mem = Number(m.memory_mb) > 0 ? Math.round(Number(m.memory_mb) / 1024) + ' GB' : '显存未登记'; var slots = (m.free || []).map(function (w) { return '
+'); }).catch(function () { foot.textContent = ''; }); } function endorseCard(btn) { var cid = Number(btn.dataset.cid); var verdict = btn.dataset.endorse; var note = window.prompt(verdict === 'endorse' ? '写一句附议理由（至少 5 个字）' : '写一句你的异议（至少 5 个字）', ''); if (note === null) return; note = String(note).trim(); if (note.length
+'); }).catch(function (e) { toast(e.message || '回执加载失败', true); }); } function openBroadcast(kind, content, payload) { if (!state.friends || !state.friends.length) { toast('还没有好友，先去加一个', true); return; } var html = '
+'; // R4：把好友的技能标签汇成一行可点的筛选条 var pool = []; state.friends.forEach(function (f) { (f.skills || []).forEach(function (s) { if (pool.indexOf(s)
+'; html += items.map(function (p) { var active = state.mode === 'project' && Number(state.project) === Number(p.id); var preview = ''; if (p.preview) { var who = p.last_kind === 'kaka' ? '卡卡：' : (p.last_username ? p.last_username + '：' : ''); preview = esc(who + p.preview); } else { preview = '
+'; if (last && last.mine && !last.recalled) preview = '我: ' + preview; return '' + '
+'; openModal('分享实验', html); } function pickProject() { api('/api/projects').then(function (data) { var list = (data && (data.items || data.projects || data)) || []; if (!Array.isArray(list)) list = []; var manageable = list.filter(function (p) { return p.role === 'owner'; }); var html = manageable.length ? manageable.map(function (p) { return '
+'; } /* ---------- AI 用量细分（O7） ---------- */ function renderAi() { const a = state.data.ai || {}; const st = a.by_stage || []; const ag = a.agent || {}; const kk = a.kaka || {}; const maxTok = Math.max(1, ...st.map(x => x.tokens)); const stageBars = st.map(x => `
+'; } else if (m.kind === 'conclusion_card') { // R6：只有真的收到这张卡的人才有「附议 / 有异议」入口 var evi = (p.evidence || []).map(function (x) { return '
+'; } else if (m.kind === 'digest_card') { // R7：发送那刻的快照；之后改 run 状态不影响这张卡 box.innerHTML = '
+'; } else if (m.kind === 'review_invite') { var SCOPE_NAME = { criteria: '判据', stats: '统计', repro: '复现' }; box.innerHTML = '
+'; }).join(''); openModal('已读 ' + d.read + '/' + d.total, html || '
+'; }).join(''); openModal('资源空档 · 未来 48 小时', html + '
+).join(' · ') : '无指标数据'}
+).trim()); } }); /* ---- 56 RSI 自进化 ---- */ async function loadRsi() { try { const [cfg, props] = await Promise.all([ api(
+); if (!box) return; if (stat) stat.textContent = items.length ? `当前生效 ${items.length} 条：已注入卡卡提示词 / 技能参数，可随时停用回滚。` :
+); if (models.length <= 1) { // 只有一个模型时没有选择可言，清掉旧选择免得带到别的会话上 store.set(
+); if (stat) stat.textContent = items.length ? `共 ${items.length} 条提案（含历史）` :
++ r.name); // 就地更新按钮，避免重新请求整个搜索结果 const act = b.parentElement; act.innerHTML =
++ 新增提醒
++ 添加失败判据
++ 添加成功判据
++{{ reminders|length - 3 }} 条
+, () => grow(ta))); window.__growComposers = () => boxes.forEach(grow); window.__growComposers(); })(); /* ---------- 小图案的眼睛跟着鼠标转（卡卡 / SuperAgent 共用） ---------- 每个 [data-eye-track] 各自算「鼠标 - 头像中心」的单位向量，位移按头像尺寸缩放， rAF 节流；抽屉关着时头像在视口外，此时跳过，眼睛就停在最后的位置不乱瞟。 */ (function initEyeTrackers() { const avatars = Array.prototype.slice.call(document.querySelectorAll(
+, () => { loadAiTools(); loadAiToolAudit(); loadSkills(); loadRsi(); }); // ---------------- M10 数据与迁移 ---------------- function dataFmtBytes(n) { if (!n) return
+, body: {} }); if (r.error) toast(r.error, true); else if (r.count) toast(`生成 ${r.count} 条新提案${r.llm ?
+, e => { if (calm.matches) return; px = e.clientX; py = e.clientY; hasPointer = true; if (!frame) frame = requestAnimationFrame(paint); }, { passive: true }); })(); /* ---------- 可视化目录选择器（服务器上的父目录） ---------- * openFolderPicker({hostId, local, startPath, title, previewSuffix}) * 返回 Promise
+./rekit totp-reset 账号名
+/ 10 · 对方收到后可附议
+/* 卡卡皮肤尽早挂到 <html> 上，避免刷新时先闪一下经典皮肤 */ try{var _ks=localStorage.getItem('rekit-kaka-skin');if(_ks==='christmas'||_ks==='newyear')document.documentElement.setAttribute('data-kaka-skin',_ks);}catch(e){}
+/* 终端页要占满视口，覆盖全局的居中留白 */ .wrap{max-width:none !important; padding:0 !important; padding-bottom:0 !important} /* 右下角助手 dock / 底部好友助手把手会压住文件模式的预览与卡卡输入区，终端页用自带入口 */ .assist-dock{display:none !important} body.term-files-mode #pod{display:none !important}
+/docs/使用指南.html
+/ratings.csv" target="_blank" rel="noopener">导出评分 CSV
+0 表示长期
+0（基线）无基线—{{ '%+.6g'|format(row.get('delta')) }}（{{ '落在种子噪声内' if row.get('within_noise') else '超出种子噪声' }}）
+1. 选一位好友
+1024 * 1024) return (n / 1024).toFixed(1) + ' KB'; return (n / 1024 / 1024).toFixed(1) + ' MB'; } function renderFile(m) { var p = m.payload || {}; var a = document.createElement('a'); a.className = 'fz-file'; a.href = '/api/dm/attachment/' + m.id; a.setAttribute('download', p.name || 'file'); a.title = '点击下载 ' + (p.name || '文件'); a.innerHTML = '
+14 天
+1e-9) { max += 1; min -= 1; } const span = max - min; const x = i => pad.l + (i / (pts.length - 1)) * (W - pad.l - pad.r); const y = v => pad.t + (1 - (v - min) / span) * (H - pad.t - pad.b); // 网格（发丝线，别抢曲线） ctx.strokeStyle = '#E9E7DE'; ctx.lineWidth = 1; for (let i = 0; i
+1e-9) { ymax += 1; ymin -= 1; } const yspan = ymax - ymin; const px = v => pad.l + ((v - xmin) / (xmax - xmin)) * (W - pad.l - pad.r); const py = v => pad.t + (1 - (v - ymin) / yspan) * (H - pad.t - pad.b); // 网格 + Y 轴刻度 ctx.strokeStyle = '#E9E7DE'; ctx.lineWidth = 1; ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, monospace'; ctx.fillStyle = '#9A9585'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; for (let i = 0; i
+2. 让对方看什么
+3. 想请对方判断什么（一句话，可空）
+30 * 86400) return ['闲置', 'idle']; return ['长期闲置', 'idle']; } function utilCell(s) { if (!s.gpu) return '
+30 天
+3600) return Math.floor(diff / 60) + ' 分钟前'; if (diff
+6-128 位
+60) return '刚刚'; if (diff
+7 天
+86400) return Math.floor(diff / 3600) + ' 小时前'; if (diff
+86400) return Math.floor(diff / 3600) + ' 小时前'; var d = new Date(t * 1000); return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + d.getHours() + ':' + ('0' + d.getMinutes()).slice(-2); } function loadNotify() { if (!body || typeof api !== 'function') return; body.innerHTML = '
+86400) return ['今日活跃', 'ok']; if (age
+95% 区间
+; return; } // T13：标题固定，提案按 id 复用节点，批准/回滚后只有涉及的那条重渲染 let head = box.querySelector(
+; } finally { btnAiTool.disabled = false; } }; /* ---- 55 卡卡技能市场 ---- */ async function loadSkills() { const box = document.getElementById(
+; } sync(); }).catch(() => { picks().forEach(sel => show(sel, false)); }); // 发送消息时读：选中的模型名，没选就返回空（后端回落到主模型） window.__chatModel = () => current ||
+; } } /* ---- ClawHub 官方技能市场：搜索 / 导入 ---- */ async function hubFetch(q, sort) { const box = document.getElementById(
+; } }, set(v) { try { if (v) localStorage.setItem(KEY, v); else localStorage.removeItem(KEY); } catch (e) { /* 隐私模式忽略 */ } }, }; let models = []; // 先用上次的选择：接口还没回来就发消息时也能带上，不用等下拉渲染 let current = store.get(); const show = (el, on) => { const bar = el.closest ? el.closest(
+; } }; // AI 评测与工具沙箱 const btnAiEval = document.getElementById(
+; } }; // 个人订阅（运行事件） const btnSubSave = document.getElementById(
+; })(); /* ---------- composer 自动高度：随内容长高，最多约 5 行 ---------- textarea 高度不会自己缩回（发送后 value 被清空也不触发 input 事件）， 所以暴露 __growComposers()，发送清空后手动调一次。 */ (function initComposers() { const MAX = 132; // data-no-grow：抽屉里的主提问框由 CSS 撑满剩余高度，不参与「最多 5 行」的自动高度 const boxes = Array.prototype.slice.call( document.querySelectorAll(
+= 2 ? 'checked' : ''}> A 组
+= 2 ? 'checked' : ''}> B 组
+> · 7 天有效
+>${(u.models || []).length > 1 ? `共 ${u.models.length} 个模型` : `${num(u.llm_calls)} 次调用`}
+>${BOOT.task.status === 'closed' ? '任务已关闭，不能提交' : ''}
+>${a.status === 'done' ? '已评' : '待评'}
+>${budget.over ? '超预算' : '接近预算'}
+>${esc( (Number(u.llm_cost || 0) + Number(u.gpu_cost || 0)) > 0 ? money(Number(u.llm_cost || 0) + Number(u.gpu_cost || 0)) : '未计费')}
+>${esc(l.username)} · 看过 ${num(l.views)} 次
+>${esc(payload || '（这题没有正文，请按实验上下文评分）')}
+>${esc(relTime(r.heartbeat_at || r.started_at))}没心跳
+>${esc(u.email || '未填邮箱')}
+>${m.experiment_id ? '实验 #' + m.experiment_id + ' 覆盖' : '项目级'}
+>${num(m.calls)} 次 · ${compact(m.tokens)} tok · ${money(m.cost)} · ${num(m.users)} 人
+>${num(r.fixed)} 次后续跑通
+>${num(u.runs_running)} 运行中
+>${progress}${BOOT.task.blind ? ' · 盲评：不显示 run / 臂信息' : ''}
+>${u.activate_hours == null ? '未激活' : `激活 ${Number(u.activate_hours).toFixed(1)}h`}
+>${u.streak ? `连续 ${num(u.streak)} 天` : '今天没动作'}
+>' + (it.recalled ? '已撤回' : (it.read_at ? '已读 · ' + fmtTime(it.read_at) : '未读')) + '
+>' + (open ? t('terminal.hideProcs', '收起进程') : t('terminal.showProcs', '占用进程')) + '
+>' + (trashMode ? '垃圾箱是空的。会话移到垃圾箱后可以在这里恢复或彻底删除。' : '最近一周还没有会话。上面直接问一句，SuperAgent 会自动建会话。') + '
+>' + Number(d.endorse || 0) + ' 位同行附议 · ' + Number(d.dispute || 0) + ' 位有异议' + (mine ? ' · ' + mine : '') + '
+>' + esc(e.message || '群聊加载失败') + '
+>' + esc(p.name || '文件') + '
+>' + esc(t('terminal.fmZoomFit', '适应宽度')) + '
+>' + esc(t('terminal.fmZoomFitShort', '适应')) + '
+>' + fmtSize(p.size) + ' · 点击下载
+>' + l.days + ' 天 · 浏览 ' + (l.views || 0) + ' 次
+>' + mem + ' · ' + (m.borrowable ? '可借' : '维护中') + '
+>' + t('terminal.gpuFree', '空闲：无计算进程') + '
+>' + t('terminal.loading', '加载中…') + '
+>' + t('terminal.noGpu', '未检测到 GPU') + '
+>' + t('terminal.util', '利用率') + ' ' + Math.round(g.util || 0) + '% · ' + t('terminal.vram', '显存') + ' ' + Math.round(g.mem_used) + '/' + Math.round(g.mem_total) + ' MB' + (g.temp ? ' · ' + Math.round(g.temp) + '°C' : '') + '
+>+${num(u.shared_projects)} 协作
+>LLM ${money(budget.llm_cost)} · GPU ${money(budget.gpu_cost)} · 合计 ${money(budget.cost)} / 阈值 ${money(budget.limit)}
+>上次登录 ${esc(relTime(u.last_login))}
+>不选（清空）= 使用你已启用的全部技能
+>个人项目
+>以上均为可核验来源；AI 推断会单独标注，不等同实测。
+>会话管理
+>你分到 ${total} 题，已完成 ${done} 题。
+>你是任务创建者，不能评自己的题。把下面的链接发给评者：
+>依据已过期
+>僵尸
+>全选
+>共同好友 ' + Number(s.mutual || 0) + ' 人
+>删除
+>加入项目后，每个项目的讨论都会出现在这里
+>加好友
+>加载中…
+>加载会话…
+>加载依据…
+>加载共享设置失败：' + esc(e.message) + '
+>加载失败，请稍后重试
+>加载技能…
+>加载表态…
+>占总调用 ${share}% · 最近 ${esc(relTime(m.last_at))}
+>卡卡这次看到了什么
+>去看看
+>反例：' + esc(p.counterexamples) + '
+>发给 ' + esc(displayName(findFriend(state.peer) || {})) + '
+>发给多位…
+>发送后即为此版快照，不随 run 变化
+>发送时的快照 · 非实时
+>只显示卡型号、显存与空闲时段；不含主机、路径与正在跑的实验。
+>可能认识
+>在上面搜索用户名，或看看下面的「可能认识」
+>在上面的搜索框输入完整或前缀用户名
+>复制
+>复核
+>好友（' + state.friends.length + '）
+>完成
+>实验
+>对方还没有登记 GPU 资源
+>展开明细
+>已失效 ' + dead + ' 个
+>已等 ${esc(relTime(r.created_at))}
+>已选 0 / 10 · 每人收到一条独立消息
+>已选会话
+>彻底删除
+>恢复
+>成员在项目页「讨论」里发言、卡卡播报进展，都会出现在这里
+>打个招呼，把最近的实验发过去看看
+>找 TA 帮忙
+>找人
+>拒绝
+>按用途（stage）花掉的 token
+>排队
+>接受
+>提交并下一题
+>撤销
+>改密码
+>数据截至 ' + fmtTime(p.snapshot_at) + '
+>数据截至 ' + fmtTime(p.snapshot_at) + ' · 非实时
+>新的朋友' + (state.pending.length ? '（' + state.pending.length + '）' : '') + '
+>日历
+>暂无通知
+>有异议
+>有效期至 ' + fmtDay(l.expires_at) + '
+>未来 48 小时没有成段（≥2 小时）的空档
+>未运行
+>本区间没有失败记录。
+>本区间没有审计记录。
+>本机
+>查看 #${esc(p.run)} →
+>模型 × 用途
+>次运行
+>没有「无密码且无过期」的分享链接。
+>没有你有权管理的项目
+>没有待处理的申请
+>没有待评的题了。提交后不可修改；有疑问请联系任务创建者。
+>没有找到，试试完整用户名
+>没有改密记录。
+>没有符合条件的记录
+>没有记录
+>没有超过 90 天没登录的账号。
+>清空
+>点「好友」找一个开始聊
+>移到垃圾箱
+>空闲：' + (slots || '—') + '
+>管理员
+>结论
+>角色：' + esc(p.role || 'viewer') + ' · 72 小时内有效
+>评者 ${stats.rater_count || 0} 人 · 完成 ${stats.completed || 0}/${stats.expected || 0} 题次 · ICC(2,1) ${stats.icc == null ? '—' : Number(stats.icc).toFixed(3)}
+>该地址没有返回可用模型
+>请你看一眼' + esc(SCOPE_NAME[p.scope] || '') + '是否站得住' + (p.ask ? ' · ' + esc(p.ask) : '') + '
+>请求加你为好友
+>调用
+>近 7 天失败 ${num(r.failed)} 次
+>返回全局
+>返回实验
+>还没有 AI 调用记录。
+>还没有会话
+>还没有分派评者
+>还没有启用的技能，去「设置 → 卡卡技能」添加。
+>还没有好友
+>还没有实验
+>还没有聊过
+>还没有讨论
+>还没有运行
+>还没有链接。分享给不用本应用的人时用这个。
+>还没有项目群
+>这个项目群还没有讨论
+>这周没有可汇总的数据
+>这段时间没有可分享的计划
+>进展
+>连续失败
+>适用条件：' + esc(p.conditions) + '
+>通知加载失败
+>邀请
+>附议
+>项
+>项目群（' + state.projects.length + '）
+>项目还没有登记指标；未登记时行为与升级前一致。
+? `已批准并生效${r && r.applied_count ? `（当前生效 ${r.applied_count} 条）` :
+A = #${A.join(', #')} · B = #${B.join(', #')} · Holm 校正。这里只做速看，不写入报告；要落库请用下面的「组间统计对比」。
+A 内重复：${esc((g.paths || []).join(' = '))}
+A 更好
+A 组和 B 组都至少要选 1 个实验
+A/B 两臂
+AI 会读取这次失败的日志与诊断，修改实验代码
+AI 修复代码
+AI 修复并重跑
+AI 修复需要先配置大模型：去「设置 → 模型」填 API Key 后刷新本页。
+AI 助手
+AI 推断
+AI 正在定位并改写代码…
+AI 正在按报错修复代码…
+AI 自审 · 模拟同行评审
+AI 输出加载失败。收起再展开面板可重试。
+AI 输出按需加载，展开本面板后显示。
+Agent 任务 · ${num(ag.done)} 完成
+Audit · 仅管理员可见
+B 更好
+CPU ${esc(p.cpu)} · 内存 ${esc(p.mem)}
+CSV（长表 / 宽表）
+Calendar · 实验日历
+Conda 环境
+ELK 可视化
+ETA 校准（${r.month}）：${r.available} 次可评估，误差中位数 ${(r.median_abs_error * 100).toFixed(0)}%，p90 ${(r.p90_abs_error * 100).toFixed(0)}%；只作排期参考
+ETA 校准（${r.month}）：还没有足够的预计 vs 实际记录
+ETA 校准：加载中…
+GPU ${num(d.gpu_hours)} GPU·小时 · 能耗 ${kwhTxt} · 成本 ${d.cost ? '¥' + Number(d.cost).toFixed(2) : '未计价'}
+GPU {{ en.get('gpu_hours', 0) }} GPU·小时；能耗 {{ en.kwh }} kWh（{{ en.get('primary_basis') or '—' }}，按采样积分）—（无功耗采样）；成本 {{ en.get('cost', 0) }}。
+GPU 名称
+GPU 备注
+GPU 实时
+GPU 所在主机
+GPU 显存需求（GB，0=不要求）
+GPU 概览
+GPU·小时 · 花费
+Git 快照谱系
+Grafana 面板、Node 前端
+Human evaluation · 人工评估
+JSON 清单
+Kaka 会话 · ${num(kk.msgs)} 条消息
+LLM 调用 {{ r.usage.get('calls',0) }} 次，总 token {{ r.usage.get('total_tokens',0) }}，成本 {{ r.usage.get('cost',0) }}。
+No. {{ '%03d' % e.id }} · {{ e.run_count }} 次运行 · {{ e.tags }} · 已归档
+Notifications · 通知中心
+Operations · 仅管理员可见
+PID ${esc(p.pid)}${p.ppid ? ' · 父进程 ' + esc(p.ppid) : ''}
+Run #${rid} 代码差异
+Run #${rid} 差异归因
+Runs · 运行记录
+SSH ps 扫描 · 每 ${pollLabel(HOST_POLL.process)}
+Search · 全局搜索
+Security · 账号安全
+Spark 作业监控
+TensorBoard（需安装 tensorboard）
+WEEK) return ['本周活跃', 'ok']; if (age
+[api] 未处理的请求错误
+[audit] 上报失败
+[metrics] 加载失败
+[{"name": "w/o 特征标准化", "params": {"USE_STANDARDIZE": false}}, {"name": "w/o 类别加权", "params": {"USE_CLASS_WEIGHT": false}}]
+[{{ row.ci95[0] }}, {{ row.ci95[1] }}]样本不足
+[{{ st.ci95[0] }}, {{ st.ci95[1] }}]样本不足，不给区间
+]'); return meta && meta.content ? { 'X-CSRF-Token': meta.content } : {}; } async function sendFile(file) { if (!file) return; if (!state.peer) { toast('先选一个好友', true); return; } if (!file.size) { toast('这个文件是空的', true); return; } if (file.size > MAX_UPLOAD) { toast('文件太大（上限 10 MB）', true); return; } // 先放一个「上传中」占位，失败时移除 var ph = document.createElement('div'); ph.className = 'fz-msg mine fz-uploading'; ph.innerHTML = '
+`).join(''); const progress = `第 ${idx + 1} / ${queue.length} 题`; shell(finishedSummary() + `
+`).join(''); } /* ---------- 安全概览（O6） ---------- */ function renderSecurity() { const s = state.data.security || {}; const acts = s.actions || []; $('#ad-sec-eyebrow').textContent = `本区间 ${num(s.events)} 条审计`; const maxN = Math.max(1, ...acts.map(a => a.n)); $('#ad-sec-actions').innerHTML = acts.length ? acts.map(a => `
+`; } /* ---------- 成员表 ---------- */ function filtered() { const q = state.q.trim().toLowerCase(); const now = Date.now() / 1000; return (state.data.users || []).filter(u => { if (state.role && u.role !== state.role) return false; if (state.activeOnly && (now - (u.last_active || 0)) > WEEK) return false; if (state.sleeping && (now - (u.last_active || 0))
+`; } // 极简 canvas 折线图 function drawLine(canvas, pts, opts = {}) { const dpr = window.devicePixelRatio || 1; const W = canvas.clientWidth, H = opts.height || 72; canvas.width = W * dpr; canvas.height = H * dpr; canvas.style.height = H + 'px'; const ctx = canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H); if (!pts || pts.length
+`; }; // O10：成本构成堆叠条（LLM / GPU 两段），比两个并排数字更容易看出谁是大头 const split = (() => { const tot = Number(c.total || 0); if (tot
+baseline 已上传 ${d.count} 个文件${skipped ?
+baseline 已上传（${ud.count} 个文件），生成方案时会以它为起点
+best.dx)) best = { dx, p, s, cx: px(p.x), cy: py(p.y) }; })); if (!best || !tip) { hide(); canvas.style.cursor = 'default'; return; } canvas.style.cursor = 'crosshair'; const p = best.p; const label = best.s.label || opts.metricName || '值'; const link = p.run && opts.eid ? `
+data-fm-download>' + esc(t('terminal.fmDownload', '下载')) + '
+data-i18n-raw>${esc(name || '项目')}
+disabled title="先到设置里配置大模型"
+disabled>发送给选中的人
+flask run 默认端口
+hidden>没有匹配的好友
+items.length; i++) { if (items[i] && String(items[i].type || '').indexOf('image/') === 0) { ev.preventDefault(); sendFile(items[i]); return; } } }); // 拖文件到聊天区发送 var zone = document.querySelector('.fz-main') || $('fz-stream'); var depth = 0; if (zone) { zone.addEventListener('dragenter', function (ev) { if (!ev.dataTransfer || !ev.dataTransfer.types || ev.dataTransfer.types.indexOf('Files')
+meta,跨实验合并
+p 值为近似计算，小样本请谨慎解读；结果已写入最新运行报告。
+p(校正)
+read · 只读
+review #{{ it.id }} · 来源 run {{ '#' ~ it.run_id if it.get('run_id') else '—' }}
+run #${e.run_id} 在复核之后又跑过一次
+run #${esc(run.id)} · 正在试跑：只验证能启动、第一个 batch 能过，不验证效果。
+run #${run.id} · ${run.git_sha ? 'sha=' + esc(String(run.git_sha).slice(0, 8)) : '无代码快照'}
+run #${run.id} · 开始于 ${fmtTime(run.started_at)}${sha}
+run #{{ x.run_id }} 失败待诊断
+run #{{ x.run_id }} 待总结
+run ${rv.run_id ? '#' + rv.run_id : '—'} · ${esc((rv.filter || {}).mode || 'wrong')} 筛选
+run 之间不可比
+run 结束后自动登记远端输出目录里的模型 / 图表 / 数据
+run、日志与指标
+seed 策略
+token / 花费
+token 为累计口径，花费为当前区间
+trial 数
+trial 数需在 1～24 之间
+uvicorn、vLLM 的 OpenAI 兼容接口在 /v1
+write · 读写
+{{ '%.2f'|format(er.cost or 0) if er.billable else '未计价' }}
+{{ '%.2f'|format(h.gpu_price_per_hour or 0) }} 元/卡·时
+{{ '← 返回当前项目' if show_archived else '显示归档项目' }}
+{{ '估算' if er.estimated else ('实测' if er.measured else '—') }}
+{{ '取消归档' if project.archived else '归档项目' }}
+{{ '可以直接比较' if cmp.comparable else '不可直接比较' }}
+{{ '已就绪' if p.configured else ('已启用未填全' if p.enabled else '未启用') }}
+{{ '已开启' if totp_on else '未开启' }}
+{{ '已生成' if info.has_token else '未生成' }}
+{{ '已锁定' if r.criteria_locked else '未锁定' }}
+{{ '最近一次 ' ~ ai_eval_runs[0].passed|string ~ '/' ~ ai_eval_runs[0].total|string ~ ' 通过' if ai_eval_runs else '内置 golden cases，运行后生成回归报告' }}
+{{ '未记录' if c.unchecked else ('一致' if c.ok else ('不可比' if c.severity == 'block' else ('注意' if c.severity == 'warn' else '不同'))) }}
+{{ '本地 SQLite' if storage_cfg.backend in ('', 'sqlite') else (storage_cfg.backend ~ ' · ' ~ storage_cfg.host ~ '/' ~ storage_cfg.database) }}
+{{ '环境自检' if is_local else '测试连接' }}
+{{ '留空则保持原 Token' if gh_configs else 'github_pat_...' }}
+{{ '管理员' if u.role=='admin' else '成员' }}
+{{ (ai_eval_runs[0].passed|string ~ '/' ~ ai_eval_runs[0].total|string) if ai_eval_runs else '未运行' }}
+{{ (boot.exp_title if boot else '复核') }} · 同行复核 page-review
+{{ (mail_cfg.host ~ ':' ~ mail_cfg.port) if mail_cfg.host else '未配置（找回密码不可用）' }}
+{{ ai_tool_audit_count }} 次调用
+{{ api_key_masked or '填写你的 API Key' }}
+{{ cloud_docs|selectattr('configured')|list|length }}/4 已就绪
+{{ cmp.experiments|length }} 个实验 · {{ cmp.metric_names|length }} 个可比指标 · 每个实验取「已结束 run 的最后一次指标值」算均值 / 中位数 / 标准差，曲线取最新一次已结束 run
+{{ code }} · {{ title }} · 科研实验助手
+{{ comments | length }} 条
+{{ data.title }} · 组会汇报
+{{ data.title }} 组会汇报
+{{ e.project_name or '个人项目' }} · {{ e.run_count }} 次运行 · No. {{ '%03d' % e.id }}
+{{ en.get('boundary') }}；外部导入 run 标「无采样」，缺功耗字段显示「—」。
+{{ er.kwh }} kWh{{ '无采样' if er.source == 'imported' else '—' }}
+{{ ex.tag }}（{{ ex.count }} 条）
+{{ exp.title }} · 只读观察
+{{ exp.title }} · 科研实验助手 {{ super() }}
+{{ h.changed_at|timestamp }}：{{ h.get('reason') or '未说明原因' }}
+{{ h.username }}@{{ h.host }}:{{ h.port }} · {{ '密钥' if h.auth_type=='key' else '密码' }}登录
+{{ host.name }} · 终端
+{{ j.username or ('用户 ' ~ j.user_id) }} 申请加入（{{ j.role }}）
+{{ m.get('name') }}（{{ '越高越好' if m.get('higher_better') else '越低越好' }}）{{ m.get('desc','') }}{{ m }}
+{{ mail_password_masked or '填写 SMTP 密码' }}
+{{ n.ts|timestamp }} · 未读
+{{ profile.bio or '还没有写个人简介。' }}
+{{ profile.education or '未填写教育经历' }}
+{{ profile.email or '未填写邮箱' }}
+{{ profile.experience or '未填写工作经历' }}
+{{ project.description or '暂无说明' }}
+{{ project.description or '还没有填写项目说明。' }}
+{{ project.name }} · 项目管理 · 科研实验助手
+{{ project.name }} · 项目观察 · 科研实验助手
+{{ r.days_left }} 天后彻底删除
+{{ r.exp_title or ('实验 #' ~ r.experiment_id) }}
+{{ r.name[:18] }} · {{ '每天' if r.frequency == 'daily' else ('每周' if r.frequency == 'weekly' else '仅一次') }} {{ r.time }}
+{{ r.run_count }} 个 run
+{{ r.scores|selectattr('passed')|list|length }} 项通过 · {{ r.scores|rejectattr('passed')|list|length }} 项失败
+{{ r.title }} · 实验报告
+{{ reminders|selectattr('enabled')|list|length }} 条开启
+{{ s.get('verdict','—') }} · 状态 {{ r.status or '—' }} · 生成于 {{ r.created_at|timestamp }}
+{{ s.ip or '未知地址' }}
+{{ s.ua or '未知浏览器' }}
+{{ storage_password_masked or '填写数据库密码' }}
+{{ task.title }} · 人工评估
+{{ total }} 条
+{{ u.username }}（管理员）
+{{ username }} 的账号已开启两步验证，请输入认证器 App 上的 6 位动态码。
+{{ view.owner.username }} 的日历
+{{ view.owner.username }} 的日历链接已失效 · 科研实验助手
+{{ view.start }} → {{ view.end }} · 共 {{ view.days }} 天 · 只读快照
+{{ w.username or ('用户 ' ~ w.user_id) }}
+{{ x.project_name or '' }} · {{ x.status }} {{ (x.description or '')[:80] }} {{ x.exp_title or '' }} {{ x.exp_title or '' }} · {{ x.status }} {{ x.host }} · 本机 {{ x.project_name or '' }} · {{ x.version }} · {{ (x.paper or '')[:80] }} {{ x.project_name or '' }} · {{ (x.pitch or '')[:80] }} {{ (x.authors or '')[:60] }} · {{ x.venue }} {{ x.year }}
+{{ {'A': 'A 更好', 'B': 'B 更好', 'tie': '持平'}.get((t.get('win_rate') or {}).get('winner'), '—') }}
+}); el.textContent = `✓ ${r.passed}/${r.total} 通过，已保存回归记录`; el.style.color = r.passed === r.total ?
+}> 启用
+· ${esc(r.interpretation)}效应 · I²=${(Number(r.i2) * 100).toFixed(0)}% · 固定效应 · k=${r.k}
+· ${t.clusters || 0} 类 / ${t.runs || 0} 个失败 run${t.ignored ?
+· 任务 #{{ task.id }}
+· 分类
+· 判据 ${t.criteria_hit || 0}/${t.criteria_total || 0} · 花费 ¥${Number(t.cost || 0).toFixed(2)}
+· 复用
+· 已补齐断线期间的 ${n} 条事件
+· 已逾期 ${overdue.length} 条
+· 最优 trial #${b.best_trial_id}
+· 最多 {{ invite.max_uses }} 次
+· 月上限
+· 服务器目录 ${codeLoc}
+· 没有失败记录
+· 生效 ${(cfg.applied || []).length}`; renderRsiProposals(props.items || []); renderRsiApplied(cfg.applied || []); } catch (e) { toast(e.message, true); } } function bindRsiDecide(box) { box.querySelectorAll(
+· 目前只跑本机
+· 磁盘剩余 ${dataFmtBytes(d.disk.free)}
+· 第 ${it.position} 位
+· 还没有足够进度数据
+· 预扣中
+· 预计 ${fmtClock(eta.finish_at_p50)}–${fmtClock(eta.finish_at_p90)} 完成
+· 预计花费 ¥${Number(eta.cost_p50 || 0).toFixed(1)}–${Number(eta.cost_p90 || 0).toFixed(1)}
+· 预计还需 ${fmtDur(eta.remaining_p50_sec)}–${fmtDur(eta.remaining_p90_sec)}
+ρ（秩相关）
+— 选一次已结束的 run —
+… 重复 ×${dup + 1}
+← 上一页
+← 好友
+← 运营看板
+↑ 上一级
+→ 实验 #${it.promoted_experiment_id}
+① 消融与基线合并成一条配置循环能跑完的 2-3 个变体，其余降级为「可选/说明」；
+① 至少 2 个能程序化计算、并逐行上报的指标（给英文名和计算方式）；
+② baseline 与消融具体怎么做（不是只写名字）；
+② 去掉图表、报告、多文件拆分这类非必要产出，只保留单脚本能算的核心指标；
+③ 指标控制在 5 个以内，每个都写清楚一行代码怎么算出来。
+③ 能直接写成代码的实现步骤（用什么框架、数据怎么加载、训练/评估多少轮、每步产出什么数字）。
+⚠ 已超出预算，注意控制开销
+⚠ 数据版本不一致，指标不能直接比
+✓ ${esc(r.info.os || '已连通')}
+✓ 可用：
+✓ 已保存
+✓ 测试邮件已发送到
+✓ 结论中的数字均已回查指标，未发现无来源数值
+✓ 连接正常
+✓ 连接正常${os ? ' · ' + esc(os) : ''}
+。仅供参考，不构成取舍依据。
+。搬家时整根打包，账号、配置、实验记录、产物与密钥都在包里。
+「改密码」会立即重置对方登录密码，操作记审计
+」以确认
+」有未保存的修改
+」的连接配置。
+」，这一步不可恢复。
+一句话 pitch
+一句话 pitch（可选）
+一次提交多组参数，串行跑完自动汇总对比
+一次结果不算数：同配置换 seed 重复 N 次，给出 n 与离散度
+上一处
+上一月
+上一次生成代码失败了。请按那次报错补全方案，重点补三件事：
+上一次生成代码时模型输出被截断了（不是方案不够详细，而是方案太大写不完）。
+上一页
+上下文摘要
+上传 baseline 代码（.py/.ipynb/整个项目 zip），生成方案时以它为改造起点
+上传 baseline 代码，重新生成方案与代码时会以它为改造起点
+上传 baseline…
+上传后生成方案与代码时以它为改造起点（不是在它之外另写一套）。
+上传失败 ${res.status}
+上次复核（${esc(prevAt)}）之后变了：
+上次生成代码失败
+上次用的数据集已不在项目里，勾选项可能不完整
+上面全部 + 代码快照与复现包下载
+上面全部 + 所有 run 的指标序列
+下一处
+下一月
+下一步
+下一页
+下一页 →
+下次运行
+下次运行会放在
+下载 setup.sh
+下载 zip 后可在 Overleaf 用 New Project → Upload Project 直接编译（pdfLaTeX / XeLaTeX 均可）
+下载复现包（zip）
+下载：' + c.downloads.map(d =>
+不会删除目标端的多余文件，但同名文件会被覆盖。
+不叠加
+不可比
+不宜直接比较
+不支持
+不是合法 JSON
+不显著
+不校正
+不确定
+不绑定
+不通过
+不限（配合起止日期）
+与上次复核相比
+与上次复核（${esc(prevAt)}）相比，依据没有变化。
+与对照 run #
+两步验证
+两步验证 · 科研实验助手
+两步验证、登录设备与 API token 权限集中在这里管理。修改立即生效，不需要重启服务。
+两臂胜率
+两臂胜率：
+严格模式（跨 split 重复阻塞启动）
+个 run（A/B 合计 ${d.total_runs} 个）
+个 run，80% 功效能检出的最小均值差约
+个人主页 · 科研实验助手
+个实验
+个实验卡在待确认的检查点
+个实验，选择下一步：
+个指标点。
+个新好友申请
+个运行中的实验会以该成员身份继续跑
+个），无法恢复。
+中
+主指标 ${esc(t.metric || '—')}（${t.direction === 'lower' ? '越低越好' : '越高越好'}）· ${esc(t.has_base ? '基线 = 完整模型' : '无基线，不计算 Δ')}
+主指标，如 val/acc
+主机
+主机：
+主模型：可从下方勾选的模型里选，也可直接填（含微调模型名、本地模型标签）
+主要模型
+主要问题
+主观结果的多评者盲评与一致性
+云文档导出
+云文档配置已保存
+产物
+产物加载失败：${esc(e.message)}
+人 · 完成
+人员目录暂时取不到：
+人工评估…
+人工评估与盲评
+仅适用于已纳入的 ${r.k} 个实验；指标 ${r.metric}
+仅静态检查 · 有阻塞
+仅静态检查 · 未见阻塞
+仅静态检查，未实际启动：语法、入口与（可选的）依赖 / 数据路径。 它不能证明第一个 batch 能跑通。
+今天
+介绍 · 科研实验助手 home-page
+仍然离开
+仍然移除
+仍要提交
+从 run 的总结 / 报告抽样成题；支持 A/B 两臂或单臂多维评分。 盲化会隐藏 run 与实验名、随机顺序，提交后锁定；创建者不能评自己的题。
+从实验另存为模板
+从比较中剔除
+代码与运行前快照绑定；可直接在下方编辑并保存，下次运行会上传修改后的版本，谱系里可回溯每一次运行。
+代码会放在：
+代码在服务器上的位置
+代码在服务器上的父目录
+代码快照 + 环境 + 依赖 + 数据版本 + 启动命令
+代码快照 commit：{{ (r.latest or {}).get('git_sha','—') }} ·
+代码改动不会被保存
+代码没生成出来，已打开实验方案——可以按报错补全后再试
+代码：${(d.sections.code.files || []).map(f =>
+以后失败自动修复并重跑
+任务关联的实验
+任务标题
+任务状态
+任务负责人
+会复制 run #${rid} 的代码快照、数据版本与参数，用 ${n} 个不同 seed 重复跑。
+会用上面填写的地址、用户名和认证信息新开一条连接，通常几秒内完成。
+会给对方发一条私信卡片，72 小时内有效且只能本人接受；对方在聊天里点一下即可申请加入。
+会话与好友
+会阻断统计
+传输完成后会做 sha256 校验
+位好友
+低优先级
+体检
+体检失败
+体检通过，启动运行
+作用域
+作者 / 年份
+你已经是这个项目的 {{ current }}，可以直接进入。
+你是 viewer，只能查看同步任务。
+你是 viewer，只能查看想法。
+你是 viewer，只能查看指标口径。
+你是 viewer，只能查看文献卡片。
+你是此项目的 {{ role }}，只能查看和管理你有权限的内容。
+你被邀请加入
+使用率
+使用者
+例如：PyTorch，统计建模，SSH 集群，实验设计
+例如：跑通 A 组消融 baseline
+例：医学VQA, 幻觉检测, 基线复现
+例：改进方法在 val/acc 上较对照 run 提升 ≥ 2pp
+例：数据集体量再小一点 / 加一个随机初始化的消融 / 指标换成 AUROC
+例：生成质量盲评 · 第一轮
+依据已变，待复核
+依据已过期
+依据消失 ${gone.length} 条
+依赖 ${esc((s.depends_on || []).join('、'))}
+保存云文档配置
+保存位置
+保存判据
+保存失败：
+保存并测试中…
+保存模板
+保存策略
+保存评分与备注
+保存（实验级覆盖）
+修复中…
+修复会写入审计，原代码可用血缘回溯；自动处置同一实验 10 分钟内最多一次。
+修复并重跑
+修好标签汇总：${tagBlock('fixed')}
+修改会写入审计，可用代码血缘回溯到旧快照
+倍卡时，提交前会按 n × 单次预估预扣
+值 ${r.cmp || '>='} ${r.value}
+假设列表刷新失败：
+假设台账
+假设已删除
+假设已加入台账
+假设至少写 4 个字
+停止原因：${esc(d.stop_reason)}
+停止后计划不再自动推进，已产生的轮次保留。继续？
+停止失败
+停止状态会写入审计并记录退出码
+停止运行
+停用
+允许一次
+允许执行这条命令？批准后终端会立即执行。
+元 / 卡·小时（0 表示不计费）
+先不管
+先写一个想法标题
+先写点内容再提交
+先到「实验」页签加载实验，再勾选参与合并的实验。
+先勾选要收藏的文献
+先在页面上方选择运行服务器（点「跑在本机 / 跑在 xxx」徽标）
+先填主指标，例如 val/acc
+先填参数矩阵，例如 {"lr":["1e-3","1e-4"]}
+先填参数空间，例如 {"lr":[0.001,0.0001]}
+先填检索关键词
+先填步骤定义，例如 [{"name":"train","entry":"train.py"}]
+先填目标阈值
+先用 1–2 步验证能启动：维度 / 路径 / 依赖错误在几分钟内暴露，不进统计与报告
+先粘贴 BibTeX
+先选一位好友
+先选一篇文献
+先选两个不同的版本
+先选两个版本
+先选择一篇文献
+全平台 {{ overview.totals.users }} 个账号 · {{ overview.totals.projects }} 个项目 · {{ overview.totals.experiments }} 个实验
+全部已读（{{ unread }}）
+全部角色
+全部运行 · 科研实验助手
+全部通知 · 科研实验助手
+共 ${TASK_ITEMS.length} 条 · 未完成 ${open.length} 条
+共 ${b.total} 组 · ${state}
+共 ${c.runs.length} 次运行；${c.unpriced_runs} 次因主机未设单价未计费
+共 ${d.sections.code.file_count || (d.sections.code.files || []).length} 个文件，+${d.sections.code.additions}/-${d.sections.code.deletions}
+共 {{ experiments|length }} 个实验
+共 {{ runs | length }} 次
+共 {{ totals.values()|sum if totals else 0 }} 条
+关联
+关联项目文献（G3）
+关键实验定时重跑，跑完自动和基线比
+关键指标
+关键词（动作 / 判定 / 详情 / 账号 / 实验名）
+关键词，例如：medical VQA hallucination
+关闭两步验证
+关闭前需要输入当前动态码，防止账号被他人临时接管后关掉验证。
+关闭搜索
+关闭日志
+关闭详情
+内容指纹
+写一句放弃原因（必填）
+写入结论
+写入结论库
+写方案中…
+写脚本中…
+凭据按账号加密保存。四个平台各自独立，填好一个即可启用一个；未启用的平台在实验页导出时会提示去配置。
+分享可访问次数
+分享实验情况
+分享最近的日历
+分享有效期（小时）
+分享访问只有累计次数、没有逐次记录，所以这条线用「复现尝试」代替。
+分享访问密码
+分数
+分析
+分歧题（≥2 分）：
+分箱均值 / 各取值均值
+分节 tex + 主表 + 图源 + 复现脚本 + 自查清单 · Overleaf 可直接编译
+切回完整模式：显示全部卡片与操作
+切回自主
+创建并分派
+创建时未指定，运行时再选
+创新点的出处；会进报告与 .bib
+删除人 {{ r.deleted_by_name or '未知' }}
+删除后不再按这个时间发邮件。
+删除后可重新录入；审计里仍会保留这次动作。
+删除字段：${fields.removed.map(esc).join('、')}
+删除实验时会先放到这里，30 天内都能恢复。
+删除想法
+删除文献
+删除服务器
+删除的实验会在这里保留 {{ keep_days }} 天，到期自动彻底删除。恢复后连同 run、日志、指标一起回来。
+删除评估任务
+删除这个模板？
+删除这条假设？
+删除这条提醒
+删除这条结论卡？
+判定口径：结论卡里的数字只能引用「已复核」的证据；显示「依据已变」说明其 run 重跑或数据改动过，需要重新核对再引用。
+判定已更新
+判据判定
+判据未确认
+判断备注（为何采纳 / 放弃）
+判断备注：${esc(it.decision_note)}
+别名
+别名（逗号分隔）
+到期
+到点自动启动的命令
+到点自动启动（到点 + 预约填了命令 + 关联了实验时才自动跑；不勾则只提醒）
+到点自动跑的命令（可选）
+刷新好友
+副驾驶模式已在此暂停。可以写一句批注回灌给下一阶段，或直接确认继续。
+副驾驶模式：方案 / 代码 / 运行各阶段会等待你的确认与批注
+加一个。
+加入想法池
+加好友之后，可以把对方的日历叠加进来
+加载失败：${esc(e.message)}
+加载好友中…
+加载更多（还有 {{ exp_total - experiments|length }} 条）
+加载更早的 ${start} 行
+动态码每 30 秒刷新一次，允许前后一个时间窗口。手机丢失时，在有本机权限的终端执行
+动态验证码
+勾选 2–5 个实验，比「A 方法 vs B 方法」或「上个月的版本 vs 这个月的版本」。顺手做可比性检查：数据版本、seed、环境、代码快照。
+包内代码：{{ boot.code_files | join('、') }}
+协作与产出
+单价已保存，之后的成本统计按新价计算
+单价需为不小于 0 的数字
+单位
+单元格是「均值 ± 标准差（run 数）」；绿色为该指标最优，灰色「—」表示这个实验没有该指标（不会被静默丢弃）。
+卡
+卡卡暂时读不到实验记录：
+卡卡正在查内置数据集目录…
+卡卡：当前阶段 · ${ws.stage_label}
+即可关闭两步验证。
+即将永久删除实验「
+去建第一个实验 →
+参数复用：
+参数敏感性
+参数空间必须是 JSON
+参数网格批量运行
+参考文献
+及其全部内容？
+反例 / 失效场景（可选）
+反例：{{ c.counterexamples }}
+发出复核请求
+发现上次训练的断点：${latest.name}\n路径：${latest.abs_path}\n\n
+发给好友
+发给好友，请他们附议或提异议
+发起人想请你看
+发送图片（也可直接粘贴或拖入）
+发送文件（最大 10 MB）
+发邀请
+取消 HPO 批次？未开始的 trial 会标为已取消，当前正在跑的 trial 不打断。
+取消关联
+取消参数矩阵批次？还没开始的组合不再执行，当前正在跑的不打断。
+取消归档后项目会重新出现在列表中。
+取消归档项目
+取消忽略
+取消数据同步
+取消整条流水线？未开始的步骤会标为已取消，当前正在跑的这一步不打断。
+取消环境预检
+受影响结论：
+变了
+变值
+变化
+变化：${esc(x.rel_path)}${x.sampled ? '（采样）' : ''}
+变更原因 ${EXP.criteria_locked ? '
+叠加历史 run
+叠加图横轴
+叠加失败：
+叠加好友
+叠加查看好友的日历
+口径说明（可选）
+另有 ${factors.length - 4} 项差异
+只估种子方差，不能替代独立复现
+只估种子方差，不能替代独立复现；采纳与否由人决定。
+只修复
+只修复代码
+只允许 GET 请求，适合只读看板；
+只共享日期 / 标题 / 状态，不含完成结果、项目与实验。每条计划可单独关闭共享。
+只删除项目内文献卡片，已关联的实验会解除关联。
+只支持「本机 ↔ 执行机」；不支持主机到主机直连，也不做对象存储与常驻同步。
+只显示对方愿意共享的安排（日期 / 标题 / 状态），不含完成结果、项目与实验细节。
+只显示日期 / 标题 / 状态，不含完成结果
+只留聊天区
+只登记元数据与哈希，权重仍留在执行机
+只看{{ label }} →
+只看失败
+只看差异明显
+只看某一次运行（可选）
+只看沉睡 30 天
+只看近 7 天活跃
+只读观察：看运行中的终端输出，不能输入
+只读记录，不能启动 / 续跑
+只验证能启动、第一个 batch 能过，不验证效果；结果不进指标 / 统计 / 对比 / 报告。
+可以修改数据。
+可先选「留下」回到编辑器再保存
+可复现
+可留空
+可直接打开的分享链接
+可能已有相似条目：
+可行
+可行性草稿 · ${esc(r.note || '仅推断')}
+可见运行不足 4 条，无法分组（每组至少 2 条）
+可跑，需标注
+各臂均值：
+合并所选实验
+合计 ${dataFmtBytes(d.usage.total)}
+同步任务已创建，进度会在下面刷新
+同配置换不同 seed 重复 N 次并汇总
+后续跑通
+向好友显示「卡型号 + 显存 + 未来 48 小时空闲时段」。不会显示主机、IP、路径、占用人或实验名。
+向左查看标签
+含密钥
+含工作区
+启用技能
+周几
+命令内容
+命令名称
+和上一次运行比，数据 / 代码 / 超参哪里变了
+哪一版权重值得留
+四项评分可留空；草稿标注「推断」，不会自动写入分数或状态。
+回到好友页
+回填复现结果
+回好友页
+回实验台
+回归
+回归 run：${(d.regression_runs || []).length ? d.regression_runs.map(r => '#' + r.id + '（' + r.status + '）').join('、') : '还没有'}
+回归看护
+回归看护…
+回归看护已保存
+回收站 · 科研实验助手 page-trash
+回收站 删除 恢复 trash
+回收站是空的
+回滚
+团队实验模板
+固定 seed，逗号分隔
+图表
+在工作台查看全部实验
+在当前会话里搜索
+在数据副本所在机器上生成文件级清单，检查同一版本内 train / val / test 是否共用文件； 外部 URL 只提示未检查，不会偷偷下载。清单按需生成，可手动刷新。
+在数据所在机器上生成文件清单，并检查跨 split 重复
+在认证器 App 里选择「手动输入密钥」，粘贴下面这串（也支持直接导入链接）：
+在选定主机上做一组有界检查（每项 ≤10 秒）：解释器、依赖 import、磁盘、 显存、数据路径。体检不写审计、不建 run；失败项会阻塞启动，也可以强制跳过（写审计）。
+地址
+均值
+均值 ± 标准差
+均值照常保留，但不给 p 值：不可比的数字做检验只会得到假确定性。
+基
+基线 #${res.base_run_id}${res.pending > 1 ?
+基线 run
+基线「${esc(res.base || 'A')}」 · 指标 ${esc(res.metric || '')} · 校正 ${esc(res.method || 'none')}（${res.n_comparisons || 0} 次比较）
+基线均值
+基线组 A
+备注
+备用 Web 端口、HTTPS 代理
+复制哪个 run
+复制失败，请手动选择目录文本
+复制结论
+复核历史
+复核后重跑 ${rerun.length} 条
+复核备注（可选，会写进审计）：
+复核意见（至少 5 个字，会写进报告）
+复现
+复现包
+复现包与运行产物
+复现尝试
+复现结果回填
+外部导入
+外部导入，只读
+外部知识
+多实验汇成一页纸：目标、关键结果、进行中、结论与花费
+多指标平行坐标图
+多种子重复
+多选
+大小
+天撞车
+天的 run 与新增账号
+失败归因
+失败签名
+失败聚类加载失败：${esc(e.message)}
+失败聚类时间范围
+失败诊断 · ${esc(dg.signature || '')}
+好友 {{ boot.friends|length }} 人
+好友 · 科研实验助手 page-friends embed
+好友加入后的角色
+好友签署过的复核意见会写进报告，点开看复现明细
+好友设置
+好友页
+好友：
+如：重置密码、删除、host-01
+字段 ${esc(f.name)} 缺失率：${(f.a * 100).toFixed(1)}% → ${(f.b * 100).toFixed(1)}%
+字段映射（可选，CSV 列名不是标准写法时用）
+字符
+安全概览
+完成 ${c.done || 0}/${d.steps.length} ${c.failed ?
+完成后记一句实际结果，方便月末回看
+完成复核
+定时提醒
+实时
+实时连接失败（已重试 ${S.reconnectFailures} 次），请检查服务或刷新页面
+实时连接已断开 ${sec} 秒，正在重连…（第 ${S.reconnectFailures} 次）
+实时连接已断开，${Math.round(wait / 1000)} 秒后重试（第 ${S.reconnectFailures} 次）
+实测支持
+实测数据点 {{ (v.get('observed_claims') or [])|length }} 条； 未在指标中找到对应数值 {{ (v.get('unverified_numbers') or [])|length }} 条。
+实测数据（来自 metrics 表）
+实现步骤 · ${esc(impl.framework || '')}
+实际完成
+实验 #{{ eid }} · 消融批次 #{{ t.batch_id }} · 主指标 {{ t.get('metric') or '—' }}（{{ '越高越好' if t.get('direction') != 'lower' else '越低越好' }}）
+实验 ID
+实验 token 预算
+实验、项目、结论、run、服务器、数据集、想法、文献一起搜；每类每页最多 20 条。
+实验「${title}」将在 6 秒后删除
+实验可以跑在这些服务器上，也可以直接跑在
+实验台
+实验号>_r
+实验已创建，但 baseline 上传失败：
+实验已创建，但没能挂回原想法：
+实验已删除
+实验报告一键发布到飞书 / 腾讯文档 / 企业微信 / 钉钉，成功后返回文档链接
+实验日历 · 科研实验助手
+实验概况
+实验状态
+实验能力
+实验血缘与影响分析
+实验：
+实验：{{ r.exp_title }}
+审计只读：改密、删账号、邀请、运行与复核等关键动作都在这里留痕，默认保留 365 天。
+审计日志 · 科研实验助手
+审计记录加载失败。收起再展开面板可重试。
+审计轨迹按需加载，展开本面板后显示。
+容差不是合法 JSON
+容差（JSON，按指标名；可用 __default__ 兜底）
+宽表 CSV
+密码 / 私钥路径留空表示不修改；保存后建议点「测试连接」
+密码错误次数过多，链接已锁定 10 分钟，请稍后再试。
+对代码的修改意见
+对方在日历页勾上「好友可见我的日历」后，这里会自动出现。
+对方拒绝了这条复核请求。
+对方接受后，7 天内能看到你选的这部分内容（只读），签署的意见会写进报告。 复核只放开看，不给终端、不给服务器地址。
+对方暂时没有可共享的安排。
+对方案的意见
+对比中…
+对比均值
+对比失败
+对比对照 run
+对比快照 ↗
+对比文件中…
+对比组
+对比组 B
+对比阈值
+对比阈值时必须填指标名
+对比阈值时必须填阈值
+对照
+对照 #${d.base.id}（${d.base.sha ? esc(d.base.sha.slice(0, 8)) : '无快照'}）
+对象
+对象存储控制台（9000 是 API）
+导入外部 run
+导入外部 run…
+导出 .bib
+导出 CSV
+导出中…
+导出台账清单与报告：Markdown / Word / 云文档 / 打印
+导出指标
+导航栏不再显示「好友」，从 /friends 也能进来
+将删除服务器「
+将向 run #${S.run.id} 的远程进程发送停止信号。
+将永久删除回收站里的全部实验（共
+小数位
+就地比较
+局限性
+差
+差值落在种子噪声内，不结论
+差值超出种子噪声（方向更好）
+差值超出种子噪声（更差）
+已产出的指标与日志会保留
+已从比较中剔除 #${el.dataset.drop}
+已从队列移除
+已传的分片会保留，下次可不从头传。
+已保存运行设置
+已保存，建议点「测试连接」确认新配置
+已保存：下次运行按新位置上传
+已保存：下载来源变了，建议点「重新生成代码」让脚本改用新来源
+已入队 ${r.queued.length} 个，跳过 ${r.skipped.length} 个
+已关联文献
+已关闭严格模式：重复只提醒
+已关闭自动启动，到点只提醒
+已关闭资源空档共享
+已写入结论库
+已写入结论库 #${r.conclusion_id}
+已创建 ${r.count} 个实验
+已创建，分派
+已刷新清单。体检会按这个结果判断是否提醒 / 阻塞。
+已剪枝
+已加入想法池
+已发给
+已发送终止信号
+已取消关联
+已取消删除
+已取消忽略
+已取消，${r.cancelled || 0} 个未开始 trial 不再执行
+已取消，${r.cancelled || 0} 个未开始步骤不再执行
+已取消，${r.cancelled || 0} 个未开始消融 run 不再执行
+已向好友开放资源空档
+已启动 run #
+已填入批量表单，确认后再点「提交批量运行」
+已复制结论
+已复核
+已失效
+已安排立即回归，巡检线程会在 1 分钟内起跑
+已完成 ${p.done || 0}/${p.total || trials.length} · 成功 ${p.ok || 0} · 剪枝 ${p.pruned || 0} ${obj.metric ?
+已完成复核
+已导入
+已导入过：
+已导出到
+已将 #${S.overlayBase} 设为基线
+已带 ${n} 个 baseline 文件，重新生成方案/代码时以它为起点；可继续追加
+已开启严格模式：跨 split 重复将阻塞启动
+已开启日历共享 · 本月
+已开启自动执行
+已开启：以后失败会按诊断自动处置，代码类报错由 AI 修复后重跑
+已开启：预约到点且填了命令时会自动启动
+已开始写实验方案，完成后会自动刷新
+已开始写实验脚本，完成后会自动刷新
+已开始试跑：只验证能启动，不验证效果（最长 10 分钟）
+已彻底删除
+已恢复 ${r.files} 个文件，新提交 ${(r.sha || '').slice(0, 8)}
+已恢复 ${r.resumed || 0} 个排队任务
+已恢复「
+已批准，终端将执行该命令
+已拒绝申请
+已按该组合创建 ${r.count} 个实验
+已排队，空位后自动启动
+已排除 ${d.excluded.length} 个 run：${d.excluded.slice(0, 3).map(e =>
+已推送 ↗
+已提交 ${r.total} 步，按依赖顺序串行执行
+已提交 ${r.total} 组参数，串行执行
+已提交 HPO：最多 ${r.total} 个 trial
+已提交消融批次 #${r.batch_id}：共 ${r.total} 个 run，串行执行
+已提交第 ${(r.round || {}).round_index || ''} 轮：${r.total} 组参数
+已提交重复组 #${r.batch_id}：${r.n} 次
+已撤销删除
+已播报
+已收藏 ${(r2.created || []).length} 篇，合并 ${(r2.merged || []).length} 篇
+已改为人工确认
+已更新 ${rr.changed} 条
+已更新标签
+已更新状态
+已有的实验与运行记录不会删除
+已标为未复核
+已标记为复核通过
+已标记忽略（数据仍在，下次聚类还会出现）
+已标记放弃
+已核验
+已添加 ${(r.items || []).length} 篇文献
+已添加，建议点「测试连接」确认能通
+已清理
+已生成 review #${r.review.id}：共 ${r.review.total} 行，错误 ${r.review.wrong} 行
+已生成清单：${r.files} 个文件
+已用
+已用最优组合起 run #${r.run_id}
+已登记
+已登记 ${r.count} 个产物
+已知局限：{{ boot.summary.limitations | join('；') }}
+已移除
+已绑定
+已结算
+已续跑 ${r.started.length} 项，跳过 ${r.skipped.length} 项
+已补 step
+已补齐断线期间的 ${n} 条事件
+已设置头像 · 点开可更换或移除还没上传头像，导航栏显示姓名首字
+已读取
+已跑 ${fmtDur(eta.elapsed_sec || 0)}
+已跳过本轮
+已转为想法 #${rr.idea_id}（在「想法」标签里查看）
+已达成
+已过期
+已运行 ${esc(p.elapsed)}
+已运行 ${esc(r.elapsed)}
+已选 0 / 10 · 对方收到后可附议
+已选文件夹 ${root}，保留原目录结构${skipped ?
+已通过申请
+已邀请：
+已锁定
+已锁定（跑之前定好）未锁定
+已预填检查点与数据版本，点「运行实验」确认启动
+常用：
+平台已就绪
+平均使用率 ${(r.avg_utilization * 100).toFixed(1)}%，爽约 ${(r.noshow || []).length} 次
+平均使用率 {{ (reconcile.avg_utilization * 100)|round(1) }}%，爽约 {{ reconcile.noshow|length }} 次
+平行坐标：每根竖轴一个指标（各自归一化），一条线一个实验；深色为 Top-3
+并发上限 ${d.max_active || 0} · 当前运行 ${d.active || 0}${d.max_per_project ? ' · 单项目上限 ' + d.max_per_project : ''}
+并发已满（上限 ${r.max_active}），已排队：第 ${r.position} 位
+并发已满，试跑已排队：第 ${r.position} 位
+并带上 ${prefill.refs.length} 篇关联文献
+建一个。
+建议先核对目标路径
+建议补的实验
+建议：不支持
+建议：支持
+开启后，登录除密码外还要输入认证器 App（Google Authenticator、1Password 等）里的 6 位动态码。用标准 TOTP 协议，不依赖第三方服务。 手机丢失时可在本机终端执行
+开启回归看护
+开始体检
+开始同步
+开始设置
+开跑前检查依赖 / 磁盘 / 显存 / 数据路径
+开跑前环境体检
+开跑前试跑
+异常
+引用 ${(c.evidence || []).length} 个 run
+引用 {{ c.evidence|length }} 个 run
+强制跳过体检并启动（写审计）
+归一化（只看曲线形状）
+归属
+归档后项目默认不在列表中显示。
+当前 run #${lr.id} 已跑 ${start ? fmtDuration(Math.max(0, end - start)) : '—'}
+当前 token 到期时间：{{ info.token_expires_at | timestamp }} 当前 token 长期有效。 还没有 token，点「重新生成」只会展示一次，请立即保存。
+当前代码文件还有没保存的修改，现在离开会丢失。
+当前匹配 ${d.matched} 条，展示 ${(d.cases || []).length} 条（服务端随机抽样 ${d.sample} 条；本页随机种子不固定，可换一批）。导出为全量样本。
+当前快照：{{ n.here.label }} · fork 自：{{ n.upstream.label }}
+当前每组
+当前没有可导出的图
+当前没有空闲 GPU。
+当前浏览器不支持一键复制
+当前状态：{{ boot.status == 'accepted' and '对方已接受，正在复核' or '已发出，等待对方接受' }}。 复核授权会在 7 天后自动失效。
+当前目录
+当前目录：
+当前设备
+当前进程
+彻底删除实验
+待人工确认
+待办（{{ board.counts.criteria + board.counts.summary + board.counts.diagnosis + board.counts.join }}）
+待审批
+待审批（
+待确认 · ${esc(stage)}阶段
+待读候选加载失败：${esc(e.message)}
+待运行
+快照
+快照备注
+忽略缓存重跑
+怎么修
+性价比前三：
+总体意见
+总结失败：${esc(s.error)}
+总结论
+恢复失败
+恢复挂起 ${b.blocked} 项
+情况
+想法 点子 ideas
+想法标题
+想法标题：一句话说清要验证什么
+想法正文
+成功 / 失败
+成功判据（指标 运算符 阈值）
+成功复现
+成员使用情况
+成员变更、权限调整、删除动作都在里面
+成员已移除，释放 ${freed.reservations || 0} 条预约、取消 ${freed.runs || 0} 个排队运行
+成员用户名
+成员角色
+成本 ${r.cost_delta > 0 ? '+' : ''}${Number(r.cost_delta).toFixed(2)}
+成本 ≈ ${total.toFixed(2)} 元 · ${c.gpu_hours} GPU·时
+成本未计（主机未设单价）
+成本统计暂时取不到：
+或直接粘贴 CSV / JSON 文本
+所有实验的 run、日志与指标
+所选模板会带出：实验方案 · 代码骨架 · 预注册判据${ph ?
+手动粘贴 BibTeX
+手填 seed 列表
+打不开这条复核
+打包 ZIP
+打包中，稍等…
+打包失败
+打包导出
+打开 ↗
+打开后加载…
+打开第一个实验
+打开该实验的快照谱系，可直接 Diff 两个 commit
+打开面板查看
+执行机 → 本机
+执行机器
+扫描
+扫描失败
+扫描失败：${esc(error)}
+扫描执行机
+批准并生效
+批注
+批注会绑定当前 run，并随审计轨迹出现在报告附录
+批注已记录
+批量 #${b.id}
+批量任务加载失败：${esc(e.message)}
+找不到失败的运行记录
+找人 / 搜好友
+找到
+技能标签
+把 W&B / MLflow / TensorBoard / CSV 的旧 run 读进同一台账
+把 W&B / MLflow / TensorBoard / CSV 的旧实验读进同一台账。 导入的 run 是只读记录（host_id=0、状态固定 finished），可以看曲线、进对比与台账，但不能启动 / 续跑。
+把 run #${rid} 的代码快照恢复到当前实验？
+把 run #${runId} 的代码快照推送到 ${cfg.repo_full_name}（分支 ${cfg.default_branch}）。
+把因预算挂起的任务放回队列（不会立即启动，等队列巡检接手）。继续？
+把好友的日历叠加进本月视图
+把实验报告发布到所选云文档并返回链接
+把数据集目录在本机与执行机之间搬运，带进度、断点与 sha256 校验； 默认不删除目标端多余文件，传完由你确认是否登记为数据版本。
+把本周进展摘要发给好友
+把本实验历次 run 的同一指标画在一张图上，颜色区分 run
+把组内跑通的方案（创新点 + 方案 + 代码 + 判据）存成模板，新实验一键套用，不用每次重写。
+把跑出来的结论沉淀成卡片，写清适用条件与反例；被实验 run 引用后会自动统计引用次数，改代码时据此判断哪些结论要复核。
+把这一类 ${ids.length} 个 run 按原主机重新排队？\n（只入队，不会立刻启动）
+把这张结论卡发给…
+把这条消息同时发给几位好友
+护栏类型
+拒绝原因（可选，会回显给申请人）：
+拖动调整宽度
+持平
+指南 帮助 文档 教程 guide docs
+指标 ${esc(d.metric)} · n=${d.n} · 聚合=末值 · 未做多重校正 · ${esc(d.note)}
+指标 ${ev.metrics.length}
+指标口径…
+指标名（留空=最多见）
+指标名，如 val/acc
+指标对比：acc 0.712 vs 0.708
+指标散点图
+指标数
+指标曲线叠加对比
+指标查询界面
+指标过滤
+指标（最近采样）
+按 ${target}（${dir === 'max' ? '越大越好' : '越小越好'}）排序，共 ${cmpData.rows.length} 组${cmpTopOnly ? '，仅显示前 3' : ''}
+按 1–5 快速打分
+按 run 编号倒序，最近 {{ total }} 条；点标题进入实验。
+按 step
+按${est.basis}：预计 ${est.hours_p50}–${est.hours_p90} 小时${money}
+按上次的数据版本提交
+按原配置正式运行
+按天 / 按周把进行中、最近完成与失败的实验进展发到邮箱
+按新旧对半分
+按时间(秒)
+按最近一次诊断归因（`diagnosis_json.signature`）；没跑过诊断的失败记为「未分类」，不藏着。
+按角色筛选
+按需加载
+换一组
+换数据导致的差异不是方法带来的提升。建议固定同一版本重跑，或用「知识库 → 数据集版本对比」确认改动范围。
+换更长的范围试试，或去实验页看失败诊断。
+排队开关、队列优先级与最早开始时间
+接受后你可以在 7 天内查看上述只读内容，过期自动失效。
+接受复核
+接口路径 /api/generate
+推送 GitHub
+提交
+提交 HPO
+提交前提示的 ${f.length} 项差异，跑完后可在对比里确认
+提交前检查：${blocker ? '与上一次运行不可比' : '与上一次运行有差异'}
+提交多种子重复
+提交批量运行
+提交流水线
+提交重复验证
+提示体系
+提示：已有相似条目（不会自动合并）——
+提醒到群
+提醒名称（如：每日进展）
+提醒已保存
+提醒时间
+提醒频率
+搜索 · 科研实验助手
+搜索录制内容
+搜索想法
+搜索成员
+搜索标题 / 正文 / 标签
+搜索用户
+搜索用户名 / 邮箱
+搜索结论 / 条件 / 标签
+搜索结论或标签
+摘要
+撤销分享链接
+撤销删除
+撤销后立即失效，访客将无法再访问。
+撤销后该链接立即失效，访客将无法继续访问。
+撤销这条复核
+操作分布（本区间 Top10）
+支持
+收件邮箱
+收录勾选项
+收藏勾选项
+收起创建面板
+收起叠加图
+改善
+改完立刻生效，请当面或私信告知对方。
+放弃原因不能为空
+放弃原因会进审计，方便半年后回看。
+放弃这个想法
+敏感性分析失败：${esc(e.message)}
+散点：横轴 ${esc(xName)} · 纵轴 ${esc(yName)}（深色为 Top-3，悬停看实验名）
+数据
+数据已更新
+数据已被修改，请刷新后重试
+数据根来源：
+数据版本 ${n} 个 ·
+数据版本、seed、环境都一致，指标差异可以归因到方法 / 超参。 {{ w }}；
+数据集 数据 dataset
+数据集检索关键词
+数据集版本对比 ↗
+数据：${(d.sections.data.items || []).map(i =>
+整个实验
+整体质量
+整体质量,可读性,说服力
+文/A
+文件 ${d.file_count || 0} 个 · ${splits} ${d.sampled ?
+文件 ${t.files_done || 0}/${t.files_total || 0} · ${fmtBytes(t.bytes_done)}/${fmtBytes(t.bytes_total)}
+文件内容（已加载
+文件内容：（PDF 文件
+文件内容：（二进制文件
+文件内容：（图片文件
+文件内容：（空文件）
+文件太大，超出上传上限
+文件清单与泄漏检查
+文件编辑器
+文件重叠 ${(Number(d.overlap_ratio || 0) * 100).toFixed(1)}%
+文本框里已经有内容，用「${file.name}」的内容替换？
+文献 论文 refs
+文献关系
+文献加载失败：${esc(e.message)}
+文献检索关键词
+文献：${it.refs.map(r => esc(r.title)).join('；')}
+新 token（只显示这一次）
+新坏标签汇总：${tagBlock('new_wrong')}
+新增一条假设
+新增依据 ${added.length} 条
+新增假设
+新增字段：${fields.added.map(esc).join('、')}
+新增结论
+新增账号（右轴）
+新建 创建 实验 create new experiment
+新建文件夹
+新建文件夹名
+新建结论
+新建迭代计划
+新成员密码
+新成员用户名
+新成员角色
+新颖
+方向
+方向 / 路径
+方案、判据与锁定时间、指标、结论
+无
+无日志证据
+无法对比
+无直接证据
+无记录
+日志/代码支持
+日志尾行
+日志片段可选（≤4KB）。含本机路径或内网地址会被拒绝，不会静默保存。
+日志行 ${ev.line_no}
+时间按服务器本地时区。到点后 3 小时内仍会补发一次；同一次触发只发一封。留空收件邮箱则发到账号邮箱。
+时间段
+时间范围
+显存占用进程
+显存大小（MB）
+显示明文
+显著
+暂不可用 · 上次成功 ${esc(litwatchTime(w.last_success_at))}
+暂无产物
+暂无产物（run 结束后会自动登记远端输出目录）
+暂无可展示的项目
+暂无排队任务
+暂无登录设备记录（本次登录前创建的会话不在列表里）。
+暂无结论卡引用该运行
+更多标签
+更多标签（向右滚动）
+替成员重置密码
+最优区间
+最优点
+最后 ${result.log_tail.length} 行日志
+最后一次
+最后活跃
+最多 ${b.total} 个 trial · ${batchStateText(b.started)}${best}
+最多 24 个 trial，默认 12
+最多 24 组；参数按 REKIT_PARAM_<KEY> 注入运行环境
+最多使用次数，0 表示不限
+最大
+最大轮次
+最小
+最小化
+最小化到右下角
+最早开始时间
+最早开始时间；留空立即
+最晚跑完
+最晚跑完时间
+最近一次
+最近一次 run
+最近一次实际目录
+最近失败
+最近完成
+最近实验
+最近活跃 {{ s.last_seen | timestamp }}
+最近的改密记录
+最近连接
+最长 10 分钟；试跑结果不进指标表、不进统计 / 对比 / 报告。
+最长运行 ${l.max_runtime_sec} 秒
+月历
+月度费用阈值，0 表示不限
+月度阈值 ${budget.toFixed(2)}，已用 ${Math.round(u.ratio * 100)}%；超出后新任务会挂起。
+月度预算
+月度预算 ${budget.toFixed(2)}，本月已用 ${Math.round(ratio * 100)}%；超出后新任务会挂起。
+月度预算（元）
+有 {{ lineage.stale|length }} 个下游实验的依据已过期，建议复核。
+有保留
+有动作
+有效期
+有效期（天）
+有未保存的代码修改
+有未保存的修改
+有条件复现
+服务器 / GPU
+服务器 · 科研实验助手
+服务器 主机 ssh gpu 终端 host server
+服务器已删除
+服务器状态刷新失败，显示的数据可能不是最新的。
+服务器连接情况
+服务器：{{ env.get('host','—') }}
+服务端出错了
+未保存
+未关联
+未变
+未复核
+未打分
+未指定
+未来 14 天
+未来 30 天
+未来 7 天
+未核数字 ${ev.unverified_numbers.length}
+未纳入：
+未给出具体因素
+未设判据
+未设置
+未设置结构化判据
+未读
+未锁
+末值
+末值差异小于 0.5% 的曲线会折叠，只留两条
+本地模型 OpenAI 兼容接口
+本实验没有计价花费（本机运行或未配 GPU 单价）
+本实验花费 ${money(it.cost)}
+本批优先级
+本批最早开始时间
+本月 GPU 花费已超预算 ${Math.round((ratio - 1) * 100)}%：新任务会被挂起排队，已在跑的不受影响。
+本月已超预算 ${Math.round((u.ratio - 1) * 100)}%：新任务会被挂起排队，已在跑的不受影响。
+本月用量暂时取不到：
+本月用量（${esc(u.month || '')}）
+本月预算已用尽：新任务会挂起，已在跑的不受影响。
+本机 → 执行机
+本机直接执行，不用 SSH
+本次
+本次绑定的数据版本与上次不同，跨运行对比时请注意口径
+本次运行改到 ${h.name}（只影响这一次）
+本次运行改回本机（只影响这一次）
+本项目还没有登记数据集。到项目页「数据集」登记后，运行时会自动锁定版本与内容指纹。
+权重
+权限
+材料变化：' + result.changes.map(c => esc(c.kind + '·' + c.label)).join('；') + '
+条 GPU 排队日程，强制移除时会自动释放
+条 run、
+条 run。
+条 · 查看全部 →
+条候选：
+条到项目群
+条新消息
+条未读
+条结果
+条邮件提醒
+来源
+来源 / 出处 / 谁提的（可选）
+来源格式
+来源：${esc(p.source || '日志')}
+来自 run #${d.fallback_run}（当前 run 还没有检查点）
+来自研究想法 #${prefill.idea_id}：创建实验后会挂回原想法
+来自订阅：${esc(it.watch_name || '—')}${it.url ?
+查看已生成清单的跨 split 重复
+查看逐句分级
+查询
+标为未复核
+标准差
+标签已更新：
+标签已清空
+标签过滤
+标签页在后台，已暂停实时连接
+标签（逗号分隔，最多 20 个）
+标签，逗号分隔（可选）
+标记为已复核
+标记忽略
+标记放弃
+校正
+校验复现包
+校验失败
+校验通过 · ${t.files_total || 0} 个文件${verify.sampled ? '（含采样指纹）' : ''}
+样例：
+样本 #${c.id}
+样本不足，不给区间
+样本数
+样本量不够时别急着下结论：先把 run 数补到建议值，再看 p 值。
+检查
+检查中…
+检查完成：新命中 ${res.new || 0} 篇
+检查点
+检索文献
+检索结果一键收藏，或手动粘贴 BibTeX；文献可关联到实验，报告与论文素材包会带上编号和 refs.bib。
+模型卡
+模型正在生成内容…
+模型用量
+模板关联实验
+模板参数
+模板名称
+模板名，如 ResNet-50 基线
+横轴：训练步或墙钟时间
+次数
+次要问题
+次运行 ·
+止（YYYY-MM-DD）
+正在上传代码与依赖…
+正在体检，最多约 1 分钟…
+正在准备运行环境…
+正在分析…
+正在启动远程进程…
+正在扫描文件并计算指纹…
+正在按报错修复代码
+正在整理并校验结果…
+正在查看的文件：
+正在查看的文件：（用户还没有点开任何文件）
+正在校验并准备重跑…
+正在比对数据 / 代码 / 超参…
+正在测试连接并读取目录…
+正在生成可行性草稿…
+正在生成实验代码
+正在生成实验方案
+正在计算 ${names.length} 个指标…
+正在读取代码差异…
+正在读取失败日志与诊断…
+正在读取实验上下文…
+正在读取检查点…
+正在读取目录…
+正在部署并启动实验
+正常
+正式运行前必须试跑（默认关）
+正文：动机、做法、需要的数据（可选）
+步骤
+步骤必须是 JSON 数组
+步骤流水线（run 依赖）
+步骤至少 1 步
+每个 run 一份长表 + 汇总宽表 + README
+每个 run 的状态、参数、数据版本、退出码与耗时
+每个 step 一行、指标名做列，Excel 可直接打开
+每个浏览器登录都会生成一条记录。被移除的设备下一次请求就会失效；这里永远保留当前设备。
+每日运行数与新增账号折线图
+每条假设绑定一个指标与方向；跑完只给「建议判定」，采纳或改判才写进审计。
+每次运行前的代码都会锁定为独立 commit
+每行一个人、每格一天，深色代表当天有动作（运行 / AI 调用 / 操作）。只列活跃天数最多的 12 人。
+比如：判据在跑之前就锁定了，没问题；但 acc 提升只有 0.3 个点，建议补一次不同种子的重复。
+比如：帮我看这条判据是不是跑之前就定好的？
+比较符
+比较：
+永久删除回收站里的全部实验
+没找到匹配的数据集，试试更具体的任务描述。
+没有 run 明细
+没有匹配的结论
+没有发出邀请
+没有发出邀请（可能已是成员）
+没有可分析的参数
+没有可扫描的运行记录
+没有可绑定的数据版本
+没有可邀请的好友
+没有失败状态的 run。
+没有建议
+没有开启日历共享。
+没有找到「{{ q }}」相关内容，试试更短的关键词。
+没有权限执行该操作
+没有符合条件的成员。
+没有符合条件的通知。
+没有符合筛选条件的想法。
+没能跑通
+沿「从哪次运行派生」串起实验链。上游代码或数据版本变了，下游会被标为「依据已过期」，并列出引用了上游 run 的结论卡。
+活跃趋势
+流水线 #${b.id}
+测试收件邮箱
+消失
+消息输入
+消融批次 #${b.id}
+消融批次 #{{ t.batch_id }} · 主指标 {{ t.get('metric') or '—' }}（{{ '越高越好' if t.get('direction') != 'lower' else '越低越好' }}）
+涉及人
+添加批注
+清单读取失败：${esc(e.message)}
+清空回收站
+清空失败
+源机器
+源路径
+源路径和目标路径都要填
+点「分析」看哪个参数在起作用。
+点「工作目录」右侧 ▾ 会自动测试连接并列出服务器目录，选中后回填；保存后也可点「测试连接」
+点「工作目录」右侧 ▾ 自动测试连接并选目录；添加后也可点「测试连接」
+版本 / 来源论文
+版本 A
+版本 B
+环境体检…
+环境差异（CUDA / 卡型），可空
+生成后上传到执行机器；改目录只影响后续运行
+生成失败
+生成失败（${r.status}）
+生成并下载 ZIP
+生成的实验代码
+生效中
+用「${file.name}」的内容替换当前创新点？替换后建议重新生成方案。
+用「${t.name}」的内容替换当前创新点？
+用户主目录
+用最优组合再跑一次
+用法：
+用过版本 A 的 run：${ra.a_count} 个 ${(ra.a || []).slice(0, 4).map(link).join(' ')}
+用过版本 B 的 run：${ra.b_count} 个 ${(ra.b || []).slice(0, 4).map(link).join(' ')}
+由 {{ owner }} 分享的实验快照。该链接于 {{ share.expires_at | timestamp }} 到期 · 最多 {{ share.max_views }} 次访问（已用 {{ share.views }}） · 已脱敏。链接带签名，默认 7 天有效。本页不提供 shell 或写操作。
+申请人 #${a.requested_by}${a.requester_role ? ' · ' + esc(a.requester_role) : ''}${a.matched_rule ? ' · 规则：' + esc(a.matched_rule) : ''} ·
+申请会进入管理员待审批列表，通过后即可访问项目内容。
+申请加入
+申请角色
+电力排放因子 {{ cfg.energy.emission_factor }} kgCO₂e/kWh 未配置排放因子（只显示 kWh）
+画像已登记
+留下保存
+留在列表查看
+留存与活跃
+留空=账号邮箱
+留空则保留 {{占位符}}
+留空自动分派
+留空表示不修改
+登录已失效，请重新登录
+登录设备
+登记 / 覆盖
+登记为版本
+登记指标
+登记指标的单位 / 方向 / 别名 / 聚合口径
+登记数据画像
+登记行数/字段缺失率/类别分布，用于版本对比
+的差异，每组约需
+的，请让 TA 用自己的账号打开。
+目录大小
+目录已复制
+目录读取失败
+目标值
+目标指标留空则用实验判据的主指标；剪枝默认「连续 20 步不提升」；每个 trial 仍走预算预扣。
+目标指标，如 val/acc
+目标方向
+目标机器
+目标目录已存在且非空
+目标路径
+目标阈值
+盲评
+盲评（隐藏 run / 臂）
+相关工作
+相关性，不是因果；样本 ≥ 6 组才给建议
+相同 ${c.same || 0} · 变化 ${c.changed || 0} · 新增 ${c.added || 0} · 删除 ${c.removed || 0}
+相对对照 run ${pp(it.delta)}
+相对对照 run 无正收益
+看 TA 的算力空档
+看 run ↗
+知识库 · 科研实验助手
+矩阵加载失败：
+矩阵必须是 JSON
+确定 = 从断点续跑（启动时注入 REKIT_PARAM_RESUME_FROM）\n取消 = 从头重跑
+确定删除
+确定删除目录
+确认导入
+确认并继续 →
+确认开启
+确认改密
+碳排约 {{ en.carbon_kg }} kgCO₂e（按 {{ en.get('factor') }} kgCO₂e/kWh；因子来源与取值由用户负责）。
+碳排：约 ${Number(d.carbon_kg).toFixed(4)} kgCO₂e（按 ${esc(String(d.factor))} kgCO₂e/kWh；因子来源与取值由用户负责）
+磁盘空间
+示例：{"rows":12000,"fields":{"img":0.01,"label":0},"classes":{"cat":120,"dog":80}}
+私钥口令（无则留空）
+科研实验助手 · 内容随对方更新而变化，刷新即可看到最新快照
+移到回收站，30 天内可恢复
+移除后导航栏与个人页会恢复显示用户名首字。
+移除失败
+空闲 GPU：
+窗口
+立即回归一次
+立即重试
+第 ${dg.evidence?.line_no || '?'} 行：${esc(dg.evidence?.line || '')}
+第 ${r.round_index} 轮
+第 {{ page }} / {{ pages }} 页
+第一条订阅只建立基线（不推送历史论文）；之后只把新命中放进候选，默认只发站内通知，不自动收藏。每个项目最多 ${r.max_watches || 10} 条。
+第一组为基线，其余与之比较，多重校正后写入报告
+等待对方
+等待生成建议…
+等待首批日志…
+筛选
+筛选实验
+签名 {{ boot.signature }}
+签名是本站内的防篡改指纹（改一个字就对不上），不是第三方公证。 复核意见只对发起人可见，不会进入匿名分享链接。
+签署后内容不可修改；如有新意见，需要再发起一轮复核。
+签署并提交
+算力 / 卡时
+算差异
+篇：
+类别分布差异：${(classes.tvd * 100).toFixed(0)}%（总变差距离）${classes.added.length ? '；新增 ' + classes.added.map(esc).join('、') : ''}${classes.removed.length ? '；删除 ' + classes.removed.map(esc).join('、') : ''}
+精简模式只保留当前阶段与下一步；其他卡片收成一行，可随时切回完整模式
+素材包已下载：tex + 主表 + 图源 + 复现脚本 + 清单；上传 Overleaf 可直接编译
+累计口径 · 按调用次数排序
+绑定数据版本（可选）
+绑定数据集（可选）
+结束年份
+结果核验 · 实测 vs 推断
+结论与复核趋势
+结论关键词
+结论标题
+结论标题（一句话，如「学习率 0.1 收敛更稳」）
+结论正文：在什么数据/设置下得到了什么结果
+结论知识库
+结论证据溯源
+给「${cur}」补训练 step（只填数字；不确定就取消）
+给出你的判断
+给命令行 / 脚本用的访问凭证。
+给指标登记单位、优化方向、别名与聚合口径。图表 / 报告 / 护栏 / 台账按同一套口径走； 未登记的指标保持原行为，不会被迫改名。实验页可以为单个实验做覆盖。
+给指标登记单位、方向、别名与聚合口径。图表 / 报告 / 护栏 / 台账按同一套口径走； 未登记的指标保持原行为，不会被迫改名。
+给目标与轮次上限，每轮结束生成「下一轮建议」；默认人工确认，勾自动才连续执行；目标达成 / 轮次到顶 / 预算不足 / 连续两轮无改善即停。
+给管理员的说明
+给管理员的说明（可选）
+给这个数据版本起个名字（留空沿用数据集名）
+统计
+统计功效 · α=${d.alpha} · 目标功效 ${d.target_power}
+统计区间
+编辑服务器
+编辑标签
+缺
+缺 depends_on 时按输入顺序串起来；前一步失败，后面标「跳过」且不产生 run
+网络请求失败，请检查网络或服务是否在运行
+置信度 ${conf}
+耗时
+耗时 ${r.duration_delta > 0 ? '+' : ''}${Number(r.duration_delta).toFixed(1)}s
+聚合
+自动
+自动执行
+自动识别
+自适应参数搜索（HPO）
+至少 2 个实验；A/B 都勾＝该实验前一半 run 作 A 组、后一半作 B 组。
+花费上限 ¥${Number(l.max_cost)}（估算）
+若 / 返回 404，路径通常是 /jupyter/
+范围
+血缘图加载失败：${esc(e.message)}
+行数：${rows.a} → ${rows.b}（${rows.delta >= 0 ? '+' : ''}${rows.delta}${rows.pct ? '，' + (rows.pct * 100).toFixed(1) + '%' : ''}）
+补全或修正连接信息后点「重试」，会自动重新测试连接。
+表格与排名照常展示，但不做显著性结论：不可比的数字排名只会误导。
+覆盖同名文件
+视图模式
+解析中…
+解析并收藏
+计划 #${p.id}
+计算失败：${esc(err)}
+计算并写入报告
+订阅加载失败：${esc(e.message)}
+让代码改点什么？例：别用 torch，太慢 / 加一个日志打印 / 换成真实数据集
+让卡卡修
+让卡卡给可行性草稿
+记一条批注：这个 run 为什么这样调、下一步打算做什么…（会进审计轨迹）
+记录
+记录值变化 ${valMoved.length} 条
+许可
+论文素材包
+设置 GPU 单价
+设置 · 科研实验助手
+设置 配置 模型 api key settings
+访问
+证据 ${ev.sources.length}
+证据已删除
+证据来源
+证据溯源
+证据（${(t.evidence || []).length}）
+评分与分派会一起删除，不能恢复。
+评分维度（逗号分隔，默认 整体质量）
+评分页
+评者
+评者 user id（逗号分隔；留空=项目成员，不含自己）
+识别不出的留在「待确认」，可手动补 step / 标签；标签是规则或人工标记，不构成统计结论。
+识别失败
+诊断
+试跑中
+试跑中…
+试跑失败
+试跑指标（仅展示，不入库）：
+试跑通过
+该成员还有未完成的工作，移除后需要你接手处理。
+该服务器的连接凭据会被移除
+该运行已被 ${r.count} 张结论卡引用
+说明
+说点什么…
+请在保持研究命题与主结论不变的前提下精简方案：
+请好友复核 · {{ exp.title }}
+请好友复核 · {{ exp.title }} page-review
+请好友复核…
+请好友看判据 / 统计 / 复现，意见会写进报告
+请求参数有误
+请求太频繁，请稍后再试
+请求失败 ${r.status}
+请求已取消
+请求的资源不存在
+请输入「
+请选择两个不同的版本
+读取 ${file.name}…
+读取失败 ${r.status}
+谁
+调整资源管理器宽度
+账号 安全 密码 令牌 security 2fa
+账号安全 · 科研实验助手 page-security
+账号由管理员分配，命令行用
+资源空档共享
+起始年份
+起（YYYY-MM-DD）
+超参：${(d.sections.params.items || []).map(i =>
+超时占用
+超过 7 天未处理，复核授权已自动失效。
+超过 90 天没登录
+超过有效期了，让对方重新发一个就行。可能被分享者关掉了，也可能链接本身就不对。让对方重新发一个就行。
+跑在 ${host.name}
+跑完复现包后填这里，结果会汇总到实验页（3 人复现 · 2 成功）。
+跑通但指标有差异
+跟踪日志
+跟随 {{ cfg.llm.model }}
+跨 split 重复 ${ratio.toFixed(1)}%
+跨实验合并（k=${r.k}）：${r.metric}
+跨实验合并（meta）
+跨实验对比 · 科研实验助手 page-compare
+跳到 run #${esc(k)}
+跳过 ${skipped} 个非代码文件
+跳过：${r.skipped.map(x =>
+转发失败
+输入 App 显示的第一组 6 位动态码，确认绑定：
+输入关键词，回车搜索…
+迁移快照与备份（迁移前自动生成，快照保留最近 3 份）
+运营 看板 管理 审计 admin
+运营看板 · 科研实验助手
+运行 #{{ r.id }} · {{ r.status }}
+运行产物与复现包
+运行号>
+运行数（左轴）
+运行进度提醒（预计超期 / 超预算 / 停滞 / 即将完成）
+运行锁定 ${esc((b.version || 'v1') + ' / ' + String(b.hash || '').slice(0, 10))}，当前为 ${esc((d.version || 'v1') + ' / ' + curHash.slice(0, 10))}
+近
+近 ${state.data.days} 天：LLM ${money(u.llm_cost)} · GPU ${money(u.gpu_cost)}（${Number(u.gpu_hours || 0).toFixed(1)} 卡时）
+近 14 天没有预约记录
+近 30 天
+近 30 天活跃热力图
+近 7 天
+近 90 天
+返回上一页
+返回项目列表
+还有
+还没决定做不做的题目也放这里：谁提的、为什么不做、后来转成了哪个实验，都能回查。 四个维度只作排序参考，是人工判断，不参与任何自动决策。
+还没有 trial
+还没有「已复核」记录，无从对比：先核一遍证据，再点下面的按钮。
+还没有代码。生成方案后点「生成代码」，系统会写出可无人值守运行、并按协议上报指标的实验脚本。
+还没有任何成员添加服务器。
+还没有任何模型调用记录。
+还没有假设
+还没有假设。新建实验时模板里的假设会自动进来；也可以点「新增假设」手写一条。
+还没有关联文献
+还没有关联文献；在项目「文献」页收藏后回来关联。
+还没有其他成员
+还没有分享链接。
+还没有可叠加的指标
+还没有可复现的运行记录
+还没有可比的对照 run
+还没有可计算的性价比：需要有对照 run、正收益与计价花费。
+还没有同步任务。
+还没有复核记录。
+还没有好友
+还没有好友，先去
+还没有好友，先去好友页加一个
+还没有子 run
+还没有实验
+还没有实验，
+还没有实验，先在
+还没有实验，先跑起来再说合并。
+还没有已完成的 run
+还没有已结束的 run
+还没有快照或备份（升级迁移 / 每日备份后自动出现）
+还没有想法。录入一条「还在犹豫」的题目，过两周还能找到它。
+还没有批量任务
+还没有排队日程。
+还没有数据集资产。可以用上面的输入框让卡卡从研究方向里找一批。
+还没有文献。可以检索后收藏，或手动粘贴 BibTeX。
+还没有最近访问记录。
+还没有派生关系
+还没有消息。卡卡会在实验创建、运行完成、总结生成等事件发生时自动播报。
+还没有生成实验方案
+还没有生成过邀请链接。
+还没有登记 GPU 资源。登记前请先在「服务器」页面添加你名下的服务器。
+还没有登记指标
+还没有结论卡。打开实验页，在总结里点「存为结论卡」即可沉淀。
+还没有自定义命令，下面加一条
+还没有自定义模板
+还没有评估任务
+还没有试跑记录。生成代码支持试跑契约时会先用 1–2 步验证能启动。
+还没有运行记录。
+还没有迭代计划。给它一个目标，系统会在每轮结束后给下一轮建议。
+还没有重复组。选一个已完成的 run，换不同 seed 重复几次。
+还没有项目分享链接。
+还没运行过；运行后这里显示真实路径
+这一档允许你拿到代码快照、环境与数据版本，跑一遍再判断。
+这一类没有可重排的 run
+这个实验没有写预注册判据。
+这个权重在远端已不存在，不能续跑
+这个目录下没有子文件夹，可直接点「选择当前目录」。
+这个筛选下没有实验。
+这个链接已经过期这个链接已经失效
+这些实验还没有指标数据，先各跑一次再回来对比。
+这些指标只有一次 run，暂无叠加
+这些文件里没有可上传的代码
+这些文件里没有可上传的代码（支持 .py/.ipynb/.zip 等）
+这份邀请是发给
+这张设置卡里还有没保存的内容，现在离开会丢失。
+这是
+这是一条复核请求
+这是只读快照，不含服务器地址与日志原文。
+这条可以共享给好友看
+这条复核已被发起人撤销，授权立即失效。
+这条结论没有绑证据 run，无法回溯。
+这次运行在部署本应用的机器上执行，不连 SSH；点击可临时切到服务器
+这次运行落在 ${host.name}（${host.username}@${host.host}）；点击可临时切换
+这次运行落在哪台机器，点一下可以临时切换
+这段代码不支持试跑契约，只做了静态检查（未实际启动）
+这段代码没有写 REKIT_SMOKE 分支，只能做静态检查；重新生成代码可带上试跑契约。
+这段时间是空的
+这段时间没有失败的 run。
+这里只回答「哪里变了」，不解释指标为什么升降；判断哪次更好请用假设台账。
+进入 ${esc(dir.path)}
+进入项目
+进度
+进度 ${p.done || 0}/${p.total || 0}（成功 ${p.ok || 0}）
+进度：${esc((p.progress || {}).text || '未知')}（手动任务未登记到项目，无法读取 step）
+远端文件不存在或大小变化
+连续 ${r.steps || 10} 步${r.direction === 'min' ? '最小' : '最大'}化无提升（容差 ${r.tol || 0}）
+连续 ${r.steps || 5} 步出现 NaN/Inf
+连续步数
+迭代计划
+迭代计划已创建
+退出其他设备
+退化
+适用条件（可选）
+适用：{{ c.conditions }}
+选一个已完成的 run 作为重复源
+选一个结果
+选两个数据版本，比较行数、字段缺失率与类别分布；跨版本跑出来的指标不可直接当同一条件比。
+选定一次 run 作为基线，到点用现有队列重跑（tag=回归）。 跑完先判「还能不能比」：不能比就报「材料已变」，能比就按容差给 通过 / 退化 / 改善。
+选择 ${esc(dir.path)} 作为工作目录
+选择云文档平台
+选择代码在服务器上的父文件夹
+选择好友
+选择实验
+选择实验 {{ e.title }}
+选择当前目录
+选择指标
+选择文献…
+选择服务器目录
+选择样本 ${c.id}
+选择此目录
+选择要 @ 的对象
+选择项目文献
+选题（已结束 run，可多选；A/B 时按勾选顺序两两成对）
+逐实验：${expText}。\n（只合并做过这组对比的实验，不外推。）
+逗号分隔，最多 8 个，每个不超过 16 字
+通用 HTTP / 代理
+通知 消息 notification
+通过 ${d.ok} / 警告 ${d.warn} / 失败 ${d.fail}
+邀请加入项目 · 科研实验助手
+邀请可用次数
+邀请可能已被撤销、过期、次数用尽，或项目已归档。联系项目管理员重新生成一条。
+邀请已发出
+邀请有效期（小时）
+邀请角色：
+邀请链接已复制：
+邀请链接的角色
+邀请链接：
+邮件服务尚未启用：请先在下方（管理员）「邮件」配置里填好 SMTP，提醒才会真正发信。
+邮箱{{ '（用于找回密码）' if password_reset_enabled else '（选填）' }}
+采纳
+采集时间：{{ env.get('captured_at')|timestamp }}
+里的所有文件都会被永久删除，无法恢复。继续？
+重复与不确定性
+重复性
+重复未导入：
+重复次数
+重复组 #${(d.batch || {}).id}：n=${s.n}（跑完 ${s.finished_n}），seed 策略 ${esc(s.seed_policy)}
+重复组 #${(d.batch || {}).id}：还没有跑完的重复 run。
+重复组 #{{ item.batch_id }}：n={{ item.n }}（跑完 {{ item.finished_n }}），seed 策略 {{ item.seed_policy }}
+重复验证
+重新开放
+重新扫描
+重新测试
+重新测试连接并刷新目录
+重新生成 token
+重置
+重置。
+重跑
+重跑会使用当前服务器与数据版本
+链接
+链接已创建：
+链接已创建：<a href="
+链接有效天数
+错误类型分布：${dist}
+阈值 ${it.threshold == null ? '—' : it.threshold}
+阈值（对比阈值时必填）
+队列优先级
+阻塞
+随机 seed
+随机生成
+随机种子（seed）：{{ env.get('seed','—') }}
+隐藏
+需要点「保存提醒」后才会真正生效
+需要看一眼
+静态检查发现阻塞项，先修代码
+非 HTTP，需 SSH 客户端
+非 HTTP，需 redis-cli
+非 HTTP，需数据库客户端
+项目 #
+项目 / 工作区 · 科研实验助手
+项目 成员 数据集 project
+项目对话输入框
+项目标签
+项目级登记在「项目管理 → 指标口径」
+项目范围
+预估磁盘（GB）
+预算上限
+预算上限（元）
+预算不足
+预算吃紧，可按性价比优先放行
+预算暂停
+预约关联实验
+预约备注
+预约对账（近 14 天）
+预约开始时间
+预约结束时间
+预览前 20 行
+预计 ${fmtClock(it.eta.start_at)} 之后开始（按当前运行估算，不保证）
+预计完成
+预计完成时间超过它时提醒一次；只提醒，不自动停止
+预计还需 ${fmtDur(it.eta.remaining_sec)} · ${fmtClock(it.eta.finish_at_p50)} 完成
+频率
+题
+题数
+题次
+题次 · ICC(2,1)
+额外 #SBATCH 参数（可留空）
+验证并登录
+高优先级
+默认 n=3、上限 9；提交前按 n × 单次预估预扣，预算不足会直接拒绝。
+默认 ~/research-runs
+默认：主机工作目录
+（${items.length} 篇待读）
+（${money(it.cost_per_point)}/点）
+（${n} 个完成的 run）
+（不会自动合并）
+（可选）
+（已锁定，必填）
+（暂时没有可排序的实验）
+（本机）
+（正式提醒以保存后的设置为准）
+（缓存结果）
+（花费未计价，算不出元/点）
+（部署本应用的这台机器，不用配 SSH）。代码放在
+（锁定于 {{ r.criteria_locked_at|timestamp }}）
+（错误号 ${String(e.requestId).slice(0, 8)}）
+，不会自动重跑。
+，估算花费 ${row.billable ? '¥' + Number(row.cost || 0).toFixed(2) : '未计价（主机单价为 0）'}
+，共
+，未按文本读取）
+，沿用对比表中该组的参数配置，继续验证同一假设与判据是否稳定。
+，然后自动重新运行。
+，约 ¥${est.cost_p50}–${est.cost_p90}
+，请稍后重试
+，过长已截断，共
+：选中目录的绝对路径，取消为 null。 * 目录浏览走后端 SFTP/本机，前端只负责逐级展示与选择。 */ function openFolderPicker(opts = {}) { return new Promise(resolve => { const state = { path: opts.startPath ||
+；若想稳定检出
+；运行上限：${guardLimitText((EXP.guard || {}).limits || {})}
+？此操作不可撤销

@@ -41,7 +41,7 @@ bp = Blueprint("runs", __name__)
 
 
 def _create_run_row(eid, exp, host_id, code, ds_ids=None, params=None, batch_id=0,
-                    code_sha=None):
+                    code_sha=None, purpose="full"):
     """建 run 行 + 锁代码快照 + 数据版本 + 审计 + 事件，一次事务写完。
 
     返回 (run_id, seed, sha, snapshot)。批量运行里第一个子 run 提交快照，
@@ -51,7 +51,7 @@ def _create_run_row(eid, exp, host_id, code, ds_ids=None, params=None, batch_id=
     with db.transaction():
         run_id = db.create_run(eid, host_id, remote_dir="",
                                local_dir=workspace.exp_dir(eid),
-                               batch_id=batch_id, params=params)
+                               batch_id=batch_id, params=params, purpose=purpose)
         seed = int(os.environ.get("REKIT_SEED")
                    or random.SystemRandom().randint(1, 2147483647))
         db.update_run(run_id, env_json=json.dumps({"seed": seed}))
@@ -67,7 +67,8 @@ def _create_run_row(eid, exp, host_id, code, ds_ids=None, params=None, batch_id=
                      {"run_id": run_id, "sha": sha, "host_id": host_id,
                       "files": [f.get("path") for f in code.get("files", [])],
                       "batch_id": batch_id or 0, "params": params or {}},
-                     decision="批量运行" if batch_id else "开始运行", run_id=run_id)
+                     decision=("试跑" if purpose == "smoke" else
+                               ("批量运行" if batch_id else "开始运行")), run_id=run_id)
         db.add_event(eid, run_id, f"代码快照已锁定：{sha[:8]}", kind="stage")
         db.update_experiment(eid, status="running")
     return run_id, seed, sha, snapshot
@@ -428,6 +429,136 @@ def api_envcheck(eid):
     return jsonify(result)
 
 
+def _active_smoke_run(eid):
+    row = db.q1("""SELECT id FROM runs WHERE experiment_id=? AND purpose='smoke'
+                   AND status IN ('pending','uploading','setup','running')
+                   ORDER BY id DESC LIMIT 1""", (int(eid),))
+    return int((row or {}).get("id") or 0)
+
+
+def _start_smoke(eid, exp, host_id, d):
+    """H3：开跑前试跑。代码没写 REKIT_SMOKE 契约时只做静态检查，不建 run。"""
+    from core.execution import smoke as smoke_mod
+    try:
+        code = json.loads(exp["code_json"])
+    except Exception:
+        return jsonify({"error": "实验代码结构异常，请重新生成代码"}), 400
+    for f in code.get("files", []):
+        try:
+            text = workspace.read_file(eid, f["path"])
+            if text:
+                f["content"] = text
+        except Exception:
+            pass
+    if not smoke_mod.supports_smoke(code):
+        result = smoke_mod.static_check(
+            eid, code, host_id=host_id,
+            dataset_ids=_ids_arg(d.get("dataset_ids")),
+            uid=g._auth_user["id"])
+        db.add_audit(eid, "run", "试跑：代码不支持 REKIT_SMOKE，仅静态检查",
+                     {"mode": "static", "ok": result.get("ok"),
+                      "failed_items": [i.get("key") for i in result.get("failed_items") or []]},
+                     decision="仅静态检查")
+        return jsonify({"ok": bool(result.get("ok")), "purpose": "smoke",
+                        "run_id": 0, "static_only": True, "smoke": result,
+                        "message": result.get("note")})
+    running = _active_smoke_run(eid)
+    if running:
+        return jsonify({"error": "这个实验已有试跑在跑（run #%s），等它结束再试" % running,
+                        "run_id": running}), 409
+    # 试跑同样占并发槽；并发满时可排队
+    active, limit = db.active_run_count(), _max_active_runs()
+    if active >= limit:
+        if not d.get("queue"):
+            return jsonify({"error": f"当前已有 {active} 个运行在跑（上限 {limit}），"
+                                     f"稍后再试，或勾选「排队运行」"}), 409
+        qid = db.enqueue_run(eid, host_id, _ids_arg(d.get("dataset_ids")),
+                             g._auth_user["id"], purpose="smoke", **_queue_opts(d))
+        return jsonify({"ok": True, "purpose": "smoke", "queued": True,
+                        "queue_id": qid, "position": db.queue_position(qid),
+                        "max_active": limit})
+    project_id = int(exp.get("project_id") or 0)
+    estimate = db.estimate_run_budget(eid, host_id)
+    smoke_amount = round(float(estimate.get("amount") or 0) * smoke_mod.SMOKE_BUDGET_RATIO, 4)
+    reservation = None
+    if project_id and smoke_amount > 0:
+        reservation = db.budget_reserve(
+            project_id, smoke_amount,
+            note="试跑预扣（实验 #%s，正式预估的 1/10）" % eid)
+        if not reservation.get("ok"):
+            return jsonify({"ok": False, "blocked": "budget",
+                            "budget": reservation, "estimate": estimate}), 402
+    try:
+        run_id, seed, sha, snapshot = _create_run_row(
+            eid, exp, host_id, code, _ids_arg(d.get("dataset_ids")),
+            purpose="smoke")
+    except Exception as exc:
+        if reservation and reservation.get("reservation_id"):
+            db.budget_cancel_reservation(reservation["reservation_id"])
+        return jsonify({"error": crypto.redact("启动试跑失败：%s" % exc)}), 500
+    if reservation and reservation.get("reservation_id"):
+        db.budget_bind_run(reservation["reservation_id"], run_id)
+    bus.status(eid, "running", run_id)
+    from core.execution import worker as executor
+    delegated = executor.role() == "web"
+    if delegated:
+        bus.note(eid, "试跑已入队，等待执行器接手", "info", run_id)
+    else:
+        webdeps.bg(eid, "run", lambda _eid, _rid=run_id, _hid=host_id, _code=code,
+                   _seed=seed: _job_run(_eid, _rid, _hid, _code, _seed,
+                                        purpose="smoke"))
+    return jsonify({"ok": True, "purpose": "smoke", "run_id": run_id,
+                    "git_sha": sha, "seed": seed, "datasets": snapshot,
+                    "delegated": delegated,
+                    "timeout_sec": smoke_mod.SMOKE_TIMEOUT_SEC,
+                    "note": "试跑只验证能启动，不验证效果"})
+
+
+@bp.get("/api/runs/<int:rid>/smoke")
+def api_run_smoke(rid):
+    """H3：试跑结论（静态检查不建 run，所以这里只查真实试跑）。"""
+    run = own_run_or_404(rid, "read")
+    from core.execution import smoke as smoke_mod
+    data = smoke_mod.load_result(dict(run))
+    tail = []
+    try:
+        tail = json.loads(run.get("smoke_json") or "{}").get("log_tail") or []
+    except Exception:
+        tail = []
+    return jsonify({
+        "run_id": int(rid),
+        "purpose": run.get("purpose") or "full",
+        "status": run.get("status"),
+        "exit_code": run.get("exit_code"),
+        "result": data,
+        "log_tail": tail if isinstance(tail, list) else [],
+    })
+
+
+@bp.get("/api/experiments/<int:eid>/smoke")
+def api_exp_smoke(eid):
+    """H3：最近一次试跑 + 是否支持试跑契约 + 项目开关。"""
+    exp = own_exp_or_404(eid, "read")
+    from core.execution import smoke as smoke_mod
+    try:
+        code = json.loads(exp.get("code_json") or "{}")
+    except Exception:
+        code = {}
+    run = db.latest_smoke_run(eid)
+    last = smoke_mod.last_passed(eid)
+    return jsonify({
+        "supports": smoke_mod.supports_smoke(code),
+        "has_code": bool((code or {}).get("files")),
+        "require_smoke": smoke_mod.requires_smoke(exp.get("project_id") or 0),
+        "last_passed_at": (last or {}).get("finished_at") or 0,
+        "run": ({"id": run.get("id"), "status": run.get("status"),
+                 "purpose": run.get("purpose"),
+                 "finished_at": run.get("finished_at"),
+                 "smoke_json": run.get("smoke_json") or ""} if run else None),
+        "timeout_sec": smoke_mod.SMOKE_TIMEOUT_SEC,
+    })
+
+
 @bp.post("/api/experiments/<int:eid>/run")
 def api_run(eid):
     exp = own_exp_or_404(eid, "run")
@@ -442,6 +573,10 @@ def api_run(eid):
     host_id, host_err = _resolve_run_host(exp, d)
     if host_err:
         return jsonify({"error": host_err}), 400
+    # H3：purpose=smoke 走试跑；老客户端不带这个字段时行为完全不变
+    purpose = "smoke" if str(d.get("purpose") or "").lower() == "smoke" else "full"
+    if purpose == "smoke":
+        return _start_smoke(eid, exp, host_id, d)
     # E5：调用方显式要求先体检时，fail 项阻塞启动（可 force 跳过并写审计）；
     # 不带 envcheck 参数的旧客户端行为完全不变。
     if d.get("envcheck") or d.get("skip_envcheck"):
@@ -457,11 +592,25 @@ def api_run(eid):
                                 "envcheck": result}), 409
             db.add_audit(eid, "run", "强制跳过未通过的环境体检",
                          {"envcheck": result}, decision="强制继续")
+    # H3：项目开了「正式运行前必须试跑」时，要求最近一次试跑通过且代码没再改过
+    from core.execution import smoke as smoke_mod
+    if smoke_mod.requires_smoke(exp.get("project_id") or 0):
+        last = smoke_mod.last_passed(eid)
+        newest = workspace.newest_mtime(eid)
+        if not last or float(last.get("finished_at") or 0) < newest - 1:
+            db.add_audit(eid, "run", "正式运行被拦下：项目要求先试跑",
+                         {"last_smoke": (last or {}).get("id") or 0,
+                          "code_mtime": newest}, decision="未启动")
+            return jsonify({"ok": False, "blocked": "smoke_required",
+                            "error": "本项目要求正式运行前先通过试跑（最近一次试跑通过后代码又改过，"
+                                     "请重新试跑）", "need_smoke": True}), 409
     code = json.loads(exp["code_json"])
-    # 把本地可能被手动改过的文件同步进 code 结构
+    # 把本地可能被手动改过的文件同步进 code 结构（读不到就保留 code_json 里的内容）
     for f in code.get("files", []):
         try:
-            f["content"] = workspace.read_file(eid, f["path"])
+            text = workspace.read_file(eid, f["path"])
+            if text:
+                f["content"] = text
         except Exception:
             pass
     # F1：本次使用的数据版本（不传则不绑定）
@@ -522,6 +671,9 @@ def api_run(eid):
         return jsonify({"error": msg}), 500
     if reservation and reservation.get("reservation_id"):
         db.budget_bind_run(reservation["reservation_id"], run_id)
+    run_deadline = _parse_deadline(d.get("deadline_at"))
+    if run_deadline > time.time():
+        db.ex("UPDATE runs SET deadline_at=? WHERE id=?", (run_deadline, run_id))
     bus.status(eid, "running", run_id)
     try:
         data_drift.warn_on_start(eid, run_id)
@@ -1127,6 +1279,27 @@ def api_batch_cancel(eid, bid):
                      {"batch_id": int(bid), "cancelled_trials": n},
                      decision="取消 HPO 批次")
         return jsonify({"ok": True, "kind": "hpo", "cancelled": n})
+    if kind == "replication":
+        made = db.q1("SELECT COUNT(*) AS n FROM runs WHERE batch_id=?", (int(bid),))
+        total = int(batch.get("n") or batch.get("total") or 0)
+        db.update_run_batch(bid, started=_PIPELINE_CANCELLED,
+                            note="已取消（保留了已跑完的重复 run）")
+        unstarted = max(0, total - int((made or {}).get("n") or 0))
+        db.add_audit(eid, "batch", "取消多种子重复批次",
+                     {"batch_id": int(bid), "unstarted": unstarted},
+                     decision="取消重复批次")
+        return jsonify({"ok": True, "kind": "replication", "cancelled": unstarted})
+    if kind == "ablation":
+        made = db.q1("SELECT COUNT(*) AS n FROM runs WHERE batch_id=?", (int(bid),))
+        total = int(batch.get("total") or 0)
+        db.update_run_batch(bid, started=_PIPELINE_CANCELLED,
+                            note="已取消（保留了已跑完的消融 run）")
+        n = db.cancel_queue_for_batch(bid)
+        unstarted = max(0, total - int((made or {}).get("n") or 0))
+        db.add_audit(eid, "batch", "取消消融批次",
+                     {"batch_id": int(bid), "unstarted": unstarted},
+                     decision="取消消融批次")
+        return jsonify({"ok": True, "kind": "ablation", "cancelled": unstarted})
     if kind == "matrix":
         made = db.q1("SELECT COUNT(*) AS n FROM runs WHERE batch_id=?", (int(bid),))
         total = int(batch.get("total") or 0)
@@ -1226,6 +1399,100 @@ def start_matrix_batch(eid, exp, host_id, matrix, combos, uid, ds_ids=None, note
     return batch_id
 
 
+# ---------------- 第二十二版 J3：消融批次 ----------------
+
+def _ablation_worker(eid, bid, host_id, uid, code, ds_ids, cfg, exp):
+    """串行跑完消融变体：同 seed 组、同代码快照、同数据版本；单 run 失败不中断整批。"""
+    from core.analysis import ablation as ablation_mod
+    combos = ablation_mod.expand(cfg)
+    try:
+        with config.as_user(uid):
+            db.update_run_batch(bid, started=1)
+        parent_sha = ""
+        for idx, spec in enumerate(combos, 1):
+            if _batch_cancelled(bid):
+                break
+            try:
+                with config.as_user(uid):
+                    run_id, _seed, sha, _snap = _create_run_row(
+                        eid, exp, host_id, code, ds_ids, params=spec["params"],
+                        batch_id=bid, code_sha=parent_sha)
+                    parent_sha = sha
+                    db.update_run(
+                        run_id,
+                        env_json=json.dumps({"seed": int(spec["seed"]),
+                                             "ablation": spec["name"]},
+                                            ensure_ascii=False),
+                        ablation_json=json.dumps({
+                            "variant": spec["name"], "role": spec["role"],
+                            "note": spec.get("note") or "", "batch_id": bid,
+                            "seed": int(spec["seed"])}, ensure_ascii=False),
+                        tag="消融")
+                    db.add_event(
+                        eid, run_id,
+                        "消融 %d/%d：%s（seed=%s）" % (
+                            idx, len(combos), spec["name"], spec["seed"]),
+                        kind="stage")
+                    ssh_runner.deploy_and_launch(
+                        run_id, host_id, eid, code, seed=int(spec["seed"]),
+                        params=spec["params"])
+                _wait_run(run_id)
+            except Exception as e:
+                msg = crypto.redact("消融 %d/%d（%s）失败：%s" % (
+                    idx, len(combos), spec.get("name") or "?", e))
+                try:
+                    with config.as_user(uid):
+                        db.add_event(eid, None, msg, kind="error", level="error")
+                except Exception:
+                    pass
+                continue
+        with config.as_user(uid):
+            if not _batch_cancelled(bid):
+                db.update_run_batch(bid, started=2)
+        bus.note(eid, "消融批次结束（共 %d 个 run）" % len(combos), "info", None)
+    except Exception:
+        log.exception("[ablation] 批次 %s 异常", bid)
+
+
+def _create_ablation_batch(eid, exp, d, host_id):
+    """创建 kind='ablation' 批次：校验 base / variants / seeds → 落批次 → 起 worker。"""
+    from core.analysis import ablation as ablation_mod
+    try:
+        cfg = ablation_mod.normalize_config(d)
+    except ValueError as exc:
+        return _fail(str(exc), 400)
+    combos = ablation_mod.expand(cfg)
+    code = json.loads(exp["code_json"])
+    for f in code.get("files", []):
+        try:
+            f["content"] = workspace.read_file(eid, f["path"])
+        except Exception:
+            pass
+    ds_ids = _ids_arg(d.get("dataset_ids"))
+    uid = g._auth_user["id"]
+    matrix = {"base": cfg["base"], "variants": cfg["variants"],
+              "seeds": cfg["seeds"], "base_name": cfg["base_name"]}
+    bid = db.create_run_batch(
+        eid, host_id, matrix, len(combos),
+        note=d.get("note") or "消融批次（%d 个变体 × %d seed）" % (
+            len(cfg["variants"]) + 1, cfg["size"]),
+        uid=uid, kind="ablation", variants=cfg)
+    if not bid:
+        return jsonify({"error": "创建消融批次失败"}), 500
+    db.add_audit(eid, "batch", "创建消融批次",
+                 {"batch_id": int(bid), "base": cfg["base"],
+                  "variants": [v["name"] for v in cfg["variants"]],
+                  "seeds": cfg["seeds"], "total": len(combos)},
+                 decision="消融实验")
+    threading.Thread(target=_ablation_worker,
+                     args=(eid, bid, host_id, uid, code, ds_ids, cfg, dict(exp)),
+                     daemon=True, name="ablation-%s" % bid).start()
+    return jsonify({"ok": True, "kind": "ablation", "batch_id": bid,
+                    "total": len(combos), "seeds": cfg["seeds"],
+                    "variants": [v["name"] for v in cfg["variants"]],
+                    "base": cfg["base_name"]})
+
+
 @bp.post("/api/experiments/<int:eid>/batches")
 def api_batch_create(eid):
     exp = own_exp_or_404(eid, "run")
@@ -1239,7 +1506,10 @@ def api_batch_create(eid):
     host_id, host_err = _resolve_run_host(exp, d)
     if host_err:
         return jsonify({"error": host_err}), 400
-    if str(d.get("kind") or "matrix") == "hpo":
+    kind = str(d.get("kind") or "matrix")
+    if kind == "ablation":
+        return _create_ablation_batch(eid, exp, d, host_id)
+    if kind == "hpo":
         return _create_hpo_batch(eid, exp, d, host_id)
     combos = _expand_matrix(d.get("matrix"))
     if not combos:
@@ -1255,6 +1525,238 @@ def api_batch_create(eid):
     if not batch_id:
         return jsonify({"error": "创建批量任务失败"}), 500
     return jsonify({"ok": True, "batch_id": batch_id, "total": len(combos)})
+
+
+# ---------------- 第二十版 H6：多种子重复 ----------------
+_REPL_CANCELLED = _PIPELINE_CANCELLED
+
+
+def _stage_code(eid, bid, code):
+    """把历史代码快照落到隐藏暂存目录，供 deploy 从那里上传（不改当前工作区）。"""
+    base = os.path.join(workspace.exp_dir(eid), ".replicate-%s" % int(bid))
+    for f in (code.get("files") or []):
+        rel = str(f.get("path") or "").strip()
+        content = f.get("content") or ""
+        if not rel or rel.startswith("/") or ".." in rel.split("/"):
+            continue
+        full = os.path.join(base, rel)
+        if os.path.commonpath([os.path.abspath(base), os.path.abspath(full)]) !=                 os.path.abspath(base):
+            continue
+        os.makedirs(os.path.dirname(full) or base, exist_ok=True)
+        with open(full, "w", encoding="utf-8") as fh:
+            fh.write(content)
+    return base
+
+
+def _cleanup_stage(path):
+    try:
+        import shutil
+        shutil.rmtree(path, ignore_errors=True)
+    except Exception:
+        pass
+
+
+def _source_code(exp, source):
+    """优先用源 run 的代码快照；快照不可用时退回当前工作区代码并说明。"""
+    from core.integration import gitlineage
+    sha = str(source.get("git_sha") or "")
+    code, note = None, ""
+    if sha and gitlineage.available():
+        try:
+            code = gitlineage.code_at(exp["id"], sha)
+        except Exception as exc:
+            note = "源 run 的代码快照读取失败（%s），改用当前工作区代码" % str(exc)[:120]
+    if not code or not (code.get("files") or []):
+        code = json.loads(exp.get("code_json") or "{}")
+        if not code.get("files"):
+            raise ValueError("源 run 没有可复用的代码快照")
+        if not note and sha:
+            note = "源 run 的代码快照为空，改用当前工作区代码"
+    return code, note
+
+
+def _wait_run_done(run_id, timeout=24 * 3600, poll=5):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        row = db.get_run(run_id)
+        if not row:
+            return "lost"
+        st = str(row.get("status") or "")
+        if st in ("finished", "failed", "lost", "stopped", "cancelled", "canceled"):
+            return st
+        time.sleep(poll)
+    return "timeout"
+
+
+def _replication_worker(eid, bid, host_id, uid, seeds, source, ds_json, exp,
+                        code, stage):
+    from core.analysis import replication as repl_mod
+    params = {}
+    try:
+        params = json.loads(source.get("params_json") or "{}") or {}
+    except Exception:
+        params = {}
+    # 续跑路径不应该被复制：重复实验是从头跑的 n 次
+    params.pop("resume_from", None)
+    try:
+        # 整个批次都在实验归属用户的上下文里跑：部署 / 监控 / 写库都按这个用户，
+        # 否则会落到默认 admin，run 的状态更新会被权限过滤掉。
+        with config.as_user(uid):
+            db.update_run_batch(bid, started=1)
+            for idx, seed in enumerate(seeds, 1):
+                batch = db.get_run_batch(bid) or {}
+                if int(batch.get("started") or 0) == _REPL_CANCELLED:
+                    break
+                run_id = db.create_run(eid, host_id, remote_dir="",
+                                       local_dir=workspace.exp_dir(eid),
+                                       batch_id=bid, params=params, tag="重复验证")
+                db.update_run(run_id,
+                              env_json=json.dumps({"seed": seed,
+                                                   "replicate_of": int(source["id"])}),
+                              git_sha=source.get("git_sha") or "",
+                              dataset_json=source.get("dataset_json") or "",
+                              replicate_of_run_id=int(source["id"]))
+                db.update_experiment(eid, status="running")
+                db.add_audit(eid, "run", "多种子重复：第 %d/%d 次" % (idx, len(seeds)),
+                             {"batch_id": int(bid), "run_id": run_id,
+                              "source_run_id": int(source["id"]), "seed": seed},
+                             decision="重复验证", run_id=run_id)
+                db.add_event(eid, run_id, "重复验证 %d/%d：seed=%s" % (idx, len(seeds), seed),
+                             kind="stage")
+                try:
+                    ssh_runner.deploy_and_launch(run_id, host_id, eid, code, seed=seed,
+                                                 params=params, files_dir=stage)
+                except Exception as exc:
+                    db.add_event(eid, run_id,
+                                 "重复验证启动失败：%s" % crypto.redact(str(exc))[:300],
+                                 kind="error", level="error")
+                    continue
+                _wait_run_done(run_id, poll=5)
+            data = repl_mod.summary(bid) or {}
+            cancelled = int((db.get_run_batch(bid) or {}).get("started") or 0) == _REPL_CANCELLED
+            db.update_run_batch(
+                bid, started=_REPL_CANCELLED if cancelled else 2,
+                summary_json=json.dumps(data, ensure_ascii=False),
+                note="已取消（保留了已跑完的重复 run）" if cancelled else
+                     ("重复验证完成：%d/%d 次跑完" % (data.get("finished_n") or 0,
+                                                     len(seeds))))
+            db.settle_batch_budget(bid)
+        bus.note(eid, "重复验证结束：%d/%d 次成功" % (
+            (data.get("finished_n") or 0), len(seeds)),
+            "info" if not cancelled else "warn", None)
+    except Exception:
+        log.exception("[replication] 批次 %s 异常", bid)
+    finally:
+        _cleanup_stage(stage)
+
+
+@bp.post("/api/runs/<int:rid>/replicate")
+def api_run_replicate(rid):
+    """提交多种子重复：复用源 run 的代码快照 / 数据版本 / 参数与主机。"""
+    source = own_run_or_404(rid, "run")
+    exp = own_exp_or_404(source["experiment_id"], "run")
+    from core.analysis import replication as repl_mod
+    if source.get("source") == "imported":
+        return jsonify({"error": "外部导入的 run 没有代码快照，不能作为重复源"}), 400
+    if str(source.get("status") or "") != "finished":
+        return jsonify({"error": "只能对一个已完成的 run 做重复验证"}), 400
+    d = request.get_json(silent=True) or {}
+    n = repl_mod.normalize_n(d.get("n"))
+    policy = "fixed_list" if str(d.get("seed_policy") or "") == "fixed_list" else "random"
+    try:
+        seeds = repl_mod.seeds_for(n, policy, d.get("seeds"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    active = db.q1("SELECT id FROM run_batches WHERE experiment_id=? AND kind='replication' "
+                   "AND started IN (0,1) LIMIT 1", (int(exp["id"]),))
+    if active:
+        return jsonify({"error": "这个实验已有进行中的重复批次（#%s），先等它结束"
+                                 % active["id"]}), 409
+    host_id = int(d.get("host_id") or source.get("host_id") or 0)
+    if not own_host_or_404_safe(host_id):
+        return jsonify({"error": "执行机不存在"}), 400
+    try:
+        code, code_note = _source_code(exp, source)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    ds_json = source.get("dataset_json") or ""
+    # 预算：提交时按 n × 单次预估一次预扣；不足直接拒绝
+    project_id = int(exp.get("project_id") or 0)
+    estimate = db.estimate_run_budget(exp["id"], host_id)
+    unit = float(estimate.get("amount") or 0)
+    total_amount = round(unit * n, 4)
+    matrix = {"seeds": seeds, "replicate_of": int(rid)}
+    bid = db.create_run_batch(exp["id"], host_id, matrix, n, uid=g._auth_user["id"],
+                              kind="replication", note="多种子重复 x%d" % n,
+                              source_run_id=int(rid), n=n, seed_policy=policy)
+    if not bid:
+        return jsonify({"error": "创建重复批次失败"}), 500
+    reservation = None
+    if project_id and total_amount > 0:
+        reservation = db.budget_reserve(
+            project_id, total_amount, batch_id=bid,
+            note="重复验证预扣（实验 #%s，%d × 单次预估 %.2f）" % (exp["id"], n, unit))
+        if not reservation.get("ok"):
+            db.update_run_batch(bid, started=_REPL_CANCELLED,
+                                note="预算不足，未启动（%d × 单次预估）" % n)
+            return jsonify({"ok": False, "blocked": "budget",
+                            "batch_id": bid, "budget": reservation,
+                            "estimate": estimate, "total": total_amount}), 402
+    stage = _stage_code(exp["id"], bid, code)
+    db.add_audit(exp["id"], "batch", "提交多种子重复",
+                 {"batch_id": int(bid), "source_run_id": int(rid), "n": n,
+                  "seeds": seeds, "seed_policy": policy,
+                  "total_estimate": total_amount, "code_note": code_note},
+                 decision="重复验证")
+    threading.Thread(target=_replication_worker,
+                     args=(exp["id"], bid, host_id, g._auth_user["id"], seeds,
+                           dict(source), ds_json, dict(exp), code, stage),
+                     daemon=True, name="replication-%s" % bid).start()
+    return jsonify({"ok": True, "batch_id": bid, "n": n, "seeds": seeds,
+                    "seed_policy": policy, "source_run_id": int(rid),
+                    "total_estimate": total_amount, "code_note": code_note,
+                    "note": "这是 %d 倍卡时；提交后不能撤销已产生的 run" % n})
+
+
+@bp.get("/api/experiments/<int:eid>/batches/<int:bid>/replication")
+def api_replication_summary(eid, bid):
+    """重复批次汇总；?baseline=<run_id> 时附「差值是否落在种子噪声内」。"""
+    own_exp_or_404(eid, "read")
+    batch = db.get_run_batch(bid)
+    if not batch or int(batch.get("experiment_id") or 0) != int(eid):
+        return jsonify({"error": "批次不存在"}), 404
+    from core.analysis import replication as repl_mod
+    data = repl_mod.summary(bid)
+    if not data:
+        return jsonify({"error": "批次不存在"}), 404
+    baseline = request.args.get("baseline", type=int) or 0
+    if not baseline:
+        baseline = int(batch.get("source_run_id") or 0)
+    compare = repl_mod.compare_to_baseline(bid, baseline) if baseline else None
+    return jsonify({"ok": True, "batch": {
+        "id": int(bid), "kind": batch.get("kind"), "n": batch.get("n"),
+        "started": batch.get("started"), "source_run_id": batch.get("source_run_id"),
+        "seed_policy": batch.get("seed_policy"),
+        "note": batch.get("note") or ""}, "summary": data, "compare": compare})
+
+
+@bp.get("/api/experiments/<int:eid>/batches/<int:bid>/ablation")
+def api_ablation_summary(eid, bid):
+    """J3：消融表（含失败 / 缺失变体行、Δ 与 CI、成本 / 耗时 Δ）。"""
+    own_exp_or_404(eid, "read")
+    batch = db.get_run_batch(bid)
+    if not batch or int(batch.get("experiment_id") or 0) != int(eid):
+        return jsonify({"error": "批次不存在"}), 404
+    if str(batch.get("kind") or "matrix") != "ablation":
+        return jsonify({"error": "只有消融批次支持消融表"}), 400
+    from core.analysis import ablation as ablation_mod
+    table = ablation_mod.table_for_batch(bid, metric=str(
+        request.args.get("metric") or "").strip())
+    if not table:
+        return jsonify({"error": "批次不存在"}), 404
+    return jsonify({"ok": True, "batch": {
+        "id": int(bid), "kind": batch.get("kind"), "started": batch.get("started"),
+        "total": batch.get("total")}, "table": table})
 
 
 @bp.get("/api/experiments/<int:eid>/batches")
@@ -1304,6 +1806,11 @@ def api_batch_detail(eid, bid):
             "ok": len([t for t in trials if t["state"] == "finished"]),
             "pruned": len([t for t in trials if t["state"] == "pruned"]),
             "total": len(trials)}
+    # J3：消融批次附固定列的消融表（变体 / Δ / CI / 成本耗时 Δ / 状态）
+    if str(batch.get("kind") or "matrix") == "ablation":
+        from core.analysis import ablation as ablation_mod
+        out["ablation"] = ablation_mod.table_for_batch(
+            bid, metric=str(request.args.get("metric") or "").strip())
     # A5：成本归因 —— 每组花费 + 参数组合；给了 metric 时还算「每提升 1 点花多少」
     metric = str(request.args.get("metric") or "").strip()
     if metric and metric not in metric_names:
@@ -1501,6 +2008,66 @@ def api_summarize(rid):
         return jsonify(s)
     except Exception as e:
         return jsonify({"error": crypto.redact(str(e))}), 500
+
+
+@bp.get("/api/runs/<int:rid>/eta")
+def api_run_eta(rid):
+    """H4：运行进度区间预测。完成 / 试跑的 run 直接回最后记录。"""
+    run = own_run_or_404(rid, "read")
+    from core.analysis import eta as eta_mod
+    if str(run.get("purpose") or "full") == "smoke":
+        return jsonify({"ok": False, "error": "试跑不做进度预测"}, 400)
+    data = eta_mod.load(dict(run))
+    if str(run.get("status") or "") in ("pending", "uploading", "setup", "running"):
+        data = eta_mod.refresh(rid, check=False) or data
+    if not data:
+        data = eta_mod.estimate(dict(run), log_lines=(run.get("log_tail") or "").split("\n"))
+        eta_mod.save(rid, data)
+    return jsonify({"ok": True, "eta": data, "deadline_at": float(run.get("deadline_at") or 0),
+                    "alerts_enabled": eta_mod._project_alerts_on(
+                        (db.get_experiment(run["experiment_id"]) or {}).get("project_id") or 0)})
+
+
+def _parse_deadline(raw):
+    """「最晚跑完时间」容忍时间戳与 YYYY-MM-DD HH:MM；解析不了返回 0。"""
+    if raw in (None, "", 0, "0"):
+        return 0.0
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        pass
+    text = str(raw).strip()
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S",
+                "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return time.mktime(time.strptime(text, fmt))
+        except ValueError:
+            continue
+    return 0.0
+
+
+@bp.post("/api/runs/<int:rid>/deadline")
+def api_run_deadline(rid):
+    """H4：设置 / 清除「最晚跑完时间」。0 或空表示清除。"""
+    run = own_run_or_404(rid, "write")
+    d = request.get_json(silent=True) or {}
+    raw = d.get("deadline_at")
+    if raw in (None, "", 0, "0"):
+        db.ex("UPDATE runs SET deadline_at=0 WHERE id=?", (int(rid),))
+        return jsonify({"ok": True, "deadline_at": 0})
+    ts = _parse_deadline(raw)
+    if ts <= 0:
+        return jsonify({"error": "时间格式无法识别，用 YYYY-MM-DD HH:MM"}), 400
+    if ts <= time.time():
+        return jsonify({"error": "最晚跑完时间要晚于现在"}), 400
+    db.ex("UPDATE runs SET deadline_at=? WHERE id=?", (float(ts), int(rid)))
+    exp = db.get_experiment(run["experiment_id"]) or {}
+    db.add_audit(run["experiment_id"], "run", "设置最晚跑完时间",
+                 {"run_id": int(rid), "deadline_at": float(ts),
+                  "deadline": time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))},
+                 decision="ETA 提醒口径")
+    return jsonify({"ok": True, "deadline_at": float(ts),
+                    "experiment_id": int(exp.get("id") or run["experiment_id"])})
 
 
 @bp.post("/api/runs/<int:rid>/stop")

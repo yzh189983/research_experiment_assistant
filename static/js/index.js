@@ -17,12 +17,19 @@ if (toggleCreate) toggleCreate.onclick = () => {
   const show = createPanel.style.display === 'none';
   createPanel.style.display = show ? '' : 'none';
   toggleCreate.textContent = show ? '收起创建面板' : '＋ 新建实验';
-  if (show) createPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (show) createPanel.scrollIntoView({ behavior: scrollAnim(), block: 'start' });
 };
 const onbCreate = document.getElementById('onb-create');
 if (onbCreate) onbCreate.onclick = () => {
   if (toggleCreate && createPanel.style.display === 'none') toggleCreate.click();
 };
+// F2：⌘K「新建实验」动作跳到 /?new=1，直接展开创建面板
+try {
+  if (createPanel && new URLSearchParams(location.search).get('new') === '1'
+      && createPanel.style.display === 'none' && toggleCreate) {
+    toggleCreate.click();
+  }
+} catch (e) { /* 旧浏览器忽略 */ }
 
 document.getElementById('btn-pick-file').onclick = () => fileInput.click();
 
@@ -119,6 +126,7 @@ function renderCodeChip() {
     total >= 1024 * 1024 ? `${(total / 1024 / 1024).toFixed(2)} MB`
       : total >= 1024 ? `${(total / 1024).toFixed(0)} KB` : `${total} B`;
   codeChip.hidden = false;
+  if (typeof updateCreateSummary === 'function') updateCreateSummary();
 }
 
 function setBaselinePick(list) {
@@ -159,6 +167,7 @@ if (codeInput) {
   document.getElementById('btn-clear-code').onclick = () => {
     baselineFiles = [];
     renderCodeChip();
+    if (typeof updateCreateSummary === 'function') updateCreateSummary();
   };
 }
 
@@ -253,7 +262,13 @@ templateSel.onchange = async () => {
 
 document.getElementById('btn-toggle-batch').onclick = () => {
   const p = document.getElementById('batch-panel');
+  const adv = document.getElementById('create-advanced');
+  if (p.style.display === 'none' && adv) adv.open = true;
   p.style.display = p.style.display === 'none' ? '' : 'none';
+  if (p.style.display !== 'none') {
+    const ta2 = document.getElementById('batch-params');
+    if (ta2) ta2.focus();
+  }
 };
 
 document.getElementById('btn-batch-create').onclick = async () => {
@@ -570,10 +585,42 @@ document.getElementById('cmp-retry').onclick = async () => {
   finally { stopHint(); btn.disabled = false; }
 };
 
+let pendingIdeaId = 0;
+
+/* H1：从项目「想法池」点「转为实验」进来时，只预填标题 / 正文 / 文献，不生成方案或代码 */
+(function prefillFromIdea() {
+  let prefill = null;
+  try { prefill = JSON.parse(sessionStorage.getItem('rekit.ideaPrefill') || 'null'); } catch (_) {}
+  if (!prefill) return;
+  sessionStorage.removeItem('rekit.ideaPrefill');
+  pendingIdeaId = Number(prefill.idea_id) || 0;
+  const titleEl = document.getElementById('new-title');
+  if (titleEl) titleEl.value = prefill.title || '';
+  if (ta) ta.value = prefill.innovation || '';
+  if (prefill.project_id && projectSel) {
+    projectSel.value = String(prefill.project_id);
+    projectSel.dispatchEvent(new Event('change'));
+  }
+  if (typeof openCreatePanel === 'function') openCreatePanel();
+  if (createPanel) {
+    const note = document.createElement('div');
+    note.className = 'tiny';
+    note.id = 'idea-prefill-note';
+    note.style.marginTop = '6px';
+    note.textContent = `来自研究想法 #${prefill.idea_id}：创建实验后会挂回原想法`
+      + ((prefill.refs || []).length ? `并带上 ${prefill.refs.length} 篇关联文献` : '');
+    if (titleEl && titleEl.parentElement) titleEl.parentElement.appendChild(note);
+  }
+})();
+
 document.getElementById('btn-create').onclick = async () => {
   const title = document.getElementById('new-title').value.trim();
   const innovation = ta.value.trim();
-  if (innovation.length < 10) return toast('创新点至少写 10 个字', true);
+  if (typeof validateCreateFields === 'function') validateCreateFields(true);
+  if (innovation.length < 10) {
+    if (ta && ta.focus) ta.focus();
+    return toast('创新点至少写 10 个字', true);
+  }
   const btn = document.getElementById('btn-create');
   btn.disabled = true; btn.textContent = '创建中…'; startHint(btn, '创建中…');
   try {
@@ -593,6 +640,17 @@ document.getElementById('btn-create').onclick = async () => {
         // 实验已经建好了，不能因为代码没传上去就丢掉它：提示后照常进实验页
         toast('实验已创建，但 baseline 上传失败：' + e.message, true);
         await new Promise(res => setTimeout(res, 1600));
+      }
+    }
+    // H1：想法转实验——回填状态并把文献挂到实验上（失败不阻塞创建结果）
+    if (pendingIdeaId) {
+      try {
+        await api(`/api/ideas/${pendingIdeaId}/promote`, {
+          method: 'POST', body: { experiment_id: r.id }
+        });
+      } catch (e) {
+        toast('实验已创建，但没能挂回原想法：' + e.message, true);
+        await new Promise(res => setTimeout(res, 1200));
       }
     }
     // 实验已经建成，草稿使命结束：静默清掉，避免下次误以为还没创建
@@ -767,6 +825,27 @@ document.getElementById('btn-create').onclick = async () => {
     return g;
   }
 
+  function homeRunMeta(e) {
+    // F1：与模板同一结构；「加载更多」渲染的新卡片也带最近一次正式运行
+    if (!e.last_run_id) {
+      return '<div class="home-exp-run" data-last-run=""><span class="home-exp-run-none" data-i18n="home.card.noRun">还没有运行</span></div>';
+    }
+    const t = e.last_run_at ? fmt.time(e.last_run_at) : '—';
+    const st = e.last_run_status || '';
+    const stLabel = (typeof statusLabel === 'function') ? statusLabel(st) : st;
+    const hasMetric = e.last_metric_name && e.last_metric_value !== null && e.last_metric_value !== undefined;
+    return '<div class="home-exp-run" data-last-run="' + esc(String(e.last_run_id)) + '">'
+      + '<span class="home-exp-run-time">' + esc(t) + '</span>'
+      + '<span class="home-exp-run-sep" aria-hidden="true">·</span>'
+      + '<span class="home-exp-run-status st-' + esc(st) + '" data-i18n="status.' + esc(st) + '">' + esc(stLabel) + '</span>'
+      + (hasMetric
+        ? '<span class="home-exp-run-sep" aria-hidden="true">·</span>'
+          + '<span class="home-exp-metric mono" data-i18n-raw>' + esc(e.last_metric_name) + ' '
+          + Number(e.last_metric_value).toFixed(3) + '</span>'
+        : '')
+      + '</div>';
+  }
+
   function cardHtml(e) {
     const tags = e.tags ? `<div class="home-exp-tags">${esc(e.tags)}</div>` : '';
     const del = e.project_role === 'owner'
@@ -785,6 +864,7 @@ document.getElementById('btn-create').onclick = async () => {
         </div>
         <b data-i18n-raw>${esc(e.title)}</b>
         <small>No. ${String(e.id).padStart(3, '0')} · ${e.run_count || 0} <span data-i18n="common.runs">次运行</span> · ${esc(e.project_role || '')}</small>
+        ${homeRunMeta(e)}
         ${tags}
       </a>${del}</div>`;
   }
@@ -1049,7 +1129,7 @@ function openCreatePanel() {
     createPanel.style.display = '';
     if (toggleCreate) toggleCreate.textContent = '收起创建面板';
   }
-  createPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  createPanel.scrollIntoView({ behavior: scrollAnim(), block: 'start' });
 }
 
 /* 「检测下载能力 / 检测 GPU / 选择文件夹」共用：把执行目标收敛成能发请求的形态 */
@@ -1132,6 +1212,8 @@ function fillDraft(d) {
   document.getElementById('remote-subdir').value = d.remote_subdir || '';
   document.getElementById('remote-subdir').title = d.remote_subdir || '';
   document.getElementById('download-source').value = d.download_source || '';
+  if (typeof updateCreateSummary === 'function') updateCreateSummary();
+  if (typeof validateCreateFields === 'function') validateCreateFields(false);
   openCreatePanel();
   toast('已恢复上次草稿，可接着填写');
 }
@@ -1263,4 +1345,101 @@ function renderDraftBanner() {
   };
   // 重进页面/没点过时不改动默认提示
   if (!hint.textContent.trim()) hint.textContent = defaultHint;
+})();
+
+
+/* ---------- F3：新建实验分层表单（高级项摘要 / 就地校验 / 底部主操作） ---------- */
+function updateCreateSummary() {
+  const el = document.getElementById('create-advanced-state');
+  if (!el) return;
+  const local = document.getElementById('exec-local');
+  const hostSel = document.getElementById('exec-host');
+  let exec = '本机';
+  if (local && !local.checked) {
+    const opt = hostSel && hostSel.selectedOptions && hostSel.selectedOptions[0];
+    exec = opt ? ('服务器 · ' + opt.textContent.trim()) : '服务器';
+  }
+  const base = (typeof baselineFiles !== 'undefined' && baselineFiles.length)
+    ? ('baseline ' + baselineFiles.length + ' 个文件') : '无 baseline';
+  const dl = document.getElementById('download-source');
+  const dlOpt = dl && dl.value && dl.selectedOptions && dl.selectedOptions[0];
+  const dlText = dlOpt ? dlOpt.textContent.trim() : '默认下载源';
+  el.textContent = exec + ' · ' + base + ' · ' + dlText;
+}
+
+function validateCreateFields(showErrors) {
+  const titleEl = document.getElementById('new-title');
+  const titleHint = document.getElementById('title-hint');
+  const innEl = document.getElementById('new-innovation');
+  const innHint = document.getElementById('innovation-hint');
+  const title = (titleEl && titleEl.value || '').trim();
+  const inn = (innEl && innEl.value || '').trim();
+  if (titleHint) {
+    if (!title) {
+      titleHint.textContent = showErrors ? '不填则记为「未命名实验」' : '';
+      titleHint.className = 'create-field-hint' + (showErrors ? ' err' : '');
+    } else if (title.length > 120) {
+      titleHint.textContent = '标题较长，建议控制在 120 字以内（当前 ' + title.length + ' 字）';
+      titleHint.className = 'create-field-hint err';
+    } else {
+      titleHint.textContent = '标题 ' + title.length + ' 字';
+      titleHint.className = 'create-field-hint ok';
+    }
+  }
+  if (innHint) {
+    if (!inn) {
+      innHint.textContent = showErrors ? '创新点描述至少写 10 个字' : '';
+      innHint.className = 'create-field-hint' + (showErrors ? ' err' : '');
+    } else if (inn.length < 10) {
+      innHint.textContent = '还差 ' + (10 - inn.length) + ' 个字（至少 10 个字）';
+      innHint.className = 'create-field-hint err';
+    } else {
+      innHint.textContent = '已写 ' + inn.length + ' 字';
+      innHint.className = 'create-field-hint ok';
+    }
+  }
+  // 批量参数矩阵就地校验（只在面板可见时提示，避免占用创建状态文案）
+  const batchPanel = document.getElementById('batch-panel');
+  const batchParams = document.getElementById('batch-params');
+  const batchHint = document.getElementById('batch-hint');
+  if (batchPanel && batchParams && batchHint && batchPanel.style.display !== 'none'
+      && !batchHint.dataset.busy) {
+    const raw = batchParams.value.trim();
+    if (!raw) {
+      batchHint.textContent = '';
+      batchHint.style.color = '';
+    } else {
+      try {
+        const obj = JSON.parse(raw);
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('need object');
+        let combos = 1;
+        Object.keys(obj).forEach(k => {
+          const v = obj[k];
+          combos *= Array.isArray(v) ? Math.max(1, v.length) : 1;
+        });
+        if (combos > 50) {
+          batchHint.textContent = '共 ' + combos + ' 组，超过 50 组上限';
+          batchHint.style.color = 'var(--err)';
+        } else {
+          batchHint.textContent = '将生成 ' + combos + ' 个实验';
+          batchHint.style.color = 'var(--faint)';
+        }
+      } catch (e) {
+        batchHint.textContent = '参数矩阵不是合法 JSON（例如 {"lr":[0.01,0.001]}）';
+        batchHint.style.color = 'var(--err)';
+      }
+    }
+  }
+  return inn.length >= 10;
+}
+
+(function setupCreateLayering() {
+  if (!createPanel) return;
+  const refresh = () => { updateCreateSummary(); validateCreateFields(false); };
+  createPanel.addEventListener('input', refresh);
+  createPanel.addEventListener('change', refresh);
+  const dl = document.getElementById('download-source');
+  if (dl) dl.addEventListener('change', updateCreateSummary);
+  updateCreateSummary();
+  validateCreateFields(false);
 })();

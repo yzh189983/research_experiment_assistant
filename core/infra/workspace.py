@@ -125,3 +125,19 @@ def cleanup(experiment_id):
     d = os.path.join(WORKSPACE_DIR, "exp_" + _norm_eid(experiment_id))
     if os.path.isdir(d):
         shutil.rmtree(d, ignore_errors=True)
+
+
+def newest_mtime(experiment_id):
+    """工作区里最新的文件修改时间（H3：判断试跑之后代码有没有再改过）。"""
+    d = exp_dir(experiment_id)
+    newest = 0.0
+    for root, dirs, files in os.walk(d):
+        dirs[:] = [x for x in dirs if not x.startswith(".") and x != "__pycache__"]
+        for fn in files:
+            if fn.startswith("."):
+                continue
+            try:
+                newest = max(newest, os.path.getmtime(os.path.join(root, fn)))
+            except OSError:
+                continue
+    return newest

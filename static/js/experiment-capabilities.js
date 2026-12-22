@@ -388,6 +388,362 @@
     }).catch(e => { body.innerHTML = '<div class="tiny err">' + esc(e.message) + '</div>'; });
   }
 
+  /* ---------------- J2 错误分析台 ---------------- */
+  let EA = { reviews: [], artifacts: [], columns: [], preview: null, rid: 0, filter: 'all', sample: 50 };
+
+  function eaBadge(status) {
+    const m = { new: ['idle', '待复核'], reviewed: ['run', '已复核'], fixed: ['ok', '已修复'], wontfix: ['warn', '不修'] }[status] || ['idle', status || '—'];
+    return '<span class="badge ' + m[0] + '">' + esc(m[1]) + '</span>';
+  }
+  function eaFmtTime(ts) {
+    if (!ts) return '—';
+    try { return new Date(Number(ts) * 1000).toLocaleString(); } catch (e) { return '—'; }
+  }
+  function eaTagsHtml(tags) {
+    return (tags || []).map(t => '<span class="badge idle">' + esc(t) + '</span>').join(' ');
+  }
+  function eaDatalist() {
+    const tags = Array.from(new Set(EA.reviews.flatMap(r => ((r.stats || {}).all_tag_counts || []).map(x => x.tag))));
+    return '<datalist id="ea-tags">' + tags.map(t => '<option value="' + esc(t) + '">').join('') + '</datalist>';
+  }
+
+  async function openErrorAnalysis() {
+    open('错误分析', '<div class="tiny faint">加载中…</div>');
+    try {
+      const [r, a] = await Promise.all([
+        api('/api/experiments/' + EID + '/error-reviews'),
+        api('/api/experiments/' + EID + '/artifacts'),
+      ]);
+      EA.reviews = r.items || [];
+      EA.artifacts = (a.items || []).filter(x => /\.(csv|jsonl|ndjson)$/i.test(x.name || x.path || ''));
+      renderErrorHome();
+    } catch (e) {
+      body.innerHTML = '<div class="tiny err">' + esc(e.message) + '</div>';
+    }
+  }
+
+  function renderErrorHome() {
+    const rows = EA.reviews.map(rv => {
+      const st = rv.stats || {};
+      const tags = (st.tag_counts || []).map(t => esc(t.tag) + '×' + t.n).join('、') || '—';
+      return `<tr>
+        <td><b>#${rv.id}</b> <span class="tiny faint">${esc(rv.source_kind || '')} · ${esc(eaFmtTime(rv.created_at))}</span>
+          <div>${esc(rv.source_name || '')}</div>
+          <div class="tiny faint">run ${rv.run_id ? '#' + rv.run_id : '—'} · ${esc((rv.filter || {}).mode || 'wrong')} 筛选</div></td>
+        <td>${rv.total} 行 / 错误 <b>${rv.wrong}</b></td>
+        <td class="tiny">${tags}</td>
+        <td class="tiny">
+          <label style="display:block"><input type="checkbox" data-ea-attach="report" data-rid="${rv.id}" ${rv.attach_report ? 'checked' : ''}> 附到实验报告</label>
+          <label style="display:block"><input type="checkbox" data-ea-attach="paper" data-rid="${rv.id}" ${rv.attach_paper_kit ? 'checked' : ''}> 附到论文素材包</label>
+        </td>
+        <td class="tiny" style="white-space:nowrap">
+          <button class="btn ghost sm" data-ea-open="${rv.id}">打开</button>
+          <a class="btn ghost sm" href="/api/error-reviews/${rv.id}/export.md" target="_blank" rel="noopener">MD</a>
+          <a class="btn ghost sm" href="/api/error-reviews/${rv.id}/export.csv" target="_blank" rel="noopener">CSV</a>
+          ${PERM.can_write ? `<button class="btn ghost sm danger" data-ea-del="${rv.id}">删除</button>` : ''}
+        </td>
+      </tr>`;
+    }).join('');
+    const artOpts = '<option value="">— 选择已登记的 CSV / JSONL 产物 —</option>' +
+      EA.artifacts.map(x => `<option value="${x.id}">#${x.id} ${esc(x.name || x.path)}（${esc(x.kind || '')}）</option>`).join('');
+    const cmpOpts = EA.reviews.map(rv => `<option value="${rv.id}">#${rv.id} · ${esc((rv.source_name || '').slice(0, 40))} · run ${rv.run_id || '—'}</option>`).join('');
+    body.innerHTML = `
+      <p class="hint" style="margin:0 0 10px">从预测文件（CSV / JSONL）抽样错误样本：显式选列映射、自由标签、备注与复核状态；跨 review 按 sample_id 对齐看「修好 / 新坏」。只读文件、不执行内容、不调用 LLM 生成原因。</p>
+      <div class="sec-head"><div class="sec-title">已有 review</div><span class="tiny faint">${EA.reviews.length} 个</span></div>
+      <table class="grid-table" style="width:100%"><thead><tr><th>来源</th><th>总数 / 错误</th><th>错误类型分布</th><th>附到报告 / 素材包</th><th></th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="5" class="tiny faint">还没有错误分析 review；在下方从产物或上传文件新建。</td></tr>'}</tbody></table>
+      <div class="sec-head" style="margin-top:16px"><div class="sec-title">新建错误分析</div><span class="tiny faint">单文件 ≤ 32MB · 最多 20000 行 · 上传的 CSV / JSONL 不会被执行</span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <select id="ea-artifact" aria-label="选择产物" style="min-width:280px">${artOpts}</select>
+        <span class="tiny faint">或</span>
+        <input type="file" id="ea-file" accept=".csv,.jsonl,.ndjson" aria-label="上传预测文件">
+        <button class="btn sm" id="ea-preview-btn">读取列名</button>
+      </div>
+      <div class="tiny faint" style="margin-top:4px">系统不做字段猜测：读取后请显式选择 label、prediction（或 score）等列。</div>
+      <div id="ea-mapping" style="margin-top:10px"></div>
+      ${EA.reviews.length >= 2 ? `
+      <div class="sec-head" style="margin-top:18px"><div class="sec-title">跨 run 对比</div><span class="tiny faint">按 sample_id 对齐；缺 sample_id 时明确报错，不错配</span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <select id="ea-cmp-a" aria-label="review A" style="min-width:220px">${cmpOpts}</select>
+        <span class="tiny faint">vs</span>
+        <select id="ea-cmp-b" aria-label="review B" style="min-width:220px">${cmpOpts}</select>
+        <button class="btn sm" id="ea-cmp-btn">对比</button>
+      </div>
+      <div id="ea-cmp-out" style="margin-top:8px"></div>` : ''}
+      ${eaDatalist()}`;
+    body.querySelectorAll('[data-ea-open]').forEach(b => b.onclick = () => openErrorReview(Number(b.dataset.eaOpen)));
+    body.querySelectorAll('[data-ea-del]').forEach(b => b.onclick = async () => {
+      if (!await confirmDanger({ title: '删除错误分析 review', level: 'warn', confirmText: '删除',
+        message: '只删除这个 review 及其样本标签；不影响实验、原产物与报告。' })) return;
+      try { await api('/api/error-reviews/' + b.dataset.eaDel, { method: 'DELETE' }); openErrorAnalysis(); }
+      catch (e) { toast(e.message, true); }
+    });
+    body.querySelectorAll('[data-ea-attach]').forEach(cb => cb.onchange = async () => {
+      const key = cb.dataset.eaAttach === 'report' ? 'attach_report' : 'attach_paper_kit';
+      try {
+        await api('/api/error-reviews/' + cb.dataset.rid + '/attach', { method: 'POST', body: { [key]: cb.checked } });
+        toast(cb.checked ? '已勾选（报告 / 素材包会带上）' : '已取消勾选');
+      } catch (e) { cb.checked = !cb.checked; toast(e.message, true); }
+    });
+    const pv = document.getElementById('ea-preview-btn');
+    if (pv) pv.onclick = previewErrorSource;
+    const cmp = document.getElementById('ea-cmp-btn');
+    if (cmp) cmp.onclick = compareErrorReviews;
+  }
+
+  async function previewErrorSource() {
+    const aid = Number((document.getElementById('ea-artifact') || {}).value || 0);
+    const f = (document.getElementById('ea-file') || {}).files && document.getElementById('ea-file').files[0];
+    const out = document.getElementById('ea-mapping');
+    out.innerHTML = '<div class="tiny faint">读取中…</div>';
+    try {
+      let r;
+      if (f) {
+        const fd = new FormData();
+        fd.append('file', f, f.name);
+        r = await api('/api/experiments/' + EID + '/error-reviews/preview', { method: 'POST', body: fd });
+      } else if (aid) {
+        r = await api('/api/experiments/' + EID + '/error-reviews/preview', { method: 'POST', body: { artifact_id: aid } });
+      } else {
+        out.innerHTML = '<div class="tiny err">先选择产物或上传 CSV / JSONL 文件</div>'; return;
+      }
+      EA.preview = r;
+      const opts = (sel) => '<option value="">不选择</option>' + (r.columns || []).map(c => `<option value="${esc(c)}" ${c === sel ? 'selected' : ''}>${esc(c)}</option>`).join('');
+      const sample = (r.sample || []).map(row => '<tr>' + (r.columns || []).map(c => '<td class="tiny">' + esc(row[c] == null ? '' : row[c]) + '</td>').join('') + '</tr>').join('');
+      out.innerHTML = `<div class="tiny faint" style="margin-bottom:6px">${esc(r.source_name || '')} · ${esc(r.format || '')} · 共 ${r.total} 行；下表为前 ${Math.min(5, r.total)} 行样例</div>
+        <div style="overflow:auto;max-height:150px;margin-bottom:8px"><table class="grid-table"><thead><tr>${(r.columns || []).map(c => `<th class="tiny">${esc(c)}</th>`).join('')}</tr></thead><tbody>${sample}</tbody></table></div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px">
+          <label class="field"><span>sample_id（对齐用）</span><select id="ea-col-sample">${opts('')}</select></label>
+          <label class="field"><span>text / input（预览文本）</span><select id="ea-col-text">${opts('')}</select></label>
+          <label class="field"><span>label（真值，必选）</span><select id="ea-col-label">${opts('')}</select></label>
+          <label class="field"><span>prediction（预测，与 score 二选一）</span><select id="ea-col-pred">${opts('')}</select></label>
+          <label class="field"><span>score（分数，可选）</span><select id="ea-col-score">${opts('')}</select></label>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-top:8px">
+          <label class="field" style="margin:0"><span>错误样本筛选</span><select id="ea-filter-mode">
+            <option value="wrong">label != prediction（默认）</option>
+            <option value="all">全部样本</option>
+            <option value="threshold">分数阈值</option>
+            <option value="topk">分数 top-k</option>
+          </select></label>
+          <label class="field" id="ea-thresh-box" style="margin:0;display:none"><span>score 比较</span>
+            <span style="display:flex;gap:4px"><select id="ea-thresh-op"><option>&lt;=</option><option>&lt;</option><option>&gt;=</option><option>&gt;</option></select>
+            <input type="number" id="ea-thresh-val" step="any" placeholder="阈值" style="width:90px"></span></label>
+          <label class="field" id="ea-topk-box" style="margin:0;display:none"><span>top-k</span>
+            <span style="display:flex;gap:4px"><input type="number" id="ea-topk-k" min="1" value="20" style="width:80px">
+            <select id="ea-topk-dir"><option value="lowest">最低</option><option value="highest">最高</option></select></span></label>
+          <button class="btn primary sm" id="ea-create-btn">生成 review</button>
+        </div>`;
+      const mode = document.getElementById('ea-filter-mode');
+      mode.onchange = () => {
+        document.getElementById('ea-thresh-box').style.display = mode.value === 'threshold' ? '' : 'none';
+        document.getElementById('ea-topk-box').style.display = mode.value === 'topk' ? '' : 'none';
+      };
+      document.getElementById('ea-create-btn').onclick = createErrorReview;
+    } catch (e) { out.innerHTML = '<div class="tiny err">' + esc(e.message) + '</div>'; }
+  }
+
+  async function createErrorReview() {
+    const cols = {
+      sample_id: document.getElementById('ea-col-sample').value,
+      text: document.getElementById('ea-col-text').value,
+      label: document.getElementById('ea-col-label').value,
+      prediction: document.getElementById('ea-col-pred').value,
+      score: document.getElementById('ea-col-score').value,
+    };
+    if (!cols.label) return toast('请显式选择 label 列', true);
+    if (!cols.prediction && !cols.score) return toast('请显式选择 prediction 或 score 列', true);
+    const mode = document.getElementById('ea-filter-mode').value;
+    const filter = { mode };
+    if (mode === 'threshold') {
+      filter.op = document.getElementById('ea-thresh-op').value;
+      filter.value = Number(document.getElementById('ea-thresh-val').value);
+      if (!Number.isFinite(filter.value)) return toast('请填写分数阈值', true);
+    } else if (mode === 'topk') {
+      filter.k = Number(document.getElementById('ea-topk-k').value || 0);
+      filter.direction = document.getElementById('ea-topk-dir').value;
+    }
+    const aid = Number((document.getElementById('ea-artifact') || {}).value || 0);
+    const f = (document.getElementById('ea-file') || {}).files && document.getElementById('ea-file').files[0];
+    const btn = document.getElementById('ea-create-btn');
+    btn.disabled = true;
+    try {
+      let r;
+      if (f) {
+        const fd = new FormData();
+        fd.append('file', f, f.name);
+        fd.append('columns', JSON.stringify(cols));
+        fd.append('filter', JSON.stringify(filter));
+        r = await api('/api/experiments/' + EID + '/error-reviews', { method: 'POST', body: fd });
+      } else if (aid) {
+        r = await api('/api/experiments/' + EID + '/error-reviews', { method: 'POST', body: { artifact_id: aid, columns: cols, filter } });
+      } else return toast('先选择产物或上传文件', true);
+      toast(`已生成 review #${r.review.id}：共 ${r.review.total} 行，错误 ${r.review.wrong} 行`);
+      openErrorReview(r.review.id);
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; }
+  }
+
+  async function openErrorReview(rid, filter, sample) {
+    EA.rid = rid;
+    if (filter) EA.filter = filter;
+    if (sample) EA.sample = sample;
+    open('错误分析 · review #' + rid, '<div class="tiny faint">加载中…</div>');
+    try {
+      const d = await api(`/api/error-reviews/${rid}/cases?filter=${encodeURIComponent(EA.filter)}&sample=${Number(EA.sample || 50)}`, { noCache: true });
+      renderErrorReview(d);
+    } catch (e) { body.innerHTML = '<div class="tiny err">' + esc(e.message) + '</div>'; }
+  }
+
+  function renderErrorReview(d) {
+    const rv = d.review, st = d.stats || {};
+    const tags = d.tags || [];
+    const tagOpts = tags.map(t => `<option value="${esc(t.tag)}">${esc(t.tag)}（${t.n}）</option>`).join('');
+    const dist = (st.tag_counts || []).map(t => `<span class="badge idle">${esc(t.tag)} × ${t.n}</span>`).join(' ') || '<span class="tiny faint">还没有标签</span>';
+    const cards = (d.cases || []).map(c => `<div class="ea-case" style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:8px">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <input type="checkbox" class="ea-pick" value="${c.id}" aria-label="选择样本 ${c.id}">
+        <span class="tiny faint">row ${c.row_no} · sample ${esc(c.sample_id || '—')} · #${c.id}</span>
+        ${c.is_wrong ? '<span class="badge warn">错误</span>' : '<span class="badge ok">正确</span>'}
+        ${eaBadge(c.status)}
+        <span class="tiny">label=<b>${esc(c.label)}</b> · prediction=<b>${esc(c.prediction || '—')}</b>${c.score != null ? ' · score=' + esc(String(c.score)) : ''}</span>
+      </div>
+      ${c.text ? `<div class="tiny" style="margin:6px 0;white-space:pre-wrap">${esc(String(c.text).slice(0, 600))}</div>` : ''}
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:4px">
+        <input class="log-tool ea-tags-input" list="ea-tags" value="${esc((c.tags || []).join(', '))}" placeholder="标签（逗号分隔）" style="width:220px" aria-label="标签">
+        <input class="log-tool ea-note-input" value="${esc(c.note || '')}" placeholder="备注" style="width:220px" aria-label="备注">
+        <select class="log-tool ea-status-input" aria-label="复核状态">
+          <option value="new" ${c.status === 'new' ? 'selected' : ''}>待复核</option>
+          <option value="reviewed" ${c.status === 'reviewed' ? 'selected' : ''}>已复核</option>
+          <option value="fixed" ${c.status === 'fixed' ? 'selected' : ''}>已修复</option>
+          <option value="wontfix" ${c.status === 'wontfix' ? 'selected' : ''}>不修</option>
+        </select>
+        ${PERM.can_write ? `<button class="btn sm" data-ea-save="${c.id}">保存</button>` : '<span class="tiny faint">只读</span>'}
+      </div>
+      <div class="tiny faint" style="margin-top:4px">${eaTagsHtml(c.tags)}</div>
+    </div>`).join('');
+    body.innerHTML = `<datalist id="ea-tags">${tags.map(t => `<option value="${esc(t.tag)}">`).join('')}</datalist>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+        <button class="btn ghost sm" id="ea-back">← 返回列表</button>
+        <span class="tiny">${esc(rv.source_name || '')} · 来源 run ${rv.run_id ? '#' + rv.run_id : '—'} · 共 ${rv.total} 行 / 错误 ${rv.wrong} 行</span>
+        <a class="btn ghost sm" href="/api/error-reviews/${rv.id}/export.md" target="_blank" rel="noopener">导出 Markdown</a>
+        <a class="btn ghost sm" href="/api/error-reviews/${rv.id}/export.csv" target="_blank" rel="noopener">导出 CSV</a>
+        <label class="tiny"><input type="checkbox" id="ea-att-report" ${rv.attach_report ? 'checked' : ''}> 附到报告</label>
+        <label class="tiny"><input type="checkbox" id="ea-att-paper" ${rv.attach_paper_kit ? 'checked' : ''}> 附到论文素材包</label>
+      </div>
+      <div class="tiny" style="margin-bottom:6px">错误类型分布：${dist}</div>
+      <div class="tiny faint" style="margin-bottom:8px">当前匹配 ${d.matched} 条，展示 ${(d.cases || []).length} 条（服务端随机抽样 ${d.sample} 条；本页随机种子不固定，可换一批）。导出为全量样本。</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+        <select id="ea-view-filter" class="log-tool" aria-label="筛选">
+          <option value="all" ${EA.filter === 'all' ? 'selected' : ''}>全部样本</option>
+          <option value="wrong" ${EA.filter === 'wrong' ? 'selected' : ''}>只看错误</option>
+          <option value="new" ${EA.filter === 'new' ? 'selected' : ''}>只看未复核</option>
+          <option value="wrong_unreviewed" ${EA.filter === 'wrong_unreviewed' ? 'selected' : ''}>错误且未复核</option>
+        </select>
+        <label class="tiny">抽样 <input id="ea-sample" type="number" min="1" max="500" value="${d.sample}" style="width:70px"></label>
+        <button class="btn ghost sm" id="ea-refresh">换一批 / 应用筛选</button>
+      </div>
+      ${PERM.can_write ? `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px;padding:8px;border:1px dashed var(--border);border-radius:8px">
+        <span class="tiny faint">批量操作（勾选上面的样本）：</span>
+        <input id="ea-batch-tags" list="ea-tags" class="log-tool" placeholder="加标签（逗号分隔）" style="width:190px" aria-label="批量加标签">
+        <select id="ea-batch-status" class="log-tool" aria-label="批量状态">
+          <option value="">不改状态</option><option value="reviewed">标记已复核</option>
+          <option value="fixed">标记已修复</option><option value="wontfix">标记不修</option><option value="new">改回待复核</option>
+        </select>
+        <button class="btn sm" id="ea-batch-apply">应用到勾选样本</button>
+        <button class="btn ghost sm" id="ea-pick-all">全选当前页</button>
+      </div>` : ''}
+      <div>${cards || '<div class="tiny faint">当前筛选下没有样本。</div>'}</div>`;
+    document.getElementById('ea-back').onclick = () => openErrorAnalysis();
+    document.getElementById('ea-att-report').onchange = async (e) => {
+      try { await api('/api/error-reviews/' + rv.id + '/attach', { method: 'POST', body: { attach_report: e.target.checked } }); toast(e.target.checked ? '已勾选附到报告' : '已取消'); }
+      catch (err) { e.target.checked = !e.target.checked; toast(err.message, true); }
+    };
+    document.getElementById('ea-att-paper').onchange = async (e) => {
+      try { await api('/api/error-reviews/' + rv.id + '/attach', { method: 'POST', body: { attach_paper_kit: e.target.checked } }); toast(e.target.checked ? '已勾选附到论文素材包' : '已取消'); }
+      catch (err) { e.target.checked = !e.target.checked; toast(err.message, true); }
+    };
+    document.getElementById('ea-refresh').onclick = () => {
+      EA.filter = document.getElementById('ea-view-filter').value;
+      EA.sample = Math.max(1, Math.min(500, Number(document.getElementById('ea-sample').value || 50)));
+      openErrorReview(rv.id, EA.filter, EA.sample);
+    };
+    body.querySelectorAll('[data-ea-save]').forEach(b => b.onclick = async () => {
+      const card = b.closest('.ea-case');
+      const tags = (card.querySelector('.ea-tags-input').value || '').split(',').map(x => x.trim()).filter(Boolean);
+      try {
+        await api('/api/error-reviews/' + rv.id + '/cases/' + b.dataset.eaSave, { method: 'PATCH', body: {
+          tags, note: card.querySelector('.ea-note-input').value, status: card.querySelector('.ea-status-input').value } });
+        toast('已保存'); openErrorReview(rv.id, EA.filter, EA.sample);
+      } catch (e) { toast(e.message, true); }
+    });
+    const pickAll = document.getElementById('ea-pick-all');
+    if (pickAll) pickAll.onclick = () => body.querySelectorAll('.ea-pick').forEach(cb => { cb.checked = true; });
+    const batch = document.getElementById('ea-batch-apply');
+    if (batch) batch.onclick = async () => {
+      const ids = Array.from(body.querySelectorAll('.ea-pick:checked')).map(cb => Number(cb.value));
+      if (!ids.length) return toast('先勾选样本', true);
+      const add = (document.getElementById('ea-batch-tags').value || '').split(',').map(x => x.trim()).filter(Boolean);
+      const status = document.getElementById('ea-batch-status').value || '';
+      const payload = { ids, add_tags: add };
+      if (status) payload.status = status;
+      try {
+        const rr = await api('/api/error-reviews/' + rv.id + '/batch', { method: 'POST', body: payload });
+        toast(`已更新 ${rr.changed} 条`); openErrorReview(rv.id, EA.filter, EA.sample);
+      } catch (e) { toast(e.message, true); }
+    };
+  }
+
+  async function compareErrorReviews() {
+    const a = Number(document.getElementById('ea-cmp-a').value || 0);
+    const b = Number(document.getElementById('ea-cmp-b').value || 0);
+    const out = document.getElementById('ea-cmp-out');
+    if (!a || !b) return toast('请选择两个 review', true);
+    if (a === b) return toast('请选择两个不同的 review', true);
+    out.innerHTML = '<div class="tiny faint">对齐中…</div>';
+    try {
+      const r = await api(`/api/experiments/${EID}/error-reviews/compare?left=${a}&right=${b}`);
+      const counts = r.counts || {};
+      const label = r.labels || {};
+      const row = k => `<tr><td>${esc(label[k] || k)}</td><td><b>${counts[k] || 0}</b></td></tr>`;
+      const tagBlock = (k) => {
+        const arr = (r.tags || {})[k] || [];
+        return arr.length ? arr.map(t => `${esc(t.tag)}×${t.n}`).join('、') : '—';
+      };
+      const samples = (r.samples || {}).fixed || [];
+      const newWrong = (r.samples || {}).new_wrong || [];
+      const sampleHtml = (list, side) => list.slice(0, 8).map(s => {
+        const x = s[side.toLowerCase()] || {};
+        return `<div class="tiny" style="border-top:1px dashed var(--border);padding:4px 0">
+          <b>${esc(s.sample_id)}</b> · label=${esc(x.label || '—')} · prediction=${esc(x.prediction || '—')}
+          ${x.case_id ? `<button class="btn ghost sm" data-ea-jump="${x.case_id}">查看样本</button>` : ''}
+          <div class="faint">${esc((x.text || '').slice(0, 160))}</div>
+        </div>`;
+      }).join('');
+      out.innerHTML = `<table class="grid-table" style="width:100%;max-width:640px"><thead><tr><th>类别（A vs B）</th><th>条数</th></tr></thead><tbody>
+          ${row('fixed')}${row('new_wrong')}${row('both_wrong')}${row('both_right')}
+          <tr><td>并集大小</td><td>${r.union}（仅 A ${r.only_left} · 仅 B ${r.only_right}）</td></tr>
+        </tbody></table>
+        <div class="tiny" style="margin-top:6px">修好标签汇总：${tagBlock('fixed')}</div>
+        <div class="tiny">新坏标签汇总：${tagBlock('new_wrong')}</div>
+        <div class="tiny faint" style="margin-top:4px">${esc(r.note || '')}</div>
+        <div class="sec-head" style="margin-top:10px"><div class="sec-title">修好样本（A 错 B 对）</div></div>${sampleHtml(samples, 'a') || '<div class="tiny faint">无</div>'}
+        <div class="sec-head" style="margin-top:10px"><div class="sec-title">新坏样本（A 对 B 错）</div></div>${sampleHtml(newWrong, 'b') || '<div class="tiny faint">无</div>'}
+        <div id="ea-sample-jump" style="margin-top:8px"></div>`;
+      out.querySelectorAll('[data-ea-jump]').forEach(btn => btn.onclick = async () => {
+        try {
+          const d2 = await api('/api/error-cases/' + btn.dataset.eaJump);
+          const c = d2.case || {};
+          document.getElementById('ea-sample-jump').innerHTML = `<div style="border:1px solid var(--border);border-radius:8px;padding:8px">
+            <b>样本 #${c.id}</b> · row ${c.row_no} · sample ${esc(c.sample_id || '—')} · label=${esc(c.label)} · prediction=${esc(c.prediction || '—')}
+            <div class="tiny" style="margin-top:4px;white-space:pre-wrap">${esc((c.text || '').slice(0, 800))}</div>
+            <div class="tiny faint">tags: ${eaTagsHtml(c.tags)} · note: ${esc(c.note || '—')}</div>
+          </div>`;
+        } catch (e) { toast(e.message, true); }
+      });
+    } catch (e) { out.innerHTML = '<div class="tiny err">' + esc(e.message) + '</div>'; }
+  }
+
   /* ---------------- 入口绑定 ---------------- */
   const bind = (id, fn) => {
     const el = document.getElementById(id);
@@ -397,5 +753,6 @@
   bind('btn-import-ext', openImport);
   bind('btn-regression', openRegression);
   bind('btn-humaneval', openHumaneval);
+  bind('btn-error-analysis', openErrorAnalysis);
   bind('btn-metric-def', openMetricDefs);
 })();

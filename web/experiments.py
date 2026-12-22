@@ -1118,9 +1118,13 @@ def api_guard_get(eid):
 def api_guard_set(eid):
     own_exp_or_404(eid, "write")
     d = request.get_json(force=True) or {}
-    raw = d.get("rules")
-    if not isinstance(raw, list):
-        return _fail("rules 必须是数组", 400)
+    if "rules" in d:
+        raw = d.get("rules")
+        if not isinstance(raw, list):
+            return _fail("rules 必须是数组", 400)
+    else:
+        # 只保存「运行上限」时保留既有指标规则，不必重传 rules
+        raw = (db.list_guard_config(eid) or {}).get("rules") or []
     rules = []
     for r in raw[:10]:
         if not isinstance(r, dict):
@@ -1155,11 +1159,54 @@ def api_guard_set(eid):
                     row["tol"] = 0
         rules.append(row)
     auto = d.get("auto_heal")
-    db.set_guard_config(eid, rules, None if auto is None else bool(auto))
+    # J6：运行上限段（默认空 = 不启用；现有指标护栏行为不变）
+    raw_limits = d.get("limits") if "limits" in d else None
+    limits = None
+    warnings = []
+    if raw_limits is not None:
+        if not isinstance(raw_limits, dict):
+            return _fail("limits 必须是对象（max_runtime_sec / max_cost / max_deadline）", 400)
+        from core.analysis import guard as guard_mod
+        try:
+            runtime = float(raw_limits.get("max_runtime_sec") or 0)
+            cost = float(raw_limits.get("max_cost") or 0)
+        except (TypeError, ValueError):
+            return _fail("运行上限的时长与成本必须是数字", 400)
+        if runtime < 0 or cost < 0:
+            return _fail("运行上限不能为负数", 400)
+        if runtime > 30 * 86400 or cost > 1e9:
+            return _fail("运行上限过大：时长最多 30 天、成本最多 1e9", 400)
+        limits = {"max_runtime_sec": int(runtime) if runtime > 0 else 0,
+                  "max_cost": cost if cost > 0 else 0.0,
+                  "max_deadline": bool(raw_limits.get("max_deadline"))}
+        if limits["max_cost"] > 0:
+            # 主机单价为 0 时 max_cost 不启用：保存前明确提示
+            price = None
+            try:
+                lr = db.latest_run(eid)
+                hid = int((lr or {}).get("host_id") or exp_extra_host(eid) or 0)
+                host = db.get_host(hid) if hid else None
+                if host is not None:
+                    price = float(host.get("gpu_price_per_hour") or 0)
+            except Exception:
+                price = None
+            warnings = guard_mod.limits_warnings(limits, price=price)
+    db.set_guard_config(eid, rules, None if auto is None else bool(auto),
+                        limits=limits)
     db.add_audit(eid, "guard", "更新指标护栏",
-                 {"rules": rules, "auto_heal": None if auto is None else bool(auto)},
+                 {"rules": rules, "limits": limits,
+                  "auto_heal": None if auto is None else bool(auto)},
                  decision="已保存")
-    return jsonify({"ok": True, "guard": db.list_guard_config(eid)})
+    out = {"ok": True, "guard": db.list_guard_config(eid), "warnings": warnings}
+    if warnings:
+        out["warning"] = warnings[0]
+    return jsonify(out)
+
+
+def exp_extra_host(eid):
+    """运行上限提示用：实验默认执行主机（没有最近 run 时兜底）。"""
+    exp = db.get_experiment(eid) or {}
+    return int(exp.get("default_host_id") or 0)
 
 
 @bp.post("/api/experiments/<int:eid>/stats")
@@ -1242,6 +1289,13 @@ def api_exp_compare():
     cmp = db.compare_experiments(ids, uid=g._auth_user["id"])
     if not cmp:
         return jsonify({"error": "请选择 2–5 个有权限的实验"}), 400
+    # J3：跨实验对比页同时带消融表（有消融批次时才出现）
+    try:
+        from core.analysis import ablation as ablation_mod
+        cmp["ablations"] = {str(x["id"]): ablation_mod.report_section(int(x["id"]), limit=3)
+                            for x in (cmp.get("experiments") or [])}
+    except Exception:
+        cmp["ablations"] = {}
     return jsonify(cmp)
 
 

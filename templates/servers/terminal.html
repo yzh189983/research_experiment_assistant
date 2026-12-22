@@ -11,16 +11,36 @@
 <style>
   /* 终端页要占满视口，覆盖全局的居中留白 */
   .wrap{max-width:none !important; padding:0 !important; padding-bottom:0 !important}
-  /* 右下角助手 dock 会压住文件模式的卡卡输入区，终端页用自带入口 */
+  /* 右下角助手 dock / 底部好友助手把手会压住文件模式的预览与卡卡输入区，终端页用自带入口 */
   .assist-dock{display:none !important}
+  body.term-files-mode #pod{display:none !important}
 </style>
 
 <div class="term-page">
   <div class="term-bar">
-    <div class="term-host">
-      <span class="term-dot wait" id="conn-dot"></span>
-      <b>{{ host.name }}</b>
-      <span class="addr">{{ host.username }}@{{ host.host }}:{{ host.port }}</span>
+    <div class="term-host-wrap" id="host-switch">
+      <button type="button" class="term-host" id="host-switch-btn"
+              aria-haspopup="menu" aria-expanded="false" aria-controls="host-menu"
+              title="切换服务器" data-i18n-title="terminal.switchHost"
+              aria-label="切换服务器" data-i18n-aria="terminal.switchHost">
+        <span class="term-dot wait" id="conn-dot"></span>
+        <b data-i18n-raw>{{ host.name }}</b>
+        <span class="term-host-caret" aria-hidden="true">▾</span>
+      </button>
+      <div class="term-host-menu hide" id="host-menu" role="menu"
+           aria-label="切换服务器" data-i18n-aria="terminal.switchHost">
+        {% for h in switch_hosts %}
+        <a class="term-host-opt{% if h.id == host.id %} on{% endif %}" role="menuitem"
+           aria-selected="{{ 'true' if h.id == host.id else 'false' }}"
+           href="/terminal/{{ h.id }}{{ '/observe' if read_only else '' }}">
+          <span class="term-host-opt-name">
+            <span data-i18n-raw>{{ h.name }}</span>
+            {% if h.id == host.id %}<span class="term-host-opt-cur" aria-hidden="true">✓</span>{% endif %}
+          </span>
+          <span class="term-host-opt-addr" data-i18n-raw>{{ h.username }}@{{ h.host }}:{{ h.port }}</span>
+        </a>
+        {% endfor %}
+      </div>
     </div>
     <div class="term-actions">
       <div class="mode-switch" id="mode-switch" role="tablist" aria-label="视图模式">
@@ -37,7 +57,6 @@
       <button class="btn" id="btn-reconnect" data-i18n="terminal.reconnect">重连</button>
       <button class="btn" id="btn-font-minus" data-i18n-title="terminal.fontMinus" title="缩小字号">A−</button>
       <button class="btn" id="btn-font-plus" data-i18n-title="terminal.fontPlus" title="放大字号">A+</button>
-      <a class="btn" href="/hosts" data-i18n="terminal.switchHost">换服务器</a>
     </div>
   </div>
 
@@ -69,9 +88,13 @@
 
     <div class="term-files hide" id="term-files">
       <section class="fm-pane fm-explorer" id="fm-explorer">
-        <div class="fm-head">
+        <div class="fm-head fm-head-explorer">
           <span class="fm-title" data-i18n="terminal.fmExplorer">资源管理器</span>
           <div class="fm-tools">
+            <button type="button" class="fm-ico fm-eye" id="fm-hidden-toggle" aria-pressed="false"
+                    aria-label="显示隐藏项" title="显示隐藏项">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><path d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4S1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="1.8"/></svg>
+            </button>
             <button type="button" class="fm-ico fm-lock" id="fm-rw" aria-pressed="false"
                     data-i18n-title="terminal.fmRwOff"
                     title="文件操作已关闭：只能下载、上传、在终端打开目录">🔒</button>
@@ -81,7 +104,20 @@
             <button type="button" class="fm-ico" id="fm-refresh" data-i18n-title="terminal.fmRefresh" title="刷新">⟳</button>
           </div>
         </div>
-        <div class="fm-crumb" id="fm-crumb" title="当前目录">~</div>
+        <div class="fm-search" role="search">
+          <svg class="fm-search-ico" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="6.8" cy="6.8" r="4.3"/><path d="m10.2 10.2 3 3"/></svg>
+          <input type="text" id="fm-search-input" autocomplete="off" spellcheck="false"
+                 aria-label="搜索文件" data-i18n-aria="terminal.fmSearchAria"
+                 title="自动跳过 .git、node_modules、虚拟环境等大目录"
+                 data-i18n-title="terminal.fmSearchHint"
+                 placeholder="按名称或路径搜索…" data-i18n-ph="terminal.fmSearchPh">
+          <span class="fm-search-spin hide" id="fm-search-spin" aria-hidden="true"></span>
+          <button type="button" class="fm-search-clear hide" id="fm-search-clear"
+                  aria-label="清除搜索" data-i18n-aria="terminal.fmSearchClear"
+                  title="清除搜索" data-i18n-title="terminal.fmSearchClear">×</button>
+        </div>
+        <div class="fm-crumb fm-pathlabel" id="fm-crumb" title="当前目录">~</div>
+        <div class="fm-search-status" id="fm-search-status" aria-live="polite"></div>
         <div class="fm-tree" id="fm-tree">
           <div class="fm-empty" data-i18n="terminal.fmLoading">正在读取目录…</div>
         </div>
@@ -90,14 +126,25 @@
         <input type="file" id="fm-upload-file" multiple hidden>
       </section>
 
+      <div class="fm-resizer" id="fm-resizer" role="separator" aria-orientation="vertical"
+           aria-label="调整资源管理器宽度" title="拖动调整宽度" tabindex="0"></div>
+
       <section class="fm-pane fm-viewer">
-        <div class="fm-head">
-          <span class="fm-title" id="fm-file-name" data-i18n="terminal.fmNoFile">未选择文件</span>
+        <div class="fm-head fm-head-viewer">
+          <div class="fm-file-title fm-pathlabel" id="fm-file-name" title="">
+            <span class="fm-title-empty" data-i18n="terminal.fmNoFile">未选择文件</span>
+          </div>
           <div class="fm-tools">
+            <button type="button" class="fm-ico fm-text-btn hide" id="fm-view-toggle"
+                    title="切换预览 / 源码" data-i18n-title="terminal.fmToggleView">源码</button>
+            <button type="button" class="fm-ico hide" id="fm-wrap" aria-pressed="true"
+                    title="自动换行" data-i18n-title="terminal.fmWrap">↵</button>
             <button type="button" class="fm-ico hide" id="fm-edit"
                     data-i18n-title="terminal.fmEdit" title="编辑这个文件">✎</button>
             <button type="button" class="fm-ico" id="fm-copy"
                     data-i18n-title="terminal.fmCopy" title="复制文件路径">⧉</button>
+            <button type="button" class="fm-ico" id="fm-download"
+                    data-i18n-title="terminal.fmDownload" title="下载">↓</button>
             <button type="button" class="fm-ico" id="fm-ask"
                     data-i18n-title="terminal.fmAsk" title="带着这个文件去问卡卡">问</button>
             <button type="button" class="fm-ico" id="fm-reload"
@@ -105,7 +152,9 @@
           </div>
         </div>
         <div class="fm-meta" id="fm-file-meta"></div>
-        <pre class="fm-view-body" id="fm-view-body" data-i18n="terminal.fmHint">从左侧选择一个文件查看内容</pre>
+        <div class="fm-view-body fm-view-empty" id="fm-view-body" data-i18n="terminal.fmHint">从左侧选择一个文件查看内容</div>
+        <button type="button" class="fm-load-more hide" id="fm-load-more"
+                data-i18n="terminal.fmLoadMore">加载更多</button>
         <div class="fm-editor-wrap hide" id="fm-editor-wrap">
           <textarea class="fm-editor" id="fm-editor" aria-label="文件编辑器" spellcheck="false"></textarea>
           <div class="fm-editor-bar">
@@ -123,13 +172,8 @@
           <span class="fm-kaka-dot"></span>
           <span class="fm-title" data-i18n="terminal.fmKaka">卡卡 · 文件助手</span>
           <div class="fm-tools">
-            <div class="fm-kaka-tabs" id="fm-kaka-tabs" role="tablist" aria-label="文件助手">
-              <button type="button" role="tab" class="on" data-fm-tab="chat" aria-selected="true"
-                      data-i18n="terminal.fmTabChat">问答</button>
-              <button type="button" role="tab" data-fm-tab="agent" aria-selected="false"
-                      data-i18n="terminal.fmTabAgent" data-i18n-title="terminal.fmTabAgentTitle"
-                      title="让智能体在这台机器上分步操作，每条命令都要你放行">任务</button>
-            </div>
+            <button type="button" class="fm-ico" id="fm-kaka-refresh"
+                    data-i18n-title="terminal.fmKakaRefresh" title="刷新任务">⟳</button>
             <button type="button" class="fm-ico" id="fm-kaka-clear"
                     data-i18n="terminal.askClear" data-i18n-title="terminal.fmKakaClear"
                     title="清空对话">清空</button>
@@ -138,7 +182,7 @@
 
         <div class="fm-kaka-body" id="fm-kaka-chat">
           <div class="fm-kaka-log" id="fm-kaka-log">
-            <div class="fm-kaka-hint" data-i18n="terminal.fmKakaHint">选中文件后可以直接问卡卡：这段代码在做什么、报错怎么修、有没有风险。</div>
+            <div class="fm-kaka-hint" data-i18n="terminal.fmKakaHint">问卡卡问题，或直接交代要在这台机器上做的事。涉及服务器的操作会先拆成步骤，每条命令都要你点「执行」才会跑。</div>
           </div>
           <div class="fm-kaka-suggest" id="fm-kaka-suggest">
             <button type="button" data-q="summary" data-i18n="terminal.fmAskSummary">总结这个文件</button>
@@ -149,35 +193,16 @@
             <span class="tiny faint">模型</span>
             <select id="fm-kaka-model" class="model-pick" data-model-pick aria-label="选择模型"></select>
           </div>
+          <p class="hint tiny faint fm-kaka-ro hide" id="fm-kaka-ro"
+             data-i18n="terminal.fmKakaRo">只读观察模式：可以问卡卡问题，不能派发任务。</p>
           <div class="fm-kaka-input">
-            <textarea id="fm-kaka-input" rows="2" aria-label="问卡卡" data-i18n-ph="terminal.fmKakaPh"
-                      placeholder="问卡卡关于这个文件 / 这台机器的问题…"></textarea>
+            <textarea id="fm-kaka-input" rows="2" aria-label="问卡卡或交代任务"
+                      data-i18n-aria="terminal.fmKakaInputAria"
+                      data-i18n-ph="terminal.fmKakaPh"
+                      placeholder="问卡卡问题，或让它在这台机器上做事…"></textarea>
             <button type="button" class="btn primary sm" id="fm-kaka-send"
                     data-i18n="terminal.fmKakaSend">发送</button>
           </div>
-        </div>
-
-        <div class="fm-kaka-body hide" id="fm-kaka-agent">
-          <div class="agent-head">
-            <span class="tiny faint" id="agent-status">—</span>
-            <b class="tiny faint" id="agent-cwd">~</b>
-            <button class="btn ghost sm" id="btn-agent-refresh" data-i18n="terminal.refresh">刷新</button>
-          </div>
-          <textarea id="agent-goal" rows="2" aria-label="告诉智能体要做什么" data-i18n-ph="terminal.agentPh"
-                    placeholder="例：看看 /data 还剩多少空间，把 30 天前的旧日志清掉"></textarea>
-          <div class="agent-actions">
-            <button type="button" class="btn primary sm" id="btn-agent-start" data-i18n="terminal.agentStart">交给智能体</button>
-            <button type="button" class="btn ghost sm" id="btn-agent-cancel"
-                    style="display:none" data-i18n="terminal.agentCancel">取消任务</button>
-            <button type="button" class="btn ghost sm" id="agent-use-file"
-                    data-i18n="terminal.agentUseFile" data-i18n-title="terminal.agentUseFileTitle"
-                    title="把当前目录或选中的文件写进目标框">带上当前文件</button>
-          </div>
-          <p class="hint tiny faint" data-i18n="terminal.agentHint">智能体只负责拆解和准备命令，每条都要你点「执行」才会真正跑；「拒绝」会让它换个思路重排。</p>
-          <p class="hint tiny faint" id="agent-ro" style="display:none"
-             data-i18n="terminal.agentRoNotice">只读观察模式：不能派发任务。</p>
-          <div class="agent-tasks" id="agent-tasks"></div>
-          <div class="agent-steps" id="agent-steps"></div>
         </div>
       </aside>
     </div>

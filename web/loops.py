@@ -196,7 +196,7 @@ def _platform_budget_patrol():
     return n
 
 
-def _launch_run(eid, host_id, ds_ids=None, tag="自动"):
+def _launch_run(eid, host_id, ds_ids=None, tag="自动", purpose="full"):
     """装配并启动一次 run（不依赖 request），供排队执行 / 预约自动启动复用。
 
     与 api_run 用同一套 db / gitlineage / bus / bg 原语；没有合并成一个函数，
@@ -219,10 +219,16 @@ def _launch_run(eid, host_id, ds_ids=None, tag="自动"):
     # A5：排队 / 预约启动同样先预扣，预算不足就抛 BudgetExceeded，由调用方挂起
     project_id = int(exp.get("project_id") or 0)
     reservation = None
+    purpose = "smoke" if str(purpose or "").lower() == "smoke" else "full"
     if project_id:
         est = db.estimate_run_budget(eid, host_id)
-        reservation = db.budget_reserve(project_id, est["amount"],
-                                        note="排队启动预扣（实验 #%s）" % eid)
+        amount = est["amount"]
+        if purpose == "smoke":
+            from core.execution import smoke as smoke_mod
+            amount = round(float(amount or 0) * smoke_mod.SMOKE_BUDGET_RATIO, 4)
+        reservation = db.budget_reserve(project_id, amount,
+                                        note=("%s启动预扣（实验 #%s）"
+                                              % ("试跑" if purpose == "smoke" else "排队", eid)))
         if not reservation["ok"]:
             raise db.BudgetExceeded(reservation.get("reason") or "本月预算不足",
                                     {"budget": reservation, "estimate": est})
@@ -230,7 +236,8 @@ def _launch_run(eid, host_id, ds_ids=None, tag="自动"):
     try:
         with db.transaction():
             run_id = db.create_run(eid, int(host_id), remote_dir="",
-                                   local_dir=workspace.exp_dir(eid), tag=tag)
+                                   local_dir=workspace.exp_dir(eid), tag=tag,
+                                   purpose=purpose)
             if reservation and reservation.get("reservation_id"):
                 db.budget_bind_run(reservation["reservation_id"], run_id)
             seed = int(os.environ.get("REKIT_SEED")
@@ -257,8 +264,8 @@ def _launch_run(eid, host_id, ds_ids=None, tag="自动"):
         data_drift.warn_on_start(eid, run_id)      # 数据被换过就提醒，不拦启动
     except Exception as e:
         log.warning("[data_drift] 检查失败：%s", crypto.redact(str(e)))
-    webdeps.bg(eid, "run", lambda _eid, _rid=run_id, _hid=int(host_id), _code=code, _seed=seed:
-       _job_run(_eid, _rid, _hid, _code, _seed))
+    webdeps.bg(eid, "run", lambda _eid, _rid=run_id, _hid=int(host_id), _code=code,
+               _seed=seed: _job_run(_eid, _rid, _hid, _code, _seed, purpose=purpose))
     return run_id
 
 
@@ -308,7 +315,8 @@ def _run_queue_loop():
                         except Exception:
                             ds_ids = []
                         run_id = _launch_run(entry["experiment_id"], entry["host_id"],
-                                             ds_ids, tag="排队")
+                                             ds_ids, tag="排队",
+                                             purpose=entry.get("purpose") or "full")
                         db.set_queue_state(qid, "running", run_id=run_id)
                         kaka.broadcast(int(entry.get("project_id") or 0), "run_started",
                                        f"排队任务已启动（run #{run_id}）",
@@ -748,4 +756,20 @@ def _iteration_patrol_loop():
                                 crypto.redact(str(e)))
         except Exception:
             log.exception("[iteration] 巡检异常")
+        time.sleep(interval)
+
+
+def _litwatch_loop():
+    """J1：文献雷达巡检（只在存在 enabled watch 时工作；串行、失败退避）。"""
+    try:
+        interval = max(30, int(os.environ.get("REKIT_LITWATCH_PATROL_SEC", "300")))
+    except (TypeError, ValueError):
+        interval = 300
+    time.sleep(min(interval, 20))
+    while True:
+        try:
+            from core.analysis import litwatch
+            litwatch.patrol_once()
+        except Exception:
+            log.exception("[litwatch] 巡检异常")
         time.sleep(interval)

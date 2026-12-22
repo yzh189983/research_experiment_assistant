@@ -354,11 +354,13 @@ def search_page():
     uid = g._auth_user["id"]
     keyword = (request.args.get("q") or "").strip()
     typ = (request.args.get("type") or "").strip()
-    if typ not in ("experiment", "project", "conclusion", "run"):
+    if typ not in ("experiment", "project", "conclusion", "run",
+                   "host", "dataset", "idea", "ref"):
         typ = ""
     per = 20
     offset = max(0, request.args.get("offset", 0, type=int))
-    empty = {"experiments": [], "projects": [], "conclusions": [], "runs": []}
+    empty = {"experiments": [], "projects": [], "conclusions": [], "runs": [],
+             "hosts": [], "datasets": [], "ideas": [], "refs": []}
     data = db.search_all(uid=uid, keyword=keyword, limit=per, offset=offset) if keyword else empty
     totals = db.search_counts(uid=uid, keyword=keyword) if keyword else {}
     recent = db.list_experiments(uid=uid, limit=8) if not keyword else []
@@ -405,7 +407,9 @@ def project_detail_page(pid):
         open_tasks=db.count_open_project_tasks(pid),
         reconcile=db.gpu_reconcile(pid, days=14),
         # G2：生成数据文件清单时可选的执行机（项目成员名下的主机）
-        dataset_hosts=db.list_project_hosts(pid))
+        dataset_hosts=db.list_project_hosts(pid),
+        # 第二十版 H1：想法池入口（没有想法时不显示空卡片）
+        ideas_count=db.count_ideas(pid))
 
 
 @bp.route("/invite/<token>")
@@ -650,6 +654,16 @@ def terminal_index():
     return redirect(url_for("pages.hosts_page"), code=302)
 
 
+def _terminal_switch_hosts():
+    """终端顶栏下拉可切换的服务器：只列远程主机，且只带展示字段。"""
+    out = []
+    for h in db.list_hosts():
+        if db.is_local_host(h):
+            continue
+        out.append({k: h.get(k) for k in ("id", "name", "host", "port", "username")})
+    return out
+
+
 @bp.route("/terminal/<int:hid>")
 @auth.login_required
 def terminal_page(hid):
@@ -663,8 +677,8 @@ def terminal_page(hid):
     # 只给前端展示用字段，别把密码/私钥路径带到页面上
     safe = {k: host.get(k) for k in ("id", "name", "host", "port", "username",
                                      "workdir", "python_bin", "gpu")}
-    return render_template("servers/terminal.html", host=safe, hosts=db.list_hosts(),
-                           read_only=False)
+    return render_template("servers/terminal.html", host=safe,
+                           switch_hosts=_terminal_switch_hosts(), read_only=False)
 
 
 @bp.route("/terminal/<int:hid>/observe")
@@ -678,8 +692,8 @@ def terminal_observe_page(hid):
         return redirect(url_for("pages.hosts_page", notice="本机暂不支持网页终端，交互式终端请连接一台服务器主机"))
     safe = {k: host.get(k) for k in ("id", "name", "host", "port", "username",
                                      "workdir", "python_bin", "gpu")}
-    return render_template("servers/terminal.html", host=safe, hosts=db.list_hosts(),
-                           read_only=True)
+    return render_template("servers/terminal.html", host=safe,
+                           switch_hosts=_terminal_switch_hosts(), read_only=True)
 
 
 @bp.route("/settings")
@@ -865,5 +879,16 @@ def compare_page():
         return render_template("workspace/compare.html", cmp=None, ids=ids,
                                candidates=db.list_experiments(uid=g._auth_user["id"]),
                                reason="这些实验不存在、已删除，或你没有访问权限"), 404
+    ablations = {}
+    if cmp:
+        try:
+            from core.analysis import ablation as ablation_mod
+            for item in (cmp.get("experiments") or []):
+                tables = ablation_mod.report_section(int(item["id"]), limit=3)
+                if tables:
+                    ablations[str(item["id"])] = tables
+        except Exception:
+            ablations = {}
     return render_template("workspace/compare.html", cmp=cmp, ids=ids,
+                           ablations=ablations,
                            candidates=db.list_experiments(uid=g._auth_user["id"]))

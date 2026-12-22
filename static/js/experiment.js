@@ -71,10 +71,10 @@ function applyPerms() {
   if (!PERM.can_write) hide([
     'btn-mode', 'btn-tags', 'btn-archive', 'btn-replan', 'btn-recode',
     'btn-plan', 'btn-code', 'btn-save-code', 'btn-swap-innov',
-    'btn-edit-criteria', 'btn-summarize', 'btn-review', 'btn-save-conclusion',
+    'btn-edit-criteria', 'btn-summarize', 'btn-self-review', 'btn-save-conclusion',
     'btn-add-hypothesis'
   ]);
-  if (!PERM.can_run) hide(['btn-run', 'btn-stop']);
+  if (!PERM.can_run) hide(['btn-run', 'btn-stop', 'btn-smoke']);
   if (!PERM.can_delete) hide(['btn-delete-exp']);
   if (!PERM.can_share) hide(['btn-share-settings', 'btn-observe']);
 }
@@ -107,6 +107,54 @@ const S = {
   lastPrecheck: null,   // U3：最近一次提交前预检结果，用于提交后回看
   lastCodeError: '',    // 上一次生成代码失败的原因：代码写不出来时，方案里多半缺指标/基线/实现细节
 };
+
+/* F4：代码编辑自动保存 / 离开保护（与设置页 R7 同一套约定） */
+let autoSaveTimer = null;
+let saveCodePromise = null;
+let codeNavBypass = false;
+const AUTO_SAVE_MS = 1600;
+function codeSaveState(text) {
+  const el = $('code-save-state');
+  if (el) el.textContent = text || '';
+}
+function cancelAutoSave() {
+  if (autoSaveTimer) { clearTimeout(autoSaveTimer); autoSaveTimer = null; }
+}
+function scheduleAutoSave() {
+  cancelAutoSave();
+  codeSaveState('未保存');
+  if (!PERM.can_write) return;
+  autoSaveTimer = setTimeout(() => {
+    autoSaveTimer = null;
+    saveCode(true).catch(() => { /* 失败保持 dirty，saveCode 内已 toast */ });
+  }, AUTO_SAVE_MS);
+}
+function hasUnsavedCode() { return !!(S && S.dirty); }
+window.addEventListener('beforeunload', e => {
+  if (!hasUnsavedCode() || codeNavBypass) return;
+  e.preventDefault();
+  e.returnValue = '';
+  return '';
+});
+// 站内跳转拦截：有未保存修改时先确认，选「留下保存」留在当前页
+document.addEventListener('click', e => {
+  if (!hasUnsavedCode() || codeNavBypass) return;
+  const a = e.target.closest('a[href]');
+  if (!a || a.target || a.hasAttribute('download')) return;
+  let url;
+  try { url = new URL(a.href, location.href); } catch (err) { return; }
+  if (url.origin !== location.origin) return;
+  if (url.pathname === location.pathname && url.search === location.search && url.hash) return;
+  e.preventDefault();
+  const go = () => { codeNavBypass = true; location.href = a.href; };
+  if (typeof confirmDanger !== 'function') { go(); return; }
+  confirmDanger({
+    title: '有未保存的代码修改', level: 'warn',
+    message: '当前代码文件还有没保存的修改，现在离开会丢失。',
+    consequences: ['代码改动不会被保存', '可先选「留下」回到编辑器再保存'],
+    confirmText: '仍然离开', cancelText: '留下保存'
+  }).then(ok => { if (ok) go(); });
+}, true);
 
 const $ = id => document.getElementById(id);
 
@@ -213,7 +261,7 @@ function setupKakaActions() {
     }
     if (key === 'criteria') {
       (document.getElementById('criteria-card') || document.querySelector('[data-work-card="criteria"]'))
-        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        ?.scrollIntoView({ behavior: scrollAnim(), block: 'start' });
       return;
     }
     if (key === 'refresh') { await renderKaka(); return; }
@@ -286,6 +334,79 @@ function writeCardState(name, open) {
   } catch (e) { /* 隐私模式写不了就算了 */ }
 }
 
+/* I8：精简 / 完整视图（默认完整，个人偏好存 localStorage） */
+const FOCUS_KEY = 'rekit.expFocus';
+let focusMode = false;
+let focusApplying = false;
+
+function currentFocusStage() {
+  const st = String((EXP && EXP.status) || (S && S.status) || '').toLowerCase();
+  if (['done', 'finished', 'completed'].includes(st)) return 'summary';
+  if (st === 'planned' || st === 'coded' || st === 'running' || st === 'failed') return 'code';
+  return 'plan';
+}
+
+function currentFocusPhase() {
+  const st = String((EXP && EXP.status) || (S && S.status) || '').toLowerCase();
+  if (['done', 'finished', 'completed'].includes(st)) return 'summary';
+  if (st === 'coded' || st === 'running' || st === 'failed') return 'run';
+  if (st === 'planned') return 'code-gen';
+  return 'plan';
+}
+
+function setFocusMin(card, on) {
+  card.classList.toggle('focus-min', !!on);
+  const head = Array.prototype.find.call(card.children || [], x => x.classList && x.classList.contains('sec-head'));
+  if (!head) return;
+  let b = head.querySelector(':scope > .focus-min-toggle');
+  if (on) {
+    if (!b) {
+      b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'work-toggle focus-min-toggle';
+      b.textContent = '查看 →';
+      const title = head.querySelector('.sec-title');
+      b.setAttribute('aria-label', '查看' + ((title && title.textContent.trim()) || ''));
+      const name = card.dataset.workCard;
+      b.onclick = e => { e.stopPropagation(); toggleWork(name); };
+      head.appendChild(b);
+    }
+    b.hidden = false;
+  } else if (b) {
+    b.hidden = true;
+  }
+}
+
+function applyFocusMode() {
+  if (focusApplying) return;
+  focusApplying = true;
+  try {
+    const cur = currentFocusStage();
+    document.body.classList.toggle('exp-focus', focusMode);
+    document.body.dataset.focusPhase = focusMode ? currentFocusPhase() : '';
+    const btn = $('btn-focus-mode');
+    if (btn) {
+      btn.setAttribute('aria-pressed', String(focusMode));
+      btn.textContent = focusMode ? '完整模式' : '精简模式';
+      btn.title = focusMode
+        ? '切回完整模式：显示全部卡片与操作'
+        : '精简模式只保留当前阶段与下一步；其他卡片收成一行，可随时切回完整模式';
+    }
+    document.querySelectorAll('#work-grid .work-card').forEach(card => {
+      const name = card.dataset.workCard;
+      const isCur = focusMode && name === cur;
+      card.classList.toggle('focus-current', isCur);
+      setFocusMin(card, focusMode && !isCur);
+    });
+    if (focusMode) {
+      const c = document.querySelector(`#work-grid [data-work-card="${cur}"]`);
+      if (c && !c.classList.contains('open')) setWorkOpen(cur, true);
+    }
+  } finally {
+    focusApplying = false;
+  }
+}
+
 function setWorkOpen(name, open) {
   const card = document.querySelector(`[data-work-card="${name}"]`);
   const body = document.querySelector(`[data-work-body="${name}"]`);
@@ -301,6 +422,7 @@ function setWorkOpen(name, open) {
     if (name === 'trust') loadAITrust();
     updatePreviews();
   }
+  if (!focusApplying) applyFocusMode();
 }
 
 function toggleWork(name) {
@@ -326,7 +448,7 @@ function setupWorkCards() {
     const name = a.dataset.workLink;
     setWorkOpen(name, true);
     const card = document.querySelector(`[data-work-card="${name}"]`);
-    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (card) card.scrollIntoView({ behavior: scrollAnim(), block: 'start' });
   });
   const mainStages = ['idea', 'plan', 'code', 'summary'];
   const expand = $('btn-expand-all');
@@ -365,6 +487,19 @@ function setupWorkCards() {
     }
   });
   updateStageNav();
+  // I8：恢复精简 / 完整视图偏好（默认完整）
+  try { focusMode = localStorage.getItem(FOCUS_KEY) === '1'; } catch (e) { focusMode = false; }
+  const focusBtn = $('btn-focus-mode');
+  if (focusBtn) focusBtn.onclick = () => {
+    focusMode = !focusMode;
+    try { localStorage.setItem(FOCUS_KEY, focusMode ? '1' : '0'); } catch (e) { /* 忽略 */ }
+    applyFocusMode();
+    if (focusMode) {
+      const c = document.querySelector(`#work-grid [data-work-card="${currentFocusStage()}"]`);
+      if (c) c.scrollIntoView({ behavior: scrollAnim(), block: 'start' });
+    }
+  };
+  applyFocusMode();
   document.addEventListener('rekit:restore-cards', e => {
     (e.detail && e.detail.open || []).forEach(name => {
       if (document.querySelector(`[data-work-card="${name}"]`)) setWorkOpen(name, true);
@@ -430,6 +565,32 @@ function setupPanels() {
   });
 }
 
+/* ---------------- 次级功能收进下拉：运行选项 / 卡片小菜单 ---------------- */
+// 排队、优先级、最早开始时间不再常驻表头；排队打开时在摘要里回显，避免「悄悄排队」
+function setupRunOptions() {
+  const box = $('run-options');
+  const toggle = $('run-queue-toggle');
+  const summary = $('run-options-summary');
+  if (!box || !toggle || !summary) return;
+  const sync = () => {
+    summary.textContent = toggle.checked ? '运行选项 · 排队' : '运行选项';
+    box.classList.toggle('on', !!toggle.checked);
+  };
+  toggle.addEventListener('change', sync);
+  sync();
+}
+
+// 点空白处 / Esc 收起所有下拉菜单，避免表头和卡片里的菜单同时开着
+document.addEventListener('click', e => {
+  document.querySelectorAll('details.action-more[open], details.card-menu[open], details.stage-more[open]')
+    .forEach(d => { if (!d.contains(e.target)) d.open = false; });
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  document.querySelectorAll('details.action-more[open], details.card-menu[open], details.stage-more[open]')
+    .forEach(d => { d.open = false; });
+});
+
 /* ---------------- 渲染：方案 ---------------- */
 function renderPlan() {
   const box = $('plan-body');
@@ -438,11 +599,20 @@ function renderPlan() {
     box.innerHTML = `<div class="empty">还没有实验方案。点右上角「生成方案」，系统会把你的创新点拆成可验证的假设、指标和实现步骤。</div>`;
     $('num-plan').className = 'sec-num';
     $('btn-code').disabled = true;
+    // 没有方案时「生成」与「重新生成」是同一件事，只留一个入口（只读用户两个都不出现）
+    if (PERM.can_write) {
+      $('btn-plan').style.display = '';
+      $('btn-replan').style.display = 'none';
+    }
     return;
   }
   $('num-plan').className = 'sec-num done';
   $('num-plan').textContent = '✓';
   $('btn-code').disabled = false;
+  if (PERM.can_write) {
+    $('btn-plan').style.display = 'none';
+    $('btn-replan').style.display = '';
+  }
 
   const metrics = (p.metrics || []).map(m =>
     `<span class="chip acc" title="${esc(m.desc)}">${esc(m.name)}${m.higher_better ? ' ↑' : ' ↓'}</span>`).join('');
@@ -560,15 +730,25 @@ function fixPlanFeedback() {
 
 /* ---------------- 渲染：代码 ---------------- */
 function renderCode() {
+  cancelAutoSave();
   const box = $('code-body');
   if (!EXP.code || !S.files.length) {
     box.innerHTML = `<div class="empty">还没有代码。生成方案后点「生成代码」，系统会写出可无人值守运行、并按协议上报指标的实验脚本。</div>`;
     $('num-code').className = 'sec-num';
     $('btn-save-code').style.display = 'none';
+    // 没有代码时「生成」与「重新生成」是同一件事，只留一个入口（只读用户两个都不出现）
+    if (PERM.can_write) {
+      $('btn-code').style.display = '';
+      $('btn-recode').style.display = 'none';
+    }
     return;
   }
   $('num-code').className = 'sec-num done';
   $('num-code').textContent = '✓';
+  if (PERM.can_write) {
+    $('btn-code').style.display = 'none';
+    $('btn-recode').style.display = '';
+  }
 
   const names = S.files.map(f => f.path);
   if (!S.curFile || !names.includes(S.curFile)) {
@@ -584,7 +764,10 @@ function renderCode() {
     <textarea class="code-area" id="code-editor" aria-label="生成的实验代码" spellcheck="false"></textarea>
     <div style="padding:10px 18px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:12px">
       <span class="tiny faint" id="code-note">${esc((EXP.code.notes || '').slice(0, 160))}</span>
-      <span class="tiny faint mono" id="code-size" style="flex-shrink:0"></span>
+      <span style="display:flex;gap:10px;align-items:center;flex-shrink:0">
+        <span class="tiny" id="code-save-state" role="status" aria-live="polite"></span>
+        <span class="tiny faint mono" id="code-size"></span>
+      </span>
     </div>
     <div style="padding:11px 18px;border-top:1px solid var(--border);display:flex;gap:8px;align-items:center;background:var(--surface-2)">
       <input type="text" id="code-feedback" aria-label="对代码的修改意见" placeholder="让代码改点什么？例：别用 torch，太慢 / 加一个日志打印 / 换成真实数据集"
@@ -598,7 +781,12 @@ function renderCode() {
     const recodeBtn = $('btn-recode-2');
     if (recodeBtn && recodeBtn.parentElement) recodeBtn.parentElement.style.display = 'none';
   }
-  ta.addEventListener('input', () => { S.dirty = true; if (PERM.can_write) $('btn-save-code').style.display = ''; updateSize(); });
+  ta.addEventListener('input', () => {
+    S.dirty = true;
+    if (PERM.can_write) $('btn-save-code').style.display = '';
+    updateSize();
+    scheduleAutoSave();
+  });
   ta.addEventListener('keydown', e => {
     if (e.key === 'Tab') {
       e.preventDefault();
@@ -606,12 +794,16 @@ function renderCode() {
       ta.value = ta.value.slice(0, s) + '    ' + ta.value.slice(en);
       ta.selectionStart = ta.selectionEnd = s + 4;
       S.dirty = true;
+      scheduleAutoSave();
     }
   });
 
   box.querySelectorAll('.code-tab').forEach(t => {
     t.onclick = async () => {
-      if (S.dirty) await saveCode(true);
+      if (S.dirty) {
+        try { await saveCode(true); }
+        catch (e) { return; }   // 保存失败留在当前文件，避免丢改动
+      }
       S.curFile = t.dataset.p;
       renderCode();
     };
@@ -631,6 +823,7 @@ async function loadFile(p) {
     ta.value = r.content || '';
     S.dirty = false;
     $('btn-save-code').style.display = 'none';
+    codeSaveState('已保存');
     updateSize();
   } catch (e) { toast(e.message, true); }
 }
@@ -644,14 +837,48 @@ function updateSize() {
 }
 
 async function saveCode(silent) {
+  cancelAutoSave();
   const ta = $('code-editor');
-  if (!ta || !S.dirty) return;
-  await api(`/api/experiments/${EXP_ID}/file`, {
-    method: 'POST', body: { path: S.curFile, content: ta.value }
+  if (!ta || !S.dirty) return true;
+  // 串行化：已有保存在途时先等它结束，再用最新内容补一次，避免并发写乱序
+  if (saveCodePromise) {
+    try { await saveCodePromise; } catch (e) { /* 前一次失败也继续尝试本次 */ }
+    if (!S.dirty) return true;
+  }
+  const path = S.curFile;
+  const content = ta.value;
+  const btn = $('btn-save-code');
+  if (btn) btn.disabled = true;
+  codeSaveState('保存中…');
+  saveCodePromise = api(`/api/experiments/${EXP_ID}/file`, {
+    method: 'POST', body: { path, content }
   });
-  S.dirty = false;
-  $('btn-save-code').style.display = 'none';
-  if (!silent) toast('已保存');
+  try {
+    await saveCodePromise;
+    const cur = $('code-editor');
+    if (S.curFile === path && cur && cur.value === content) {
+      S.dirty = false;
+      if (btn) btn.style.display = 'none';
+      const d = new Date();
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      codeSaveState('已保存 ' + hh + ':' + mm);
+      if (!silent) toast('已保存');
+    } else {
+      codeSaveState('未保存');
+    }
+    return true;
+  } catch (e) {
+    // 失败不吞：保持 dirty，状态回到未保存并告知原因
+    const cur = $('code-editor');
+    if (cur && S.curFile === path && cur.value === content) S.dirty = true;
+    codeSaveState('未保存');
+    toast('保存失败：' + (e && e.message ? e.message : e), true);
+    throw e;
+  } finally {
+    saveCodePromise = null;
+    if (btn) btn.disabled = false;
+  }
 }
 
 /* ---------------- 渲染：结论 ---------------- */
@@ -679,7 +906,8 @@ function renderSummary() {
   $('num-sum').textContent = '✓';
   if (PERM.can_write) {
     $('btn-summarize').style.display = '';
-    $('btn-review').style.display = '';
+    const selfReview = $('btn-self-review');
+    if (selfReview) selfReview.style.display = '';
   }
   $('btn-export').style.display = '';
   $('btn-export-cloud').style.display = '';
@@ -1263,12 +1491,18 @@ function renderDatasetBind() {
       e.preventDefault();
       setWorkOpen('plan', true);
       const box = $('dataset-bind');
-      if (box) box.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (box) box.scrollIntoView({ block: 'center', behavior: scrollAnim() });
     };
   }
 }
 
 function selectedDatasetIds() {
+  // H5：「用此检查点续跑」会带上原 run 的数据版本；其余情况仍以勾选为准
+  if (S.forceDatasets && S.forceDatasets.length) {
+    const ids = S.forceDatasets.slice();
+    S.forceDatasets = null;
+    return ids;
+  }
   return Array.from(document.querySelectorAll('#dataset-bind input[type=checkbox]:checked'))
     .map(el => Number(el.value)).filter(Boolean);
 }
@@ -1419,7 +1653,7 @@ async function loadRunConclusions(rid) {
   } catch { box.textContent = ''; }
 }
 
-/* ---------------- F4：指标护栏 ---------------- */
+/* ---------------- F4：指标护栏 + J6：运行上限 ---------------- */
 function guardRuleText(r) {
   if (r.type === 'no_improve') {
     return `连续 ${r.steps || 10} 步${r.direction === 'min' ? '最小' : '最大'}化无提升（容差 ${r.tol || 0}）`;
@@ -1428,11 +1662,42 @@ function guardRuleText(r) {
   return `连续 ${r.steps || 5} 步出现 NaN/Inf`;
 }
 
+function guardLimitText(l) {
+  const parts = [];
+  if (Number(l.max_runtime_sec || 0) > 0) parts.push(`最长运行 ${l.max_runtime_sec} 秒`);
+  if (Number(l.max_cost || 0) > 0) parts.push(`花费上限 ¥${Number(l.max_cost)}（估算）`);
+  if (l.max_deadline) parts.push('到达最晚跑完时间自动停');
+  return parts.join('；') || '未设置运行上限（默认关闭）';
+}
+
+async function loadGuardLimitSummary() {
+  const el = $('guard-limit-summary');
+  if (!el) return;
+  const lr = EXP.latest_run || {};
+  let txt = '保存前摘要：';
+  if (!lr.id) {
+    el.textContent = txt + '还没有运行记录；设置上限后对后续 / 正在运行的 run 生效。';
+    return;
+  }
+  const start = Number(lr.started_at || 0);
+  const end = Number(lr.finished_at || 0) || (Date.now() / 1000);
+  txt += `当前 run #${lr.id} 已跑 ${start ? fmtDuration(Math.max(0, end - start)) : '—'}`;
+  try {
+    const c = await api(`/api/experiments/${EXP_ID}/cost`);
+    const row = (c.runs || []).find(x => Number(x.run_id) === Number(lr.id));
+    if (row) txt += `，估算花费 ${row.billable ? '¥' + Number(row.cost || 0).toFixed(2) : '未计价（主机单价为 0）'}`;
+  } catch (e) { /* 花费取不到不影响护栏保存 */ }
+  txt += `；运行上限：${guardLimitText((EXP.guard || {}).limits || {})}`;
+  el.textContent = txt;
+}
+
 function renderGuard() {
   const box = $('guard-box');
   if (!box) return;
-  const g = EXP.guard || { rules: [], auto_heal: false };
-  EXP.guard = EXP.guard || { rules: [], auto_heal: false };
+  const g = EXP.guard || { rules: [], auto_heal: false, limits: {} };
+  EXP.guard = EXP.guard || { rules: [], auto_heal: false, limits: {} };
+  EXP.guard.limits = EXP.guard.limits || { max_runtime_sec: 0, max_cost: 0, max_deadline: false };
+  const limits = EXP.guard.limits;
   const rules = EXP.guard.rules || [];
   const editable = !!PERM.can_write;
   box.innerHTML = `<div class="plan-block">
@@ -1457,12 +1722,25 @@ function renderGuard() {
       </select>
       <input id="guard-steps" type="number" min="1" max="200" value="10" style="width:70px" title="连续步数" aria-label="连续步数">
       <button class="btn sm" id="guard-add">添加规则</button>
-      <button class="btn sm btn-primary-action" id="guard-save">保存护栏</button>
     </div>
     <label class="tiny" style="display:flex;gap:6px;align-items:center;margin-top:8px">
       <input type="checkbox" id="guard-auto" ${g.auto_heal ? 'checked' : ''}> 触发后自动处置（换卡 / 重试；代码类报错 AI 修复后重跑）
-    </label>` : `<div class="tiny faint" style="margin-top:6px">自动处置：${g.auto_heal ? '已开启' : '关闭'}</div>`}
+    </label>
+    <div class="guard-limits" style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--line)">
+      <div class="plan-label">运行上限 <span class="tiny faint">默认关闭；只对本应用创建的 run；触发后走现有停止路径（与指标护栏区分）</span></div>
+      <div class="guard-form" style="flex-wrap:wrap">
+        <label class="tiny">最长运行（秒）<input id="guard-limit-runtime" type="number" min="0" step="1" value="${Number(limits.max_runtime_sec || 0)}" style="width:100px" aria-label="最长运行秒数"></label>
+        <label class="tiny">花费上限（元，估算）<input id="guard-limit-cost" type="number" min="0" step="0.01" value="${Number(limits.max_cost || 0)}" style="width:110px" aria-label="花费上限元"></label>
+        <label class="tiny" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="guard-limit-deadline" ${limits.max_deadline ? 'checked' : ''}> 到达「最晚跑完时间」自动停（opt-in；不勾选仍只提醒）</label>
+      </div>
+      <div class="tiny faint" id="guard-limit-summary" style="margin-top:6px"></div>
+      <div class="tiny faint" style="margin-top:4px">主机单卡单价为 0 时「花费上限」不生效并提示；停止失败会记事件并按最多 3 次重试，不误报「已停止」。</div>
+      <button class="btn sm btn-primary-action" id="guard-save" style="margin-top:8px">保存护栏与运行上限</button>
+    </div>` : `<div class="tiny faint" style="margin-top:6px">自动处置：${g.auto_heal ? '已开启' : '关闭'}</div>
+    <div class="plan-block" style="margin-top:10px"><div class="plan-label">运行上限</div>
+      <div class="tiny muted">${esc(guardLimitText(limits))}</div></div>`}
   </div>`;
+  loadGuardLimitSummary();
   if (!editable) return;
   const cmpSel = $('guard-cmp');
   cmpSel.innerHTML = ['>=', '<=', '>', '<', '==', '!='].map(x => `<option>${x}</option>`).join('');
@@ -1494,15 +1772,54 @@ function renderGuard() {
   };
   $('guard-save').onclick = async () => {
     try {
+      const runtime = Number(($('guard-limit-runtime') || {}).value || 0);
+      const cost = Number(($('guard-limit-cost') || {}).value || 0);
+      if (!Number.isFinite(runtime) || runtime < 0 || !Number.isFinite(cost) || cost < 0) {
+        return toast('运行上限需为非负数字', true);
+      }
+      const limits = { max_runtime_sec: Math.floor(runtime), max_cost: cost,
+                       max_deadline: !!($('guard-limit-deadline') || {}).checked };
       const r = await api(`/api/experiments/${EXP_ID}/guard`, {
         method: 'POST',
-        body: { rules: EXP.guard.rules || [], auto_heal: !!$('guard-auto').checked }
+        body: { rules: EXP.guard.rules || [], auto_heal: !!$('guard-auto').checked, limits }
       });
       EXP.guard = r.guard;
       renderGuard();
-      toast('护栏已保存');
+      if (r.warning) toast(r.warning, true);
+      else toast('护栏与运行上限已保存');
     } catch (e) { toast(e.message, true); }
   };
+}
+
+/* ---------------- J5：算力账 ---------------- */
+async function renderEnergy() {
+  const box = $('energy-box');
+  if (!box) return;
+  try {
+    const d = await api(`/api/experiments/${EXP_ID}/energy`, { noCache: true });
+    if (!d || !(d.runs || []).length) { box.innerHTML = ''; return; }
+    const num = v => (v == null || v === '') ? '—' : String(v);
+    const kwhTxt = Number(d.kwh || 0) > 0
+      ? `${Number(d.kwh).toFixed(4).replace(/0+$/, '').replace(/\.$/, '')} kWh（${esc(d.primary_basis || '—')}，按采样积分）`
+      : '—（无功耗采样）';
+    const rows = (d.runs || []).map(r => `<tr>
+      <td>#${esc(String(r.run_id))}</td>
+      <td class="tiny">${esc(r.status || '—')}</td>
+      <td>${num(r.gpu_hours)}</td>
+      <td>${r.available ? esc(String(r.kwh)) + ' kWh' : (r.source === 'imported' ? '无采样' : '—')}</td>
+      <td class="tiny">${r.estimated ? '估算' : (r.measured ? '实测' : '—')}</td>
+      <td>${r.billable ? '¥' + Number(r.cost || 0).toFixed(2) : '未计价'}</td>
+    </tr>`).join('');
+    const carbon = d.carbon_kg != null
+      ? `<div class="tiny">碳排：约 ${Number(d.carbon_kg).toFixed(4)} kgCO₂e（按 ${esc(String(d.factor))} kgCO₂e/kWh；因子来源与取值由用户负责）</div>`
+      : '<div class="tiny faint">碳排：未配置电力排放因子，只显示 kWh（在设置「算力与能耗」中填写后换算）。</div>';
+    box.innerHTML = `<div class="plan-label">算力账 <span class="tiny faint">只算 GPU 功耗采样，不含 CPU / 存储 / 网络 / 冷却；外部导入 run 标「无采样」</span></div>
+      <div class="tiny" style="margin:4px 0">GPU ${num(d.gpu_hours)} GPU·小时 · 能耗 ${kwhTxt} · 成本 ${d.cost ? '¥' + Number(d.cost).toFixed(2) : '未计价'}</div>
+      ${carbon}
+      <div class="batch-table-wrap" style="margin-top:6px"><table class="batch-table"><thead><tr>
+        <th>run</th><th>状态</th><th>GPU·时</th><th>能耗</th><th>口径</th><th>成本</th>
+      </tr></thead><tbody>${rows}</tbody></table></div>`;
+  } catch (e) { box.innerHTML = ''; }
 }
 
 /* ---------------- F5：组间统计对比 ---------------- */
@@ -1724,6 +2041,7 @@ function setStatus(st) {
 function renderRun(run) {
   S.run = run;
   if (!run) return;
+  safeEtaPoll();
   $('st-pid').textContent = run.pid || '—';
   $('st-exit').textContent = run.exit_code || (run.status === 'finished' ? '0' : '—');
   const el = $('meta-run');
@@ -1789,6 +2107,7 @@ async function doRepair(rerun) {
   });
   if (!ok) return;
   try {
+    cancelAutoSave();
     await api(`/api/experiments/${EXP_ID}/repair`, {
       method: 'POST', body: { run_id: run.id, rerun: !!rerun }
     });
@@ -1866,6 +2185,7 @@ function renderLineage() {
                               <button class="btn ghost sm" data-act="fork" data-id="${r.id}">Fork</button>
                               <button class="btn ghost sm" data-act="push" data-id="${r.id}" title="推送该快照到你的 GitHub 仓库">推送 GitHub</button>` : ''}
               <button class="btn ghost sm" data-act="attr" data-id="${r.id}" title="和上一次运行比，数据 / 代码 / 超参哪里变了">归因</button>
+              ${r.status === 'finished' && r.source !== 'imported' ? `<button class="btn ghost sm" data-act="replicate" data-id="${r.id}" title="同配置换不同 seed 重复 N 次并汇总">重复验证</button>` : ''}
             </td>
           </tr>`).join('')}
       </tbody>
@@ -1882,6 +2202,14 @@ function renderLineage() {
       if (btn.dataset.act === 'restore') doRestore(rid);
       if (btn.dataset.act === 'fork') doForkFromRun(rid);
       if (btn.dataset.act === 'push') doPushGitHub(rid);
+      if (btn.dataset.act === 'replicate') {
+        const sel = document.getElementById('repl-source');
+        if (sel) { sel.value = String(rid); }
+        const fold = document.getElementById('batch-fold');
+        if (fold) fold.open = true;
+        const panel = document.getElementById('replication-panel');
+        if (panel) panel.scrollIntoView({ behavior: scrollAnim(), block: 'center' });
+      }
     };
   });
   box.querySelectorAll('button[data-act="lineage-more"]').forEach(btn => {
@@ -2669,6 +2997,12 @@ async function savePlacement() {
 
 /* ---------------- 数据刷新 ---------------- */
 async function reload() {
+  // reload 会重建编辑器 DOM：先把未保存的修改落盘，避免轮询/任务完成把改动冲掉
+  let keepEditor = false;
+  if (S.dirty) {
+    try { await saveCode(true); }
+    catch (e) { keepEditor = true; }   // 保存失败：保留当前编辑器与 dirty，不重建
+  }
   const d = await api(`/api/experiments/${EXP_ID}`);
   EXP = { ...EXP, ...d };
   S.files = d.files || [];
@@ -2677,11 +3011,13 @@ async function reload() {
   try { EXP.run_datasets = JSON.parse((d.latest_run || {}).dataset_json || '[]'); }
   catch { EXP.run_datasets = []; }
   safeRender(renderPlan);
-  safeRender(renderCode);
+  if (!keepEditor) safeRender(renderCode);
   safeRender(renderSummary);
   safeRender(() => renderRun(S.run));
+  safeRender(loadSmokePanel);
   safeRender(renderLineage);
   safeRender(renderMode);
+  safeRender(renderReplication);
   safeRender(() => { reloadHypotheses(); });   // N1：run 结束后建议判定要跟着变
   safeRender(renderCostLine);                  // N8：花费与收益跟着 run 变
   safeRender(renderCriteria);
@@ -2691,8 +3027,10 @@ async function reload() {
   safeRender(renderPlacement);
   safeRender(renderRepro);
   safeRender(renderGuard);
+  safeRender(renderEnergy);
   safeRender(renderStatsCompare);
   safeRender(renderAITrust);
+  safeRender(applyFocusMode);
   safeRender(renderKaka);
   safeRender(() => setStatus(d.status));
   safeRender(updatePreviews);
@@ -2725,6 +3063,450 @@ async function loadMetrics() {
   S.series = {};
   for (const [k, v] of Object.entries(r.series || {})) S.series[k] = v;
   scheduleDraw();
+}
+
+/* ---------------- H6：多种子重复 ---------------- */
+let replTimer = null;
+
+function replSourceOptions() {
+  const runs = (EXP.runs || []).filter(r => r.status === 'finished' && r.source !== 'imported');
+  return runs.map(r => {
+    const st = r.started_at ? fmtClock(r.started_at) : '';
+    return `<option value="${r.id}">run #${r.id} · ${st}${r.git_sha ? ' · ' + esc(String(r.git_sha).slice(0, 7)) : ''}</option>`;
+  }).join('');
+}
+
+function renderReplication() {
+  const sel = document.getElementById('repl-source');
+  if (!sel) return;
+  const cur = sel.value;
+  sel.innerHTML = replSourceOptions() || '<option value="">还没有已完成的 run</option>';
+  if (cur) sel.value = cur;
+  const policy = document.getElementById('repl-seed-policy');
+  if (policy) policy.onchange = () => {
+    const box = document.getElementById('repl-seeds');
+    if (box) box.style.display = policy.value === 'fixed_list' ? '' : 'none';
+  };
+  loadReplicationSummary();
+}
+
+async function loadReplicationSummary() {
+  const list = document.getElementById('repl-list');
+  try {
+    const batches = await api(`/api/experiments/${EXP_ID}/batches`);
+    const reps = (batches.items || batches || []).filter(b => b.kind === 'replication');
+    if (!reps.length) {
+      if (list) list.innerHTML = '<div class="tiny faint">还没有重复组。选一个已完成的 run，换不同 seed 重复几次。</div>';
+      const card = document.getElementById('replication-card');
+      if (card) card.style.display = 'none';
+      return;
+    }
+    const latest = reps[0];
+    const d = await api(`/api/experiments/${EXP_ID}/batches/${latest.id}/replication`);
+    if (list) list.innerHTML = replicationHtml(d, true);
+    renderReplicationCard(d);
+    const active = ['0', '1'].includes(String(latest.started));
+    if (active) {
+      if (replTimer) clearInterval(replTimer);
+      replTimer = setTimeout(loadReplicationSummary, 8000);
+    } else if (replTimer) { clearInterval(replTimer); replTimer = null; }
+  } catch (e) { /* 重复汇总失败不打扰页面 */ }
+}
+
+function replicationHtml(d, compact) {
+  const s = d.summary || {};
+  const metrics = s.metrics || {};
+  if (!Object.keys(metrics).length) {
+    return `<div class="tiny faint" style="margin-top:8px">重复组 #${(d.batch || {}).id}：还没有跑完的重复 run。</div>`;
+  }
+  let rows = Object.entries(metrics).map(([name, st]) => {
+    const ci = st.ci95 ? `[${Number(st.ci95[0]).toPrecision(4)}, ${Number(st.ci95[1]).toPrecision(4)}]` : '样本不足，不给区间';
+    return `<tr><td class="tiny">${esc(name)}</td><td class="tiny">${st.n}</td>
+      <td class="tiny">${Number(st.mean).toPrecision(5)} ± ${Number(st.std).toPrecision(3)}</td>
+      <td class="tiny">${ci}</td><td class="tiny faint">${esc(st.ci_method || '')}</td></tr>`;
+  }).join('');
+  let html = `<div class="tiny" style="margin-top:8px">重复组 #${(d.batch || {}).id}：n=${s.n}（跑完 ${s.finished_n}），seed 策略 ${esc(s.seed_policy)}</div>
+    <table class="ds-table" style="margin-top:4px"><thead><tr><th>指标</th><th>n</th><th>均值 ± 标准差</th><th>95% 区间</th><th></th></tr></thead>
+    <tbody>${rows}</tbody></table>
+    <div class="tiny faint" style="margin-top:4px">${esc(s.note || '')}</div>`;
+  const cmp = d.compare;
+  if (cmp && (cmp.items || []).length) {
+    html += '<div class="tiny" style="margin-top:6px">与对照 run #' + cmp.baseline_run_id + ' 比较：</div>';
+    html += cmp.items.map(it => {
+      const cls = it.verdict === 'inconclusive' ? 'idle' : (it.verdict === 'better' ? 'ok' : 'warn');
+      return `<div class="tiny"><span class="badge ${cls}">${esc(it.verdict === 'inconclusive' ? '不结论' : (it.verdict === 'better' ? '超出噪声·更好' : '超出噪声·更差'))}</span>
+        ${esc(it.metric)}：差值 ${Number(it.diff).toPrecision(4)}，种子噪声 ${Number(it.noise_std).toPrecision(3)}</div>`;
+    }).join('');
+    html += `<div class="tiny faint">${esc(cmp.note || '')}</div>`;
+  }
+  return html;
+}
+
+function renderReplicationCard(d) {
+  const card = document.getElementById('replication-card');
+  if (!card) return;
+  const s = d.summary || {};
+  const metrics = s.metrics || {};
+  const names = Object.keys(metrics);
+  if (!names.length) { card.style.display = 'none'; return; }
+  const first = metrics[names[0]];
+  const cmp = (d.compare && d.compare.items || []).find(x => x.metric === names[0]);
+  const verdict = cmp ? (cmp.verdict === 'inconclusive' ? '差值落在种子噪声内，不结论'
+    : (cmp.verdict === 'better' ? '差值超出种子噪声（方向更好）' : '差值超出种子噪声（更差）')) : '';
+  card.style.display = '';
+  card.innerHTML = `<div class="sec-head"><div class="sec-title">重复性</div><span class="eyebrow">Replication</span>
+      <span class="badge ${cmp && cmp.verdict === 'inconclusive' ? 'idle' : 'run'}">n=${s.finished_n || 0}</span></div>
+    <div class="card-pad">
+      <div class="tiny">${esc(names[0])}：均值 ${Number(first.mean).toPrecision(5)} ± ${Number(first.std).toPrecision(3)}
+        ${first.ci95 ? `，95% CI [${Number(first.ci95[0]).toPrecision(4)}, ${Number(first.ci95[1]).toPrecision(4)}]` : ''}</div>
+      ${verdict ? `<div class="tiny" style="margin-top:4px">${esc(verdict)}</div>` : ''}
+      <div class="tiny faint">只估种子方差，不能替代独立复现；采纳与否由人决定。</div>
+    </div>`;
+}
+
+async function submitReplication() {
+  const sel = document.getElementById('repl-source');
+  const rid = Number((sel || {}).value || 0);
+  if (!rid) return toast('选一个已完成的 run 作为重复源', true);
+  const n = Number((document.getElementById('repl-n') || {}).value || 3);
+  const policy = (document.getElementById('repl-seed-policy') || {}).value || 'random';
+  const seedsRaw = (document.getElementById('repl-seeds') || {}).value || '';
+  const body = { n, seed_policy: policy };
+  if (policy === 'fixed_list') {
+    body.seeds = seedsRaw.split(/[,，\s]+/).map(x => Number(x)).filter(Boolean);
+  }
+  const ok = await confirmDanger({
+    title: '提交多种子重复', level: 'warn', confirmText: '提交',
+    message: `会复制 run #${rid} 的代码快照、数据版本与参数，用 ${n} 个不同 seed 重复跑。`,
+    consequences: ['这是 ' + n + ' 倍卡时，提交前会按 n × 单次预估预扣', '只估种子方差，不能替代独立复现']
+  });
+  if (!ok) return;
+  const btn = $('btn-repl-run');
+  if (btn) { btn.disabled = true; btn.textContent = '提交中…'; }
+  try {
+    const r = await api(`/api/runs/${rid}/replicate`, { method: 'POST', body });
+    toast(`已提交重复组 #${r.batch_id}：${r.n} 次`);
+    loadReplicationSummary();
+  } catch (e) { toast(e.message, true); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = '提交重复验证'; } }
+}
+
+/* ---------------- H5：检查点登记 ---------------- */
+function ckptRunId() {
+  const rid = (S.run && S.run.id) || (EXP.latest_run && EXP.latest_run.id) || 0;
+  return Number(rid) || 0;
+}
+
+async function loadCheckpoints(scan) {
+  const box = $('ckpt-list');
+  const rid = ckptRunId();
+  if (!box) return;
+  if (!rid) { box.innerHTML = '<div class="tiny faint">还没有运行记录。</div>'; return; }
+  box.innerHTML = '<div class="tiny faint">正在读取检查点…</div>';
+  try {
+    let d;
+    if (scan) {
+      const r = await api(`/api/runs/${rid}/checkpoints/scan`, { method: 'POST' });
+      d = r.view || r;
+    } else {
+      d = await api(`/api/runs/${rid}/checkpoints?refresh=1`, { noCache: true });
+      // 当前 run 没有检查点（比如正在跑的新 run）时，回退到最近一个有检查点的正式 run，
+      // 并在标题里写清来自哪个 run，避免让人以为「这次一个权重都没存」。
+      if (!((d || {}).items || []).length) {
+        for (const r of (EXP.runs || [])) {
+          if (r.status !== 'finished' || r.id === rid) continue;
+          const d2 = await api(`/api/runs/${r.id}/checkpoints?refresh=1`, { noCache: true });
+          if (((d2 || {}).items || []).length) { d = d2; d.fallback_run = r.id; break; }
+        }
+      }
+    }
+    renderCheckpoints(d, rid);
+  } catch (e) {
+    box.innerHTML = `<div class="tiny err">${esc(e.message)}</div>`;
+  }
+}
+
+function fmtBytes(n) {
+  n = Number(n) || 0;
+  if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(2) + ' GB';
+  if (n >= 1024 ** 2) return (n / 1024 ** 2).toFixed(1) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(0) + ' KB';
+  return n + ' B';
+}
+
+function renderCheckpoints(d, rid) {
+  const box = $('ckpt-list');
+  if (!box) return;
+  const items = (d && d.items) || [];
+  if (!items.length) {
+    box.innerHTML = `<div class="tiny faint">${esc((d && d.note) || '没有识别出的检查点。')}</div>`;
+    return;
+  }
+  const roleBadge = it => it.role === 'best' ? '<span class="badge ok">best</span>'
+    : it.role === 'last' ? '<span class="badge run">last</span>'
+    : it.role === 'regular' ? '<span class="badge idle">regular</span>' : '';
+  const fromRun = d.fallback_run ? `<div class="tiny faint">来自 run #${d.fallback_run}（当前 run 还没有检查点）</div>` : '';
+  let html = fromRun + '<table class="ds-table"><thead><tr><th>权重</th><th>step / epoch</th><th>指标</th>'
+    + '<th>大小</th><th>标签</th><th>来源</th><th>操作</th></tr></thead><tbody>';
+  items.forEach(it => {
+    const metric = it.metric_name ? `${esc(it.metric_name)}=${esc(it.metric_value)}` : '<span class="faint">未关联</span>';
+    const stepTxt = [it.step != null ? 'step ' + esc(it.step) : '', it.epoch != null ? 'epoch ' + esc(it.epoch) : '']
+      .filter(Boolean).join(' · ') || '<span class="faint">待确认</span>';
+    const stale = it.stale ? ' <span class="badge err" title="远端文件不存在或大小变化">已失效</span>' : '';
+    html += `<tr>
+      <td class="tiny"><b>${esc(it.name)}</b>${stale}<div class="tiny faint mono">${esc(it.path)}</div></td>
+      <td class="tiny">${stepTxt}</td>
+      <td class="tiny">${metric}</td>
+      <td class="tiny">${fmtBytes(it.size)}</td>
+      <td class="tiny">${roleBadge(it) || '—'}</td>
+      <td class="tiny faint">${esc(it.source || 'name')}</td>
+      <td class="tiny">
+        ${PERM.can_write ? `<button class="btn ghost sm" data-ckpt-role="best" data-id="${it.id}">best</button>
+        <button class="btn ghost sm" data-ckpt-role="last" data-id="${it.id}">last</button>
+        <button class="btn ghost sm" data-ckpt-role="" data-id="${it.id}">取消</button>` : ''}
+        ${PERM.can_write && it.step == null ? `<button class="btn ghost sm" data-ckpt-edit="${it.id}">补 step</button>` : ''}
+        <a class="btn ghost sm" href="/api/checkpoints/${it.id}/model-card" target="_blank" rel="noopener">模型卡</a>
+        ${it.artifact_id ? `<a class="btn ghost sm" href="/api/artifacts/${it.artifact_id}/download">下载</a>` : ''}
+        ${PERM.can_run && !it.stale ? `<button class="btn ghost sm" data-ckpt-resume="${it.id}">评估 / 续跑</button>` : ''}
+      </td></tr>`;
+  });
+  html += '</tbody></table>';
+  html += `<div class="tiny faint" style="margin-top:6px">识别不出的留在「待确认」，可手动补 step / 标签；标签是规则或人工标记，不构成统计结论。</div>`;
+  box.innerHTML = html;
+  box.querySelectorAll('[data-ckpt-role]').forEach(b => b.onclick = async () => {
+    try {
+      await api(`/api/checkpoints/${b.dataset.id}/role`, {
+        method: 'POST', body: { role: b.dataset.ckptRole }
+      });
+      toast('已更新标签');
+      loadCheckpoints(false);
+    } catch (e) { toast(e.message, true); }
+  });
+  box.querySelectorAll('[data-ckpt-edit]').forEach(b => b.onclick = async () => {
+    const cur = box.querySelector(`[data-ckpt-edit="${b.dataset.ckptEdit}"]`).closest('tr')
+      .querySelector('td').querySelector('b').textContent;
+    const step = window.prompt(`给「${cur}」补训练 step（只填数字；不确定就取消）`, '');
+    if (step === null) return;
+    try {
+      await api(`/api/checkpoints/${b.dataset.ckptEdit}/update`, {
+        method: 'POST', body: { step: step }
+      });
+      toast('已补 step');
+      loadCheckpoints(false);
+    } catch (e) { toast(e.message, true); }
+  });
+  box.querySelectorAll('[data-ckpt-resume]').forEach(b => b.onclick = async () => {
+    try {
+      const r = await api(`/api/checkpoints/${b.dataset.ckptResume}/resume-plan`);
+      if (r.checkpoint && r.checkpoint.stale) return toast('这个权重在远端已不存在，不能续跑', true);
+      S.forceResume = r.resume_ckpt;
+      S.forceDatasets = r.dataset_ids || [];
+      toast('已预填检查点与数据版本，点「运行实验」确认启动');
+      document.getElementById('btn-run').focus();
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+/* ---------------- H3：开跑前试跑 ---------------- */
+async function doSmoke() {
+  if (S.dirty) { try { await saveCode(true); } catch (e) { return; } }
+  const hid = await pickHost();
+  if (!hid) return;
+  const btn = $('btn-smoke');
+  if (btn) { btn.disabled = true; btn.textContent = '试跑中…'; }
+  S.staticSmoke = null;
+  try {
+    const r = await api(`/api/experiments/${EXP_ID}/run`, {
+      method: 'POST',
+      body: { host_id: hid, dataset_ids: selectedDatasetIds(),
+              queue: !!(document.getElementById('run-queue-toggle') || {}).checked,
+              priority: Number(($('run-priority') || {}).value || 0),
+              purpose: 'smoke' }
+    });
+    if (r.queued) {
+      toast(`并发已满，试跑已排队：第 ${r.position} 位`);
+      loadRunQueue();
+      return;
+    }
+    if (r.static_only) {
+      S.staticSmoke = r.smoke || {};
+      renderSmoke(S.staticSmoke, null);
+      toast(r.ok ? '这段代码不支持试跑契约，只做了静态检查（未实际启动）'
+                 : '静态检查发现阻塞项，先修代码', !r.ok);
+      return;
+    }
+    S.run = { id: r.run_id, status: 'uploading', purpose: 'smoke',
+              started_at: Date.now() / 1000 };
+    renderSmokeRunning(S.run);
+    toast('已开始试跑：只验证能启动，不验证效果（最长 10 分钟）');
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '先试跑'; }
+  }
+}
+
+async function loadSmokePanel(runId) {
+  try {
+    const info = await api(`/api/experiments/${EXP_ID}/smoke`, { fresh: true });
+    let result = null, run = info.run || null;
+    if (runId) {
+      const d = await api(`/api/runs/${runId}/smoke`, { fresh: true });
+      result = d.result || null;
+      run = { id: runId, status: d.status, purpose: d.purpose, smoke_json: '' };
+    } else if (run && run.smoke_json) {
+      try { result = JSON.parse(run.smoke_json); } catch (e) { result = null; }
+    }
+    if (run && ['pending', 'uploading', 'setup', 'running'].includes(run.status)) {
+      renderSmokeRunning(run);
+      return;
+    }
+    renderSmoke(result, run, info);
+  } catch (e) { /* 试跑面板是增强信息，取不到不打扰 */ }
+}
+
+function renderSmokeRunning(run) {
+  const box = $('smoke-card'), body = $('smoke-body'), badge = $('smoke-badge');
+  if (!box || !body) return;
+  box.style.display = '';
+  if (badge) badge.innerHTML = '<span class="badge run">试跑中</span>';
+  body.innerHTML = `<div class="tiny">run #${esc(run.id)} · 正在试跑：只验证能启动、第一个 batch 能过，不验证效果。</div>
+    <div class="tiny faint" style="margin-top:6px">最长 10 分钟；试跑结果不进指标表、不进统计 / 对比 / 报告。</div>`;
+}
+
+function smokeItemsHtml(items) {
+  if (!items || !items.length) return '';
+  return `<ul class="tight" style="margin:6px 0 0 16px;padding:0">${items.map(i => {
+    const cls = i.status === 'fail' ? 'err' : i.status === 'warn' ? 'warn' : 'ok';
+    return `<li class="tiny"><span class="badge ${cls}">${esc(i.status)}</span>
+      <b>${esc(i.label || i.key)}</b> ${esc(i.detail || '')}
+      ${i.fix ? `<span class="faint">→ ${esc(i.fix)}</span>` : ''}</li>`;
+  }).join('')}</ul>`;
+}
+
+function renderSmoke(result, run, info) {
+  const box = $('smoke-card'), body = $('smoke-body'), badge = $('smoke-badge');
+  if (!box || !body) return;
+  const staticOnly = result && result.mode === 'static';
+  if (!result && !(info && (info.supports || (info.run && info.run.id)))) {
+    box.style.display = 'none';
+    return;
+  }
+  box.style.display = '';
+  const ok = !!(result && result.ok);
+  const cls = staticOnly ? 'idle' : (ok ? 'ok' : 'err');
+  const label = staticOnly ? (ok ? '仅静态检查 · 未见阻塞' : '仅静态检查 · 有阻塞')
+                           : (ok ? '试跑通过' : '试跑失败');
+  if (badge) badge.innerHTML = `<span class="badge ${cls}">${esc(label)}</span>`;
+  let html = '';
+  if (!result) {
+    html = `<div class="tiny faint">还没有试跑记录。生成代码支持试跑契约时会先用 1–2 步验证能启动。</div>`;
+  } else if (staticOnly) {
+    html = `<div class="tiny">仅静态检查，未实际启动：语法、入口与（可选的）依赖 / 数据路径。
+      它不能证明第一个 batch 能跑通。</div>` + smokeItemsHtml(result.items);
+  } else {
+    const mins = Math.max(0, Math.round((result.duration_sec || 0) / 60));
+    html = `<div class="tiny">${ok ? '试跑通过' : '试跑失败'}${result.duration_sec ? ` · 用时 ${mins} 分钟` : ''}
+      · run #${esc((run || {}).id || '')}</div>
+      <div class="tiny faint">只验证能启动、第一个 batch 能过，不验证效果；结果不进指标 / 统计 / 对比 / 报告。</div>`;
+    if (!ok && result.reason) {
+      html += `<div class="tiny err" style="margin-top:8px">${esc(result.reason)}</div>`;
+    }
+    if (!ok && result.traceback_tail && result.traceback_tail.length) {
+      html += `<pre class="tiny mono" style="margin-top:8px;max-height:180px;overflow:auto">${esc(result.traceback_tail.join('\n'))}</pre>`;
+    }
+    if (!ok && result.log_tail && result.log_tail.length) {
+      html += `<details style="margin-top:8px"><summary class="tiny faint">最后 ${result.log_tail.length} 行日志</summary>
+        <pre class="tiny mono" style="max-height:220px;overflow:auto">${esc(result.log_tail.join('\n'))}</pre></details>`;
+    }
+    if (result.metrics && Object.keys(result.metrics).length) {
+      html += `<div class="tiny faint" style="margin-top:8px">试跑指标（仅展示，不入库）：` +
+        Object.entries(result.metrics).map(([k, v]) => `${esc(k)}=${esc(v)}`).join(' · ') + '</div>';
+    }
+  }
+  const actions = [];
+  if (PERM.can_run && result && (ok || staticOnly && ok)) {
+    actions.push('<button class="btn sm" data-smoke-act="full">按原配置正式运行</button>');
+  }
+  if (!ok && run && run.id && PERM.can_write) {
+    actions.push('<button class="btn ghost sm" data-smoke-act="repair">让卡卡修</button>');
+  }
+  if (PERM.can_write && info && !info.supports) {
+    actions.push('<span class="tiny faint">这段代码没有写 REKIT_SMOKE 分支，只能做静态检查；重新生成代码可带上试跑契约。</span>');
+  }
+  if (actions.length) html += `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">${actions.join('')}</div>`;
+  body.innerHTML = html;
+  const full = body.querySelector('[data-smoke-act="full"]');
+  if (full) full.onclick = () => doRun();
+  const repair = body.querySelector('[data-smoke-act="repair"]');
+  if (repair) repair.onclick = () => {
+    if (run && run.id) S.run = { ...(S.run || {}), id: run.id };
+    doRepair(false);
+  };
+}
+
+/* ---------------- H4：运行进度预测 ---------------- */
+let etaTimer = null;
+
+function fmtDur(sec) {
+  sec = Math.max(0, Math.round(Number(sec) || 0));
+  const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+  if (h) return `${h}h${String(m).padStart(2, '0')}m`;
+  return `${m}min`;
+}
+
+function fmtClock(ts) {
+  if (!ts) return '—';
+  const d = new Date(Number(ts) * 1000);
+  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} `
+    + `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function safeEtaPoll() {
+  const box = document.getElementById('eta-line');
+  if (!box) return;
+  const running = S.run && ['pending', 'uploading', 'setup', 'running'].includes(S.run.status)
+    && (S.run.purpose || 'full') !== 'smoke';
+  if (!running) {
+    if (etaTimer) { clearInterval(etaTimer); etaTimer = null; }
+    if (S.run && S.run.status === 'finished' && S.lastEta) renderEtaLine(S.lastEta, true);
+    else { box.style.display = 'none'; }
+    return;
+  }
+  if (!etaTimer) {
+    loadEta();
+    etaTimer = setInterval(loadEta, 30000);
+  }
+}
+
+async function loadEta() {
+  if (!S.run || !S.run.id) return;
+  try {
+    const d = await api(`/api/runs/${S.run.id}/eta`, { noCache: true });
+    if (d && d.eta) { S.lastEta = d.eta; renderEtaLine(d.eta, false); }
+  } catch (e) { /* ETA 是附加信息，失败不打扰 */ }
+}
+
+function renderEtaLine(eta, done) {
+  const box = document.getElementById('eta-line');
+  if (!box) return;
+  if (!eta) { box.style.display = 'none'; return; }
+  const conf = { high: '高', medium: '中', low: '低' }[eta.confidence] || '低';
+  let text = `已跑 ${fmtDur(eta.elapsed_sec || 0)}`;
+  if (eta.remaining_p50_sec != null) {
+    text += ` · 预计还需 ${fmtDur(eta.remaining_p50_sec)}–${fmtDur(eta.remaining_p90_sec)}`
+      + ` · 预计 ${fmtClock(eta.finish_at_p50)}–${fmtClock(eta.finish_at_p90)} 完成`;
+    if (eta.billable) {
+      text += ` · 预计花费 ¥${Number(eta.cost_p50 || 0).toFixed(1)}–${Number(eta.cost_p90 || 0).toFixed(1)}`;
+    }
+  } else {
+    text += ' · 还没有足够进度数据';
+  }
+  box.style.display = '';
+  box.innerHTML = `<span class="tiny">${esc(text)}</span>
+    <span class="badge ${eta.confidence === 'high' ? 'ok' : eta.confidence === 'medium' ? 'run' : 'idle'}"
+          title="${esc(eta.basis || '')}">置信度 ${conf}</span>
+    <span class="tiny faint">${esc(eta.basis || '')}</span>`;
 }
 
 /* ---------------- SSE：退避重连 + 后台暂停 + 手动重连（T33） ---------------- */
@@ -2893,6 +3675,14 @@ function applyRunStatus(d) {
     if (d.finished_at) S.run.finished_at = d.finished_at;
     if (d.exit_code != null) S.run.exit_code = d.exit_code;
     renderRun(S.run);
+    if ((S.run.purpose || 'full') === 'smoke') {
+      // H3：试跑收尾后把 smoke_json 拉回来画结论卡
+      if (['finished', 'failed', 'stopped', 'lost'].includes(st)) {
+        setTimeout(() => loadSmokePanel(rid), 600);
+      } else {
+        renderSmokeRunning(S.run);
+      }
+    }
   }
   if (rid && (!S.run || S.run.id !== rid || terminalBad)) loadRunInfo(rid);
 }
@@ -3008,7 +3798,7 @@ function onJob(d) {
       S.lastCodeError = d.error || '';
       setWorkOpen('plan', true);
       const card = document.getElementById('sec-plan');
-      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (card) card.scrollIntoView({ behavior: scrollAnim(), block: 'start' });
       toast('代码没生成出来，已打开实验方案——可以按报错补全后再试', true);
     } else {
       toast(d.error || '任务失败', true);
@@ -3028,6 +3818,7 @@ async function doPlan(feedback, codeError) {
 }
 
 async function doCode(feedback) {
+  cancelAutoSave();   // 生成 / 重写代码时取消待执行的自动保存
   $('btn-code').disabled = true;
   startJob('code');
   try {
@@ -3136,12 +3927,20 @@ async function loadRunQueue() {
       ? `<div class="tiny faint">${esc(it.error || '本月预算已用尽，等待恢复')}</div>` : '';
     const cancel = it.state === 'queued'
       ? `<button class="btn sm quiet" onclick="cancelQueuedRun(${it.id})">取消</button>` : '';
+    let etaText = '';
+    if (it.eta) {
+      if (it.state === 'queued' && it.eta.start_at) {
+        etaText = `<div class="tiny faint">预计 ${fmtClock(it.eta.start_at)} 之后开始（按当前运行估算，不保证）</div>`;
+      } else if (it.state === 'running' && it.eta.remaining_sec != null) {
+        etaText = `<div class="tiny faint">预计还需 ${fmtDur(it.eta.remaining_sec)} · ${fmtClock(it.eta.finish_at_p50)} 完成</div>`;
+      }
+    }
     return `<div class="run-queue-item">
       <span class="badge ${meta.cls}">${meta.label}</span>
       <span class="mono tiny">#${it.experiment_id}</span> ${esc(it.exp_title || '')}
       <span class="tiny faint">${esc(it.username || '')}${it.host_name ? ' · ' + esc(it.host_name) : ''}${pos}${prioText ? ' · ' + prioText : ''}</span>
       ${it.state === 'queued' && it.wait_reason ? `<div class="tiny faint">${esc(it.wait_reason)}</div>` : ''}
-      ${why}${cancel}</div>`;
+      ${etaText}${why}${cancel}</div>`;
   }).join('');
   // 空队列也不隐藏：预算条需要有个地方被看见
   box.style.display = '';
@@ -3268,7 +4067,7 @@ async function doRun(forcePrecheck) {
     }
     hidePrecheck();
   }
-  if (S.dirty) await saveCode(true);
+  if (S.dirty) { try { await saveCode(true); } catch (e) { return; } }
   const hid = await pickHost();
   if (!hid) return;
   // 跑前成本预估：按该主机历史卡时给区间，只提示不拦截
@@ -3280,8 +4079,9 @@ async function doRun(forcePrecheck) {
     }
   } catch (_) { /* 预估失败不影响启动 */ }
   // 续跑提示：扫到上次留下的 checkpoint 就问一句，确定=从断点续跑，取消=从头重跑
-  let resumeCkpt = '';
+  let resumeCkpt = S.forceResume || '';
   try {
+    if (resumeCkpt) { /* H5：已从检查点面板预填，不再重复询问 */ } else {
     const ck = await api(`/api/experiments/${EXP_ID}/artifacts`);
     const latest = ck && ck.checkpoint && ck.checkpoint.latest;
     if (latest && latest.abs_path) {
@@ -3290,7 +4090,9 @@ async function doRun(forcePrecheck) {
         `确定 = 从断点续跑（启动时注入 REKIT_PARAM_RESUME_FROM）\n取消 = 从头重跑`);
       if (yes) resumeCkpt = latest.abs_path;
     }
+    }
   } catch (_) { /* 没有产物就正常起跑 */ }
+  S.forceResume = '';
   const btn = $('btn-run');
   btn.disabled = true; btn.textContent = '部署中…';
   startJob('run');
@@ -3301,6 +4103,7 @@ async function doRun(forcePrecheck) {
       body: { host_id: hid, dataset_ids: selectedDatasetIds(), queue: wantQueue,
               resume_ckpt: resumeCkpt,
               priority: Number(($('run-priority') || {}).value || 0),
+              deadline_at: (($('run-deadline') || {}).value || ''),
               window: (($('run-window-start') || {}).value
                        ? { start: $('run-window-start').value } : null) }
     });
@@ -3503,6 +4306,7 @@ function init() {
   // 交互先绑定：任何模块渲染失败都不影响「查看 →」「收起 ↑」等折叠按钮
   setupWorkCards();
   setupPanels();
+  setupRunOptions();
   safeRender(() => {
     renderExecTarget();
     const btn = $('btn-exec-target');
@@ -3521,6 +4325,7 @@ function init() {
   safeRender(renderCode);
   safeRender(renderSummary);
   safeRender(() => renderRun(S.run));
+  safeRender(loadSmokePanel);
   safeRender(renderLineage);
   safeRender(renderMode);
   safeRender(renderHypotheses);
@@ -3532,6 +4337,7 @@ function init() {
   safeRender(renderPlacement);
   safeRender(renderRepro);
   safeRender(renderGuard);
+  safeRender(renderEnergy);
   safeRender(renderStatsCompare);
   safeRender(bindPaperKit);
   safeRender(renderAITrust);
@@ -3564,14 +4370,14 @@ function init() {
   const sseViewLog = document.getElementById('sse-view-log');
   if (sseViewLog) sseViewLog.onclick = () => {
     const box = $('logbox');
-    if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (box) box.scrollIntoView({ behavior: scrollAnim(), block: 'center' });
   };
   const sseHardReload = document.getElementById('sse-hard-reload');
   if (sseHardReload) sseHardReload.onclick = () => location.reload();
   const jobViewLog = document.getElementById('job-view-log');
   if (jobViewLog) jobViewLog.onclick = () => {
     const box = $('logbox');
-    if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (box) box.scrollIntoView({ behavior: scrollAnim(), block: 'center' });
   };
   setInterval(tickElapsed, 1000);
   tickElapsed();
@@ -3611,14 +4417,22 @@ function init() {
     doCode();
   };
   $('btn-run').onclick = doRun;
+  safeRender(renderReplication);
+  if ($('btn-repl-run')) $('btn-repl-run').onclick = submitReplication;
+  const ckptFold = document.getElementById('checkpoints-fold');
+  if (ckptFold) ckptFold.addEventListener('toggle', () => {
+    if (ckptFold.open) safeRender(() => loadCheckpoints(false));
+  });
+  if ($('btn-ckpt-scan')) $('btn-ckpt-scan').onclick = () => loadCheckpoints(true);
+  if ($('btn-smoke')) $('btn-smoke').onclick = doSmoke;
   if ($('btn-note')) $('btn-note').onclick = doAddNote;
   // F22：排队面板进页面就刷一次，之后 30 秒一轮（队列变化不会推送）
   loadRunQueue();
   setInterval(loadRunQueue, 30000);
-  $('btn-save-code').onclick = () => saveCode();
+  $('btn-save-code').onclick = () => { saveCode().catch(() => {}); };
   $('btn-summarize').onclick = doSummarize;
   $('btn-save-conclusion').onclick = saveSummaryAsConclusion;
-  const btnReview = $('btn-review');
+  const btnReview = $('btn-self-review');
   if (btnReview) btnReview.onclick = async () => {
     btnReview.disabled = true; btnReview.textContent = '审稿中…';
     try {
@@ -3842,6 +4656,81 @@ function hpoItemHtml(b) {
   </div>`;
 }
 
+function ablationItemHtml(b) {
+  const vs = (b.variants || []).map(v => v.name || '').filter(Boolean);
+  const canCancel = b.started !== 2 && b.started !== 3;
+  return `<div class="batch-item">
+    <div class="batch-head" data-bid="${b.id}">
+      <span class="batch-title">消融批次 #${b.id}</span>
+      <span class="tiny faint">${b.total || 0} 个 run · ${batchStateText(b.started)}</span>
+      <span class="tiny faint batch-summary">${esc('完整模型' + (vs.length ? ' / ' + vs.join(' / ') : ''))}</span>
+      ${canCancel ? `<button class="btn ghost sm" data-cancel-bid="${b.id}" data-kind="ablation">取消消融</button>` : ''}
+    </div>
+    <div class="batch-detail" id="batch-detail-${b.id}" style="display:none"></div>
+  </div>`;
+}
+
+function renderAblationDetail(box, t) {
+  const rows = (t.rows || []).map(r => {
+    const n = Number(r.n || 0);
+    const val = n > 1 ? `${esc(String(r.mean))} ± ${esc(String(r.std))}（n=${n}）`
+      : (n ? `${esc(String(r.mean))}（n=1）` : '—');
+    let delta = '—';
+    if (r.role === 'base') delta = '0（基线）';
+    else if (!t.has_base) delta = '无基线';
+    else if (r.delta != null) {
+      delta = (Number(r.delta) > 0 ? '+' : '') + esc(String(r.delta));
+      if (r.within_noise != null) delta += r.within_noise ? '（落在种子噪声内）' : '（超出种子噪声）';
+    }
+    const ci = r.ci95 ? `[${esc(String(r.ci95[0]))}, ${esc(String(r.ci95[1]))}]` : '样本不足';
+    const parts = [];
+    if (r.cost_delta != null) parts.push(`成本 ${r.cost_delta > 0 ? '+' : ''}${Number(r.cost_delta).toFixed(2)}`);
+    if (r.duration_delta != null) parts.push(`耗时 ${r.duration_delta > 0 ? '+' : ''}${Number(r.duration_delta).toFixed(1)}s`);
+    const runs = (r.runs || []).map(x => x.id ? `<a href="/exp/${EXP_ID}/runs/${x.id}" class="mono tiny">#${x.id}</a>` : '').filter(Boolean).join(' ');
+    return `<tr>
+      <td><b>${esc(r.variant || '')}</b>${r.role === 'base' ? ' <span class="badge ok">基线</span>' : ''}<div class="tiny faint">${runs}</div></td>
+      <td>${val}</td>
+      <td>${delta}</td>
+      <td>${ci}</td>
+      <td class="tiny">${parts.join('；') || '—'}</td>
+      <td><span class="badge ${r.status === 'ok' ? 'ok' : (r.status === 'partial' ? 'run' : 'warn')}">${esc(r.status_label || r.status || '')}</span></td>
+    </tr>`;
+  }).join('');
+  box.innerHTML = `<div class="tiny faint" style="margin-bottom:6px">
+      主指标 ${esc(t.metric || '—')}（${t.direction === 'lower' ? '越低越好' : '越高越好'}）· ${esc(t.has_base ? '基线 = 完整模型' : '无基线，不计算 Δ')}
+    </div>
+    <div class="batch-table-wrap"><table class="batch-table"><thead><tr>
+      <th>变体</th><th>主指标（n / 均值 ± 标准差）</th><th>相对完整模型的 Δ</th><th>95% CI</th><th>成本 / 耗时 Δ</th><th>状态</th>
+    </tr></thead><tbody>${rows || '<tr><td colspan="6" class="tiny faint">还没有消融 run</td></tr>'}</tbody></table></div>
+    <div class="tiny faint" style="margin-top:6px">${esc(t.note || '')}</div>`;
+}
+
+async function doAblationRun() {
+  let base, variants;
+  try { base = JSON.parse(($('ablation-base').value || '').trim() || '{}'); }
+  catch (e) { return toast('基线参数必须是 JSON 对象', true); }
+  try { variants = JSON.parse(($('ablation-variants').value || '').trim() || '[]'); }
+  catch (e) { return toast('变体必须是 JSON 数组', true); }
+  if (!base || typeof base !== 'object' || Array.isArray(base) || !Object.keys(base).length)
+    return toast('请填写基线参数 base（例如 {"USE_STANDARDIZE": true}）', true);
+  if (!Array.isArray(variants) || !variants.length) return toast('至少给 1 个消融变体', true);
+  const seeds = Number(($('ablation-seeds') || {}).value || 1);
+  if (!(seeds >= 1 && seeds <= 9)) return toast('seeds 需在 1～9 之间', true);
+  if ((variants.length + 1) * seeds > 24) return toast('消融批次最多 24 个 run，请减少变体或 seeds', true);
+  const hid = await pickHost();
+  if (!hid) return;
+  const btn = $('btn-ablation-run');
+  btn.disabled = true;
+  try {
+    const r = await api(`/api/experiments/${EXP_ID}/batches`, {
+      method: 'POST', body: { kind: 'ablation', host_id: hid, base, variants, seeds }
+    });
+    if (r.error) toast(r.error, true);
+    else { toast(`已提交消融批次 #${r.batch_id}：共 ${r.total} 个 run，串行执行`); loadBatches(); }
+  } catch (e) { toast(e.message, true); }
+  finally { btn.disabled = false; }
+}
+
 async function loadBatches() {
   const box = $('batch-list');
   if (!box) return;
@@ -3852,6 +4741,7 @@ async function loadBatches() {
   box.innerHTML = items.map(b => {
     if ((b.kind || 'matrix') === 'pipeline') return pipelineItemHtml(b);
     if ((b.kind || 'matrix') === 'hpo') return hpoItemHtml(b);
+    if ((b.kind || 'matrix') === 'ablation') return ablationItemHtml(b);
     const keys = Object.keys(b.matrix || {});
     const summary = keys.map(k => `${k}: ${[].concat(b.matrix[k]).join(' / ')}`).join('；');
     const state = batchStateText(b.started);
@@ -3882,15 +4772,19 @@ async function cancelBatch(bid, kind) {
   const isHpo = kind === 'hpo';
   const msg = isHpo
     ? '取消 HPO 批次？未开始的 trial 会标为已取消，当前正在跑的 trial 不打断。'
-    : (kind === 'matrix'
-      ? '取消参数矩阵批次？还没开始的组合不再执行，当前正在跑的不打断。'
-      : '取消整条流水线？未开始的步骤会标为已取消，当前正在跑的这一步不打断。');
+    : (kind === 'ablation'
+      ? '取消消融批次？还没开始的变体 run 不再执行，当前正在跑的不打断。'
+      : (kind === 'matrix'
+        ? '取消参数矩阵批次？还没开始的组合不再执行，当前正在跑的不打断。'
+        : '取消整条流水线？未开始的步骤会标为已取消，当前正在跑的这一步不打断。'));
   if (!window.confirm(msg)) return;
   try {
     const r = await api(`/api/experiments/${EXP_ID}/batches/${bid}/cancel`, { method: 'POST' });
     if (r.error) { toast(r.error, true); return; }
     toast(isHpo ? `已取消，${r.cancelled || 0} 个未开始 trial 不再执行`
-                : `已取消，${r.cancelled || 0} 个未开始步骤不再执行`);
+                : (kind === 'ablation'
+                  ? `已取消，${r.cancelled || 0} 个未开始消融 run 不再执行`
+                  : `已取消，${r.cancelled || 0} 个未开始步骤不再执行`));
     loadBatches();
   } catch (e) { toast(e.message, true); }
 }
@@ -3924,6 +4818,7 @@ async function toggleBatchDetail(bid) {
   try {
     const d = await api(`/api/experiments/${EXP_ID}/batches/${bid}`);
     if (d.error) { box.innerHTML = `<div class="tiny faint">${esc(d.error)}</div>`; return; }
+    if (d.ablation) { renderAblationDetail(box, d.ablation); return; }
     if (d.trials) { renderHpoDetail(box, bid, d); return; }
     if (d.steps && d.steps.length) {
       // N5：时间线按步骤分组——步骤名 + 状态 + 耗时 + 对应 run
@@ -4249,6 +5144,7 @@ async function rescanArtifacts() {
 if ($('btn-batch-run')) $('btn-batch-run').onclick = doBatchRun;
 if ($('btn-pipeline-run')) $('btn-pipeline-run').onclick = doPipelineRun;
 if ($('btn-hpo-run')) $('btn-hpo-run').onclick = doHpoRun;
+if ($('btn-ablation-run')) $('btn-ablation-run').onclick = doAblationRun;
 if ($('btn-exp-ref-link')) $('btn-exp-ref-link').onclick = linkExpRef;
 if ($('exp-ref-list')) loadExpRefs();
 if ($('btn-artifact-rescan')) $('btn-artifact-rescan').onclick = rescanArtifacts;
