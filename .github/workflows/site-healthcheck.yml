@@ -1,0 +1,90 @@
+name: 服务可用性巡检
+
+# 定时请求登录页，确认服务是否仍在正常响应。
+# 失败时本次运行会标红，便于在 Actions 页面或通知中看到。
+# 注意：schedule 只在默认分支（main）生效；GitHub 对定时触发可能有延迟。
+on:
+  schedule:
+    # 每 30 分钟检查一次（UTC）。错开整点，降低 GitHub 定时调度拥堵导致的延迟。
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  healthcheck:
+    name: 检查登录页
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 请求目标网址
+        shell: bash
+        env:
+          TARGET_URL: "https://u482785-akk9asyimke9zvp00lm5sugtt3i165mi-hlmy-0f44bdd0.westd.seetacloud.com:8443/login"
+        run: |
+          set -u
+          summary_file="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          err_file="$(mktemp)"
+          trap 'rm -f "$err_file"' EXIT
+
+          curl_status=0
+          result="$(
+            curl --silent --show-error --location \
+              --connect-timeout 10 --max-time 20 \
+              --retry 2 --retry-delay 10 --retry-all-errors \
+              --user-agent "rekit-site-healthcheck/1.0" \
+              --write-out '%{http_code} %{time_total}' \
+              --output /dev/null \
+              "$TARGET_URL" 2>"$err_file"
+          )" || curl_status=$?
+
+          http_code="${result%% *}"
+          elapsed="${result##* }"
+          curl_error="$(tr '\n' ' ' < "$err_file")"
+          checked_at="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+
+          echo "检查时间：$checked_at"
+          echo "目标地址：$TARGET_URL"
+          echo "HTTP 状态码：${http_code:-无响应}；耗时：${elapsed:-未知}s；curl 退出码：$curl_status"
+          if [ -n "$curl_error" ]; then
+            echo "curl 错误：$curl_error"
+          fi
+
+          healthy=false
+          if [ "$curl_status" -eq 0 ] && [ -n "$http_code" ] \
+            && [ "$http_code" -ge 200 ] && [ "$http_code" -lt 400 ]; then
+            healthy=true
+            status="✅ 正常"
+            conclusion="登录页可正常访问（HTTP ${http_code}）。"
+          else
+            status="❌ 不可用"
+            conclusion="登录页访问失败（HTTP ${http_code:-无响应}，curl 退出码 ${curl_status}）。"
+          fi
+
+          {
+            echo "### 服务可用性巡检"
+            echo ""
+            echo "| 项目 | 结果 |"
+            echo "| --- | --- |"
+            echo "| 检查时间 | $checked_at |"
+            echo "| 目标地址 | $TARGET_URL |"
+            echo "| 结果 | $status |"
+            echo "| HTTP 状态码 | ${http_code:-无} |"
+            echo "| 耗时 | ${elapsed:-未知}s |"
+            echo "| curl 退出码 | $curl_status |"
+            echo ""
+            echo "$conclusion"
+            if [ -n "$curl_error" ]; then
+              echo ""
+              echo "curl 错误：$curl_error"
+            fi
+          } >> "$summary_file"
+
+          echo "${status}：${conclusion}"
+          if [ "$healthy" = true ]; then
+            exit 0
+          fi
+
+          echo "::error title=服务不可用::$conclusion"
+          exit 1
